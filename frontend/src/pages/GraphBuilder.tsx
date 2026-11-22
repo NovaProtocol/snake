@@ -24,6 +24,7 @@ import {
   type ModelSummary,
 } from "../api";
 import { fillBoard, helpFor } from "../graphHelp";
+import { layoutGraph } from "../graphLayout";
 
 interface NodeData extends Record<string, unknown> {
   kind: string;
@@ -99,8 +100,6 @@ function describe(node: NodeData): string {
 
 const nodeTypes = { snake: GraphNode };
 
-const DEFAULT_POSITION = { x: 80, y: 80 };
-
 function asConfig(value: unknown): Record<string, number | string> {
   if (!value || typeof value !== "object") return {};
   const out: Record<string, number | string> = {};
@@ -111,13 +110,17 @@ function asConfig(value: unknown): Record<string, number | string> {
 }
 
 function toFlow(definition: GraphDefinition): { nodes: Node[]; edges: Edge[] } {
-  const nodes: Node[] = definition.nodes.map((node, index) => ({
+  // Position by connectivity, not by array order: inputs left, output right, each node
+  // one column right of its deepest parent.
+  const positions = layoutGraph(
+    definition.nodes.map((node) => ({ id: node.id, kind: node.kind })),
+    definition.edges.map((edge) => ({ from: edge.from, to: edge.to })),
+  );
+
+  const nodes: Node[] = definition.nodes.map((node) => ({
     id: node.id,
     type: "snake",
-    position: {
-      x: DEFAULT_POSITION.x + (index % 3) * 220,
-      y: DEFAULT_POSITION.y + Math.floor(index / 3) * 110,
-    },
+    position: positions.get(node.id) ?? { x: 40, y: 40 },
     data: {
       kind: node.kind,
       input: node.input,
@@ -277,6 +280,22 @@ function Builder() {
     setSelected(id);
   }
 
+  function tidy() {
+    const positions = layoutGraph(
+      nodes.map((node) => ({
+        id: node.id,
+        kind: (node.data as unknown as NodeData).kind,
+      })),
+      edges.map((edge) => ({ from: edge.source, to: edge.target })),
+    );
+    setNodes((current) =>
+      current.map((node) => ({
+        ...node,
+        position: positions.get(node.id) ?? node.position,
+      })),
+    );
+  }
+
   function removeSelected() {
     if (!selected) return;
     setNodes((current) => current.filter((node) => node.id !== selected));
@@ -359,6 +378,7 @@ function Builder() {
           <span className="muted">
             {saved ? `saved ${saved}` : "unsaved"}
           </span>
+          <button onClick={tidy}>Tidy layout</button>
           <button onClick={addNode.bind(null, "output", {})}>+ Output</button>
           <button onClick={() => void save()} disabled={busy}>
             Save
