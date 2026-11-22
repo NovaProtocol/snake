@@ -37,6 +37,13 @@ Every model owns two states:
 **Promote to Live** copies the training artifact into the live slot and bumps the
 version. Training never touches the live slot.
 
+Weights are persisted next to each artifact as `model.state.pt`. Export serialises the
+module that was trained, and a new training run resumes from the saved state instead of
+restarting — so episodes accumulate. Editing a graph keeps every tensor that still fits:
+inserting an activation costs nothing, and resizing a layer copies the overlapping block
+and initialises only the new rows or columns. The outcome is reported on the version as
+`metrics.weights`.
+
 Compiled artifacts are keyed by `(graph_hash, board_w, board_h)`, because `Flatten →
 Dense` bakes the board area into the weight matrix. Changing the board through the admin
 panel marks every ready version `recompile_required`.

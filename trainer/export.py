@@ -1,12 +1,17 @@
-"""ONNX export for a compiled graph.
+"""ONNX export and weight persistence for a compiled graph.
 
 The graph's four contract inputs become ONNX inputs named `self`, `enemy`, `food` and
 `extras`, in that order; the single output is `scores`. Those names are the client contract
 — ORT-Web builds the feeds by these keys.
+
+Training produces a `state_dict`; `save_state` writes it next to the artifact and
+`load_state` restores it. Export always takes the module it is given, so the bytes that
+ship are the weights that were trained.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -25,21 +30,21 @@ OUTPUT_NAME = "scores"
 
 
 def export(
-    definition: dict[str, Any],
+    module: GraphModule,
+    ordered_names: list[str],
     width: int,
     height: int,
     target: Path,
 ) -> Path:
-    """Compile and write an ONNX file; raises on any shape or torch error."""
+    """Write the given module to ONNX; raises on any shape or torch error."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    module, ordered_ids, ordered_contract = build(definition, width, height)
 
     seeds = input_shapes(width, height)
     args = tuple(
         torch.zeros(*(int(dim) for dim in seeds[name].dims if dim is not None))
-        for name in ordered_contract
+        for name in ordered_names
     )
-    names = [ONNX_INPUT_NAMES[name] for name in ordered_contract]
+    names = [ONNX_INPUT_NAMES[name] for name in ordered_names]
 
     module.eval()
     temporary = target.with_suffix(".onnx.tmp")
@@ -58,7 +63,72 @@ def export(
     return target
 
 
-def torch_forward(
-    module: GraphModule, tensors: dict[str, torch.Tensor], ordered_ids: list[str]
-) -> torch.Tensor:
-    return module(*(tensors[node_id] for node_id in ordered_ids))
+def state_path_for(artifact: Path) -> Path:
+    return artifact.with_suffix(".state.pt")
+
+
+def save_state(module: GraphModule, artifact: Path, metadata: dict[str, Any] | None = None) -> Path:
+    """Persist weights beside the artifact so a later run can continue from them."""
+    target = state_path_for(artifact)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {"state_dict": module.state_dict(), "meta": metadata or {}},
+        target,
+    )
+    return target
+
+
+def load_state(
+    module: GraphModule, artifact: Path
+) -> dict[str, Any]:
+    """Restore weights if they are compatible; report exactly what happened.
+
+    Tensors whose shape still matches are copied as-is. A resized tensor keeps the
+    overlapping block of the old weights and leaves the new rows or columns at their
+    initial values, so widening a layer does not throw the rest away.
+    """
+    source = state_path_for(artifact)
+    report: dict[str, Any] = {
+        "restored": 0,
+        "resized": 0,
+        "missing": 0,
+        "unexpected": 0,
+        "source": str(source) if source.is_file() else None,
+    }
+    if not source.is_file():
+        return report
+
+    try:
+        payload = torch.load(source, map_location="cpu", weights_only=False)
+    except (OSError, RuntimeError, ValueError):
+        return report
+
+    saved = payload.get("state_dict", payload) if isinstance(payload, dict) else {}
+    if not isinstance(saved, dict):
+        return report
+
+    current = module.state_dict()
+    merged: dict[str, torch.Tensor] = {}
+
+    for key, target in current.items():
+        old = saved.get(key)
+        if old is None:
+            report["missing"] += 1
+            continue
+        if old.shape == target.shape:
+            merged[key] = old
+            report["restored"] += 1
+            continue
+        if old.dim() == target.dim():
+            copy = target.clone()
+            overlap = tuple(slice(0, min(a, b)) for a, b in zip(old.shape, target.shape))
+            copy[overlap] = old[overlap]
+            merged[key] = copy
+            report["resized"] += 1
+        else:
+            report["missing"] += 1
+
+    report["unexpected"] = len(set(saved) - set(current))
+    module.load_state_dict(merged, strict=False)
+    return report
+

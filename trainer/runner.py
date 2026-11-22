@@ -63,6 +63,12 @@ class Trainer:
             self.module.parameters(), lr=config.learning_rate
         )
 
+    def rebuild_optimizer(self) -> None:
+        """Recreate the optimizer so restored weights are not paired with stale state."""
+        self.optimizer = torch.optim.Adam(
+            self.module.parameters(), lr=self.config.learning_rate
+        )
+
     # -- inference -----------------------------------------------------
 
     def scores(self, tensors: dict[str, np.ndarray]) -> torch.Tensor:

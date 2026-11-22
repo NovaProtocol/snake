@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from shared.config import get_config
 from shared.db import session_factory
-from shared.graph import GraphShapeError, shape_graph
+from shared.graph import GraphShapeError, graph_hash, shape_graph
 from shared.models import (
     GlobalSetting,
     Model,
@@ -30,7 +30,8 @@ from shared.models import (
     utcnow,
 )
 from shared.rewards import Rewards
-from trainer.export import export
+from trainer.export import export, load_state, save_state, state_path_for
+from trainer.to_torch import build
 from trainer.runner import TrainConfig, Trainer, greedy_opponent
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s worker %(levelname)s %(message)s")
@@ -75,7 +76,14 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
     try:
         shape_graph(graph.definition, graph.board_w, graph.board_h)
         target = model_dir(get_config().data_dir, model.id) / "training" / "model.onnx"
-        export(graph.definition, graph.board_w, graph.board_h, target)
+        # Compiling never invents weights: restore whatever this model already has, and
+        # only a model with no saved state starts from a fresh initialisation.
+        module, _, ordered_names = build(
+            graph.definition, graph.board_w, graph.board_h
+        )
+        report = load_state(module, target)
+        save_state(module, target)
+        export(module, ordered_names, graph.board_w, graph.board_h, target)
     except (GraphShapeError, ValueError, RuntimeError) as exc:
         version.status = "error"
         version.error = str(exc)
@@ -84,9 +92,11 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
 
     version.status = "ready"
     version.onnx_path = str(target)
+    version.state_path = str(state_path_for(target))
     version.graph_hash = graph.graph_hash
     version.board_w = graph.board_w
     version.board_h = graph.board_h
+    version.metrics = {**(version.metrics or {}), "weights": report}
     await db.commit()
     return version
 
@@ -162,6 +172,16 @@ async def run_job(job_id: int) -> None:
         config_path = model_dir(get_config().data_dir, model.id) / "training" / "model.onnx"
         snapshot = model_dir(get_config().data_dir, model.id) / "training" / "snapshot.onnx"
 
+        # Continue from this model's saved weights when they exist and still fit.
+        restore = load_state(trainer.module, config_path)
+        if restore["restored"] or restore["resized"]:
+            trainer.rebuild_optimizer()
+        job.metrics = {
+            **(job.metrics or {}),
+            "weights_restored": restore,
+        }
+        await db.commit()
+
         started = time.perf_counter()
         history: list[dict[str, Any]] = []
 
@@ -196,6 +216,7 @@ async def run_job(job_id: int) -> None:
                 history.pop(0)
 
             job.metrics = {
+                **(job.metrics or {}),
                 "history": history,
                 "avg_length": round(
                     sum(item["length"] for item in history) / len(history), 2
@@ -209,7 +230,9 @@ async def run_job(job_id: int) -> None:
 
             if job.episodes_done % SNAPSHOT_EVERY == 0 or job.episodes_done == job.episodes:
                 try:
-                    export(definition, config.width, config.height, snapshot)
+                    export(
+                        trainer.module, trainer.ordered_contract, config.width, config.height, snapshot
+                    )
                 except Exception as exc:  # noqa: BLE001
                     log.warning("snapshot export failed: %s", exc)
 
@@ -220,8 +243,18 @@ async def run_job(job_id: int) -> None:
                 )
             )
         ).scalar_one()
-        export(definition, config.width, config.height, config_path)
+        # Export the module that was trained, and persist its weights so the next run
+        # and any future graph edit can continue from them.
+        export(
+            trainer.module, trainer.ordered_contract, config.width, config.height, config_path
+        )
+        save_state(
+            trainer.module,
+            config_path,
+            {"graph_hash": graph_hash(definition), "episodes": job.episodes},
+        )
         version.onnx_path = str(config_path)
+        version.state_path = str(state_path_for(config_path))
         version.status = "ready"
         version.metrics = dict(job.metrics or {})
         version.date_modified = utcnow()

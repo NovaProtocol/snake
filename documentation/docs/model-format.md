@@ -69,6 +69,35 @@ wrong tensor.
 
 ```
 /data/models/<model_id>/live/v<n>/model.onnx
+/data/models/<model_id>/live/v<n>/model.state.pt
 /data/models/<model_id>/training/model.onnx
+/data/models/<model_id>/training/model.state.pt
 /data/models/<model_id>/training/snapshot.onnx    # periodic, for the training view
 ```
+
+## Weights
+
+`model.state.pt` is the authoritative trained state. Two rules follow from it:
+
+- **Export ships the trained module.** The ONNX bytes are serialised from the module that
+  finished training, not rebuilt from the graph definition.
+- **Training continues.** A new run loads the existing state before its first episode, so
+  episodes accumulate instead of restarting from a random initialisation. Only a model with
+  no saved state begins fresh.
+
+### Editing a graph after training
+
+The saved state is keyed by node id, so an edit is judged by whether the tensors still fit:
+
+| Edit | Effect on weights |
+|---|---|
+| Add, move, or remove an activation | Every tensor is kept |
+| Add a layer on a branch | Existing tensors kept, the new layer starts initialised |
+| Resize a layer (`units`, `filters`, `kernel`) | The overlapping block is copied, the new rows or columns stay initialised |
+
+The outcome is recorded on the version as `metrics.weights`: `restored`, `resized`,
+`missing`, and `unexpected` counts. A resize is a partial carry-over, never a silent reset.
+
+Changing the board or the graph still marks compiled versions `recompile_required`, because
+the exported file is tied to those dimensions. What changed is that recompiling now restores
+the weights instead of producing a new random network.
