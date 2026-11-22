@@ -1,94 +1,74 @@
-# Model format
+# Model contract
 
-A network is a pair of files in `NETWORKS_DIR`:
+A model is a graph plus two states plus reward settings.
 
-```
-<id>.onnx
-<id>.json
-```
-
-`<id>` must match `[a-z0-9][a-z0-9._-]*` and may not contain `..`. Files without
-a sidecar, or with an unsupported contract, are skipped.
-
-## ONNX graph
-
-| | Name | Shape | Type |
-|---|---|---|---|
-| Input | `features` | `[batch, 24]` | `float32` |
-| Output | `score` | `[batch, 1]` | `float32` |
-
-The batch axis is dynamic. The arena runs one forward pass per legal direction
-and takes the highest score.
-
-## Sidecar
+## Graph
 
 ```json
 {
-  "format": "snake-network/1",
-  "id": "snake-mlp",
-  "name": "Snake MLP",
-  "created_at": "2026-11-22T00:00:00+00:00",
-  "board": { "width": 10, "height": 10 },
-  "feature_spec": "snake-rel-v1",
-  "input_dim": 24,
-  "output_dim": 1,
-  "output_mode": "score",
-  "max_score": 100,
-  "architecture": {
-    "summary": "MLP 24 -> 64 -> 64 -> 1",
-    "layers": [24, 64, 64, 1],
-    "activation": "relu",
-    "parameters": 5921
-  },
-  "training": {
-    "algorithm": "imitation",
-    "loss": "bce_with_logits",
-    "seed": 42
-  },
-  "stats": {
-    "runs": 50,
-    "successes": 48,
-    "success_rate": 0.96,
-    "working": true,
-    "working_threshold": 0.9,
-    "avg_length": 92.5,
-    "avg_steps": 640.2,
-    "avg_time_to_max_score_s": 1.25,
-    "avg_step_ms": 2.1,
-    "max_score": 100,
-    "eval_seed": 12345
-  },
-  "notes": "",
-  "source": "optional source text shown on the info page"
+  "version": 1,
+  "board_w": 20,
+  "board_h": 20,
+  "nodes": [
+    { "id": "self", "kind": "input", "input": "board.self" },
+    { "id": "act", "kind": "relu", "config": {} },
+    { "id": "conv", "kind": "conv2d", "config": { "filters": 16, "kernel": 3, "padding": 1 } }
+  ],
+  "edges": [{ "from": "self", "to": "act", "slot": 0 }]
 }
 ```
 
-- **Boards** are 5×5 up to 200×200. The game works for any rectangular size.
-- **Score** is snake length; **max score** is width × height.
-- **Working** means `successes / runs >= 0.9`, where a success fills the board
-  before the step cap.
-- **Stats** are written by the exporting process; the API reads them verbatim.
-- `stats.working` is what the Working only filter uses.
+`slot` orders multiple edges into the same target, so a Concatenate keeps a stable
+input order.
 
-## Feature order
+## Tensors
 
-The 24 floats, in order:
+| Name | Shape | Notes |
+|---|---|---|
+| `self` | `[1, H, W]` | head = `len`, next `len-1`, … tail = `1`, divided by length |
+| `enemy` | `[1, H, W]` | same numbering; all zeros in solo |
+| `food` | `[1, H, W]` | `1.0` at the food cell |
+| `extras` | `[10]` | see below |
 
-1. Candidate direction one-hot (up, right, down, left)
-2. Current direction one-hot
-3. Wall distance along the candidate direction
-4. Blocked straight after the move
-5. Blocked left after the move
-6. Blocked right after the move
-7. Reachable free cells after the move, divided by board area
-8. BFS distance from the new head to food, divided by board area
-9. Manhattan distance from the new head to food
-10. Food delta x, divided by width
-11. Food delta y, divided by height
-12. Snake length divided by board area
-13. Free cells divided by board area
-14. Head x divided by `width - 1`
-15. Head y divided by `height - 1`
-16. Manhattan distance from the new head to the tail
-17. Candidate cell equals the previous tail
-18. `1 / sqrt(board area)`
+Extras, in order: `facing_up`, `facing_right`, `facing_down`, `facing_left`,
+`self_length_ratio`, `enemy_length_ratio`, `food_dx`, `food_dy`, `tick_ratio`,
+`score_ratio`.
+
+Output is `scores[4]`: `[up, down, left, right]`.
+
+## Validation
+
+Two stages, on purpose:
+
+1. **Static** (`shared/graph/shapes.py`) runs in the web process. It walks the DAG and
+   propagates `(rank, dims)`. A `Dense` fed a 3-D tensor fails here with the node id and
+   a message naming the fix.
+2. **Dynamic** (`trainer/`) builds the real module and exports ONNX. Anything the static
+   pass could not know is reported on the version row as an `error`.
+
+Nothing rejects a *structure*. Only a rank or channel mismatch fails.
+
+## Two states
+
+| State | Column | Used by |
+|---|---|---|
+| `live_model` | `model_versions.kind = 'live'` | public play, opponents, ranked matches |
+| `live_training_state` | `model_versions.kind = 'training'` | mutated by training |
+
+Promotion copies the training artifact into the live slot and increments `version`;
+`promoted_at` and the training metrics are carried across.
+
+## Board size
+
+Compiled artifacts are keyed by `(graph_hash, board_w, board_h)`. `Flatten → Dense`
+depends on the board area, and a Conv2D chain depends on its dimensions, so a board
+change marks every ready version `recompile_required` rather than serving a silently
+wrong tensor.
+
+## Files
+
+```
+/data/models/<model_id>/live/v<n>/model.onnx
+/data/models/<model_id>/training/model.onnx
+/data/models/<model_id>/training/snapshot.onnx    # periodic, for the training view
+```

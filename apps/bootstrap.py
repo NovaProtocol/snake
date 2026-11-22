@@ -1,0 +1,137 @@
+"""Startup: migrate, seed the admin account, global settings and one sample model."""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy import inspect, select, text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from shared.auth import hash_password
+from shared.config import get_config
+from shared.db import engine, session_factory
+from shared.graph import default_graph, graph_hash
+from shared.models import Base, GlobalSetting, Model, ModelGraph, ModelVersion, RewardConfig, User
+
+log = logging.getLogger("snake.bootstrap")
+
+DEFAULT_SETTINGS = {
+    "board": {"width": 20, "height": 20},
+    "decay_every": 50,
+    "match_step_cap": 4000,
+    "tournament_step_cap": 3000,
+}
+
+
+async def migrate() -> None:
+    """Create what is missing; never drop anything."""
+    async with engine().begin() as connection:
+        names = await connection.run_sync(_table_names)
+        if not names:
+            await connection.run_sync(Base.metadata.create_all)
+            log.info("created %d tables", len(Base.metadata.tables))
+            return
+        missing = set(Base.metadata.tables) - set(names)
+        if missing:
+            await connection.run_sync(
+                lambda sync: Base.metadata.create_all(sync, tables=[
+                    Base.metadata.tables[name] for name in sorted(missing)
+                ])
+            )
+            log.info("added tables: %s", ", ".join(sorted(missing)))
+
+
+def _table_names(connection) -> list[str]:
+    return inspect(connection).get_table_names()
+
+
+async def seed() -> None:
+    config = get_config()
+    await migrate()
+    async with session_factory()() as session:
+        await _seed_settings(session)
+        admin = await _seed_admin(session, config)
+        await _seed_sample_model(session, admin)
+        await session.commit()
+
+
+async def _seed_settings(session) -> None:
+    for key, value in DEFAULT_SETTINGS.items():
+        found = await session.get(GlobalSetting, key)
+        if found is None:
+            session.add(GlobalSetting(key=key, value=value))
+
+
+async def _seed_admin(session, config) -> User:
+    result = await session.execute(select(User).where(User.role == "admin"))
+    admin = result.scalars().first()
+
+    if admin is None:
+        username = config.ADMIN_USER
+        existing = await session.execute(select(User).where(User.username == username))
+        admin = existing.scalar_one_or_none()
+        if admin is None:
+            admin = User(
+                username=username,
+                password_hash=hash_password(config.ADMIN_PASS),
+                role="admin",
+            )
+            session.add(admin)
+            await session.flush()
+            log.info("created admin account %r", username)
+        else:
+            admin.role = "admin"
+
+    # Reconcile the password from the environment on every boot, same rule as the
+    # house admin pattern: compose values are the source of truth for this one account.
+    if config.ADMIN_PASS:
+        from shared.auth import verify_password
+
+        if not verify_password(config.ADMIN_PASS, admin.password_hash):
+            admin.password_hash = hash_password(config.ADMIN_PASS)
+            log.info("reconciled admin password from environment")
+    return admin
+
+
+async def _seed_sample_model(session, admin: User) -> None:
+    found = await session.execute(select(Model).where(Model.slug == "starter-snake"))
+    if found.scalars().first() is not None:
+        return
+
+    settings = await session.get(GlobalSetting, "board")
+    board = (settings.value if settings else DEFAULT_SETTINGS["board"]) or {}
+    width = int(board.get("width", 20))
+    height = int(board.get("height", 20))
+
+    model = Model(
+        owner_id=admin.id,
+        name="Starter Snake",
+        slug="starter-snake",
+        is_public=True,
+    )
+    session.add(model)
+    await session.flush()
+
+    definition = default_graph(width, height)
+    session.add(
+        ModelGraph(
+            model_id=model.id,
+            definition=definition,
+            graph_hash=graph_hash(definition),
+            board_w=width,
+            board_h=height,
+        )
+    )
+    session.add(RewardConfig(model_id=model.id))
+    session.add(
+        ModelVersion(
+            model_id=model.id,
+            kind="training",
+            version=1,
+            graph_hash=graph_hash(definition),
+            board_w=width,
+            board_h=height,
+            status="pending",
+        )
+    )
+    log.info("seeded sample model starter-snake")

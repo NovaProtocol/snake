@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import datetime as dt
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(16), default="user")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+
+    models: Mapped[list["Model"]] = relationship(back_populates="owner")
+
+
+class Model(Base):
+    __tablename__ = "models"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(96))
+    slug: Mapped[str] = mapped_column(String(96), index=True)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=True)
+    date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+
+    owner: Mapped[User] = relationship(back_populates="models")
+    graph: Mapped["ModelGraph | None"] = relationship(
+        back_populates="model", uselist=False, cascade="all, delete-orphan"
+    )
+    rewards: Mapped["RewardConfig | None"] = relationship(
+        back_populates="model", uselist=False, cascade="all, delete-orphan"
+    )
+    versions: Mapped[list["ModelVersion"]] = relationship(
+        back_populates="model", cascade="all, delete-orphan"
+    )
+
+
+class ModelGraph(Base):
+    __tablename__ = "model_graphs"
+    __table_args__ = (UniqueConstraint("model_id", name="uq_graph_model"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("models.id"), nullable=False, index=True
+    )
+    definition: Mapped[dict] = mapped_column(JSON, default=dict)
+    graph_hash: Mapped[str] = mapped_column(String(64), default="")
+    board_w: Mapped[int] = mapped_column(Integer, default=20)
+    board_h: Mapped[int] = mapped_column(Integer, default=20)
+    date_modified: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+    model: Mapped[Model] = relationship(back_populates="graph")
+
+
+class RewardConfig(Base):
+    __tablename__ = "reward_configs"
+    __table_args__ = (UniqueConstraint("model_id", name="uq_reward_model"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("models.id"), nullable=False, index=True
+    )
+    food: Mapped[float] = mapped_column(default=10.0)
+    death: Mapped[float] = mapped_column(default=-10.0)
+    step: Mapped[float] = mapped_column(default=-0.01)
+    space: Mapped[float] = mapped_column(default=0.1)
+    win: Mapped[float] = mapped_column(default=50.0)
+    max_steps_without_food: Mapped[int] = mapped_column(Integer, default=200)
+    date_modified: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+    model: Mapped[Model] = relationship(back_populates="rewards")
+
+
+class ModelVersion(Base):
+    __tablename__ = "model_versions"
+    __table_args__ = (UniqueConstraint("model_id", "kind", name="uq_version_kind"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("models.id"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), default="training")
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    graph_hash: Mapped[str] = mapped_column(String(64), default="")
+    board_w: Mapped[int] = mapped_column(Integer, default=20)
+    board_h: Mapped[int] = mapped_column(Integer, default=20)
+    onnx_path: Mapped[str | None] = mapped_column(String(255))
+    state_path: Mapped[str | None] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    error: Mapped[str | None] = mapped_column(Text)
+    metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    promoted_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
+    date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+    date_modified: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+    model: Mapped[Model] = relationship(back_populates="versions")
+
+
+class TrainingJob(Base):
+    __tablename__ = "training_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("models.id"), nullable=False, index=True
+    )
+    owner_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
+    mode: Mapped[str] = mapped_column(String(16), default="solo")
+    opponent_kind: Mapped[str | None] = mapped_column(String(16))
+    opponent_model_id: Mapped[int | None] = mapped_column(Integer)
+    episodes: Mapped[int] = mapped_column(Integer, default=100)
+    episodes_done: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+    date_started: Mapped[dt.datetime | None] = mapped_column(DateTime)
+    date_finished: Mapped[dt.datetime | None] = mapped_column(DateTime)
+
+
+class Match(Base):
+    __tablename__ = "matches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    board_w: Mapped[int] = mapped_column(Integer, default=20)
+    board_h: Mapped[int] = mapped_column(Integer, default=20)
+    decay_every: Mapped[int] = mapped_column(Integer, default=50)
+    seed: Mapped[int] = mapped_column(Integer, default=1337)
+    model_a_id: Mapped[int] = mapped_column(Integer, index=True)
+    model_b_id: Mapped[int] = mapped_column(Integer, index=True)
+    rounds: Mapped[list] = mapped_column(JSON, default=list)
+    aggregate: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+    date_finished: Mapped[dt.datetime | None] = mapped_column(DateTime)
+
+
+class Tournament(Base):
+    __tablename__ = "tournaments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(96))
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[int | None] = mapped_column(Integer)
+    date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+    date_finished: Mapped[dt.datetime | None] = mapped_column(DateTime)
+
+
+class TournamentEntry(Base):
+    __tablename__ = "tournament_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tournament_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tournaments.id"), nullable=False, index=True
+    )
+    model_a_id: Mapped[int] = mapped_column(Integer)
+    model_b_id: Mapped[int] = mapped_column(Integer)
+    match_id: Mapped[int | None] = mapped_column(Integer)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class GlobalSetting(Base):
+    __tablename__ = "global_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)

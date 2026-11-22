@@ -1,22 +1,32 @@
-# Snake Arena
+# Competitive AI Snake
 
-Neural networks play snake in your browser. Every move is decided with ONNX
-Runtime Web and WebAssembly; the server never simulates a game.
+Build a neural network on a canvas, train it on the server under your own reward
+settings, promote the trained state, and race or fight it.
 
 ## Pages
 
-- **/** — the landing page.
-- **/inference** — one board per network, a shared seed, and a lockstep Run All.
-- **/comparison** — the exported evaluation stats in a sortable table.
-- **/info/{id}** — one network's metadata, architecture, and a runnable board.
+The client is a single React app at **/app**. Every route below is client-side.
+
+| Route | What it is |
+|---|---|
+| `/app` | Overview and the rules of the arena |
+| `/app/models` | Your models, create from a preset |
+| `/app/models/{id}` | Live vs training state, promote, compile |
+| `/app/models/{id}/graph` | The no-code graph builder |
+| `/app/models/{id}/train` | Start/monitor training, edit rewards, watch the training state |
+| `/app/play` | Solo and versus, inferred in your browser |
+| `/app/matches` | Server-run two-round matches and a live tick stream |
+| `/app/admin` | Board size, accounts, tournaments, status |
 
 ## Pieces
 
 | Container | Role |
 |---|---|
 | `snake_caddy` | Entry point on `:7090`; path fan-out, no `forward_auth` |
-| `snake_main` | FastAPI app: pages, network API, model bytes |
-| `snake_documentation` | MkDocs site at `/documentation/` |
+| `snake_main` | FastAPI: auth, models, graphs, matches, admin, the SPA shell |
+| `snake_trainer` | Torch worker: compiles graphs, trains, writes checkpoints |
+| `snake_db` | MySQL 8.4, internal only |
+| `snake_documentation` | MkDocs at `/documentation/` |
 
-GateKeeper routes the hostname to `snake_caddy` and records the request. The
-site itself is open; there is no app-level login.
+GateKeeper routes the hostname here and records the request. Accounts are the app's own;
+the gate is not used for authorization.

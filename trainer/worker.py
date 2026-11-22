@@ -1,0 +1,304 @@
+"""Training worker: claims queued jobs, compiles, trains, and writes checkpoints.
+
+Runs as its own container so torch stays out of the web image. Every state change goes
+through the shared database, which is how the web app observes progress and how pause and
+stop requests reach a running job.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import signal
+import time
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+
+from shared.config import get_config
+from shared.db import session_factory
+from shared.graph import GraphShapeError, shape_graph
+from shared.models import (
+    GlobalSetting,
+    Model,
+    ModelGraph,
+    ModelVersion,
+    RewardConfig,
+    TrainingJob,
+    utcnow,
+)
+from shared.rewards import Rewards
+from trainer.export import export
+from trainer.runner import TrainConfig, Trainer, greedy_opponent
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s worker %(levelname)s %(message)s")
+log = logging.getLogger("trainer")
+
+POLL_SECONDS = 2.0
+SNAPSHOT_EVERY = 10
+
+
+async def settings(db) -> dict[str, Any]:
+    rows = (await db.execute(select(GlobalSetting))).scalars().all()
+    return {row.key: row.value for row in rows}
+
+
+def model_dir(data_dir: Path, model_id: int) -> Path:
+    return data_dir / "models" / str(model_id)
+
+
+async def compile_training_version(db, model: Model) -> ModelVersion:
+    """Compile the model's graph into the training slot and mark it ready."""
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalar_one_or_none()
+    if graph is None:
+        raise RuntimeError("model has no graph")
+
+    version = (
+        await db.execute(
+            select(ModelVersion).where(
+                ModelVersion.model_id == model.id, ModelVersion.kind == "training"
+            )
+        )
+    ).scalar_one_or_none()
+    if version is None:
+        version = ModelVersion(model_id=model.id, kind="training", version=1)
+        db.add(version)
+
+    version.status = "compiling"
+    version.error = None
+    await db.commit()
+
+    try:
+        shape_graph(graph.definition, graph.board_w, graph.board_h)
+        target = model_dir(get_config().data_dir, model.id) / "training" / "model.onnx"
+        export(graph.definition, graph.board_w, graph.board_h, target)
+    except (GraphShapeError, ValueError, RuntimeError) as exc:
+        version.status = "error"
+        version.error = str(exc)
+        await db.commit()
+        raise
+
+    version.status = "ready"
+    version.onnx_path = str(target)
+    version.graph_hash = graph.graph_hash
+    version.board_w = graph.board_w
+    version.board_h = graph.board_h
+    await db.commit()
+    return version
+
+
+async def _load_config(db, job: TrainingJob, model: Model) -> tuple[TrainConfig, dict]:
+    values = await settings(db)
+    board = values.get("board") or {"width": 20, "height": 20}
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalar_one()
+    reward_row = (
+        await db.execute(select(RewardConfig).where(RewardConfig.model_id == model.id))
+    ).scalar_one_or_none()
+
+    decay = int(values.get("decay_every", 50))
+    config = TrainConfig(
+        width=int(board.get("width", 20)),
+        height=int(board.get("height", 20)),
+        episodes=job.episodes,
+        mode=job.mode,
+        rewards=Rewards.from_row(reward_row),
+        decay_every=decay,
+        step_cap=int(values.get("train_step_cap", 1500)),
+        seed=int(job.id) * 7919,
+    )
+    return config, graph.definition
+
+
+async def run_job(job_id: int) -> None:
+    async with session_factory()() as db:
+        job = await db.get(TrainingJob, job_id)
+        if job is None or job.status not in ("queued", "running", "stopping"):
+            return
+        if job.status == "stopping":
+            # Stop requested before the worker got to it.
+            job.status = "stopped"
+            job.date_finished = utcnow()
+            await db.commit()
+            return
+        model = await db.get(Model, job.model_id)
+        if model is None:
+            job.status = "failed"
+            job.error = "model disappeared"
+            await db.commit()
+            return
+
+        job.status = "running"
+        job.date_started = utcnow()
+        await db.commit()
+
+        try:
+            await compile_training_version(db, model)
+        except Exception as exc:  # noqa: BLE001 - surface any compile failure on the job
+            job.status = "failed"
+            job.error = f"compile failed: {exc}"
+            job.date_finished = utcnow()
+            await db.commit()
+            return
+
+        config, definition = await _load_config(db, job, model)
+        trainer = Trainer(definition, config)
+
+        opponent = None
+        if job.mode == "versus":
+            opponent = await _resolve_opponent(db, job, model, config)
+            if opponent is None:
+                job.status = "failed"
+                job.error = "no live opponent is available for versus training"
+                job.date_finished = utcnow()
+                await db.commit()
+                return
+
+        config_path = model_dir(get_config().data_dir, model.id) / "training" / "model.onnx"
+        snapshot = model_dir(get_config().data_dir, model.id) / "training" / "snapshot.onnx"
+
+        started = time.perf_counter()
+        history: list[dict[str, Any]] = []
+
+        while job.episodes_done < job.episodes:
+            current = await db.get(TrainingJob, job.id)
+            if current is None or current.status in ("stopping", "stopped"):
+                job.status = "stopped"
+                job.date_finished = utcnow()
+                await db.commit()
+                return
+            while current.status == "paused":
+                await asyncio.sleep(1.0)
+                current = await db.get(TrainingJob, job.id)
+                if current is None or current.status in ("stopping", "stopped"):
+                    job.status = "stopped"
+                    job.date_finished = utcnow()
+                    await db.commit()
+                    return
+
+            stats = trainer.run_episode(opponent)
+            job.episodes_done += 1
+            history.append(
+                {
+                    "episode": job.episodes_done,
+                    "length": stats.length,
+                    "food": stats.food,
+                    "reward": round(stats.reward, 3),
+                    "result": stats.result,
+                }
+            )
+            if len(history) > 200:
+                history.pop(0)
+
+            job.metrics = {
+                "history": history,
+                "avg_length": round(
+                    sum(item["length"] for item in history) / len(history), 2
+                ),
+                "avg_reward": round(
+                    sum(item["reward"] for item in history) / len(history), 3
+                ),
+                "elapsed_s": round(time.perf_counter() - started, 2),
+            }
+            await db.commit()
+
+            if job.episodes_done % SNAPSHOT_EVERY == 0 or job.episodes_done == job.episodes:
+                try:
+                    export(definition, config.width, config.height, snapshot)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("snapshot export failed: %s", exc)
+
+        version = (
+            await db.execute(
+                select(ModelVersion).where(
+                    ModelVersion.model_id == model.id, ModelVersion.kind == "training"
+                )
+            )
+        ).scalar_one()
+        export(definition, config.width, config.height, config_path)
+        version.onnx_path = str(config_path)
+        version.status = "ready"
+        version.metrics = dict(job.metrics or {})
+        version.date_modified = utcnow()
+        version.version += 1
+
+        job.status = "finished"
+        job.date_finished = utcnow()
+        await db.commit()
+        log.info("job %s finished (%s episodes)", job.id, job.episodes_done)
+
+
+async def _resolve_opponent(db, job: TrainingJob, model: Model, config: TrainConfig):
+    kind = job.opponent_kind or "self_live"
+    if kind == "self_live":
+        version = (
+            await db.execute(
+                select(ModelVersion).where(
+                    ModelVersion.model_id == model.id, ModelVersion.kind == "live"
+                )
+            )
+        ).scalar_one_or_none()
+    elif kind == "model" and job.opponent_model_id:
+        version = (
+            await db.execute(
+                select(ModelVersion).where(
+                    ModelVersion.model_id == job.opponent_model_id,
+                    ModelVersion.kind == "live",
+                )
+            )
+        ).scalar_one_or_none()
+    else:
+        rows = (
+            await db.execute(
+                select(ModelVersion)
+                .where(ModelVersion.kind == "live", ModelVersion.status == "ready")
+                .order_by(ModelVersion.id)
+            )
+        ).scalars().all()
+        version = rows[0] if rows else None
+
+    if version is None or not version.onnx_path:
+        return None
+    return greedy_opponent(version.onnx_path, config.width, config.height)
+
+
+async def claim_loop(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            async with session_factory()() as db:
+                job = (
+                    await db.execute(
+                        select(TrainingJob)
+                        .where(TrainingJob.status == "queued")
+                        .order_by(TrainingJob.id)
+                    )
+                ).scalars().first()
+            if job is not None:
+                log.info("claimed job %s", job.id)
+                await run_job(job.id)
+                continue
+        except Exception:  # noqa: BLE001 - a bad job must not kill the worker
+            log.exception("worker loop error")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def main() -> None:
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    log.info("training worker up")
+    await claim_loop(stop)
+    log.info("training worker stopped")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,269 @@
+"""Static shape inference over the graph DAG.
+
+This runs in the web process on save and on compile, with no ML runtime installed. It
+answers one question: does every edge carry a tensor whose dimensions the receiving node
+can consume? It never rejects a *structure* — a ReLU on a board input is fine, a concat of
+anything is fine — only a genuine rank or channel mismatch, reported against the node that
+would fail at runtime.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from shared.graph.schema import (
+    BOARD_ENEMY,
+    BOARD_FOOD,
+    BOARD_SELF,
+    EXTRAS,
+    NODE_SPECS,
+    OUTPUT,
+)
+
+
+class GraphShapeError(Exception):
+    def __init__(self, node_id: str | None, message: str) -> None:
+        self.node_id = node_id
+        self.message = message
+        super().__init__(f"{node_id}: {message}" if node_id else message)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"node_id": self.node_id, "message": self.message}
+
+
+@dataclass(frozen=True)
+class Shape:
+    """Rank and dimensions; `None` means "not known statically"."""
+
+    dims: tuple[int | None, ...]
+
+    @property
+    def rank(self) -> int:
+        return len(self.dims)
+
+    def describe(self) -> str:
+        return "×".join("?" if dim is None else str(dim) for dim in self.dims)
+
+
+def input_shapes(width: int, height: int) -> dict[str, Shape]:
+    return {
+        BOARD_SELF: Shape((1, height, width)),
+        BOARD_ENEMY: Shape((1, height, width)),
+        BOARD_FOOD: Shape((1, height, width)),
+        EXTRAS: Shape((10,)),
+    }
+
+
+def shape_graph(definition: dict[str, Any], width: int, height: int) -> dict[str, Shape]:
+    """Return every node's output shape, or raise GraphShapeError on the first failure."""
+    nodes = {node["id"]: node for node in definition.get("nodes", [])}
+    if not nodes:
+        raise GraphShapeError(None, "the graph has no nodes")
+
+    incoming: dict[str, list[tuple[str, int]]] = {node_id: [] for node_id in nodes}
+    for edge in definition.get("edges", []):
+        source, target = edge.get("from"), edge.get("to")
+        if source not in nodes:
+            raise GraphShapeError(target, f"edge from unknown node {source!r}")
+        if target not in nodes:
+            raise GraphShapeError(source, f"edge to unknown node {target!r}")
+        incoming[target].append((source, int(edge.get("slot", 0) or 0)))
+
+    seeds = input_shapes(width, height)
+    shapes: dict[str, Shape] = {}
+
+    def resolve(node_id: str, stack: tuple[str, ...]) -> Shape:
+        if node_id in shapes:
+            return shapes[node_id]
+        if node_id in stack:
+            raise GraphShapeError(node_id, "the graph contains a cycle")
+        node = nodes[node_id]
+        kind = node.get("kind")
+
+        if kind == "input":
+            name = node.get("input")
+            if name not in seeds:
+                raise GraphShapeError(node_id, f"unknown input {name!r}")
+            shapes[node_id] = seeds[name]
+            return shapes[node_id]
+
+        spec = NODE_SPECS.get(kind)
+        if spec is None:
+            raise GraphShapeError(node_id, f"unknown node type {kind!r}")
+
+        parents = incoming[node_id]
+        if not parents:
+            raise GraphShapeError(node_id, f"{spec.label} has no input connected")
+        if len(parents) < spec.min_inputs:
+            raise GraphShapeError(
+                node_id,
+                f"{spec.label} needs at least {spec.min_inputs} inputs, has {len(parents)}",
+            )
+        if len(parents) > spec.max_inputs:
+            raise GraphShapeError(
+                node_id,
+                f"{spec.label} accepts at most {spec.max_inputs} inputs, has {len(parents)}",
+            )
+
+        parents.sort(key=lambda item: item[1])
+        args = [resolve(parent, stack + (node_id,)) for parent, _ in parents]
+        config = node.get("config") or {}
+        shapes[node_id] = _apply(kind, config, args, node_id)
+        return shapes[node_id]
+
+    for node_id, node in nodes.items():
+        if node.get("kind") == "output":
+            shape = resolve(node_id, ())
+            if shape.rank != 1 or shape.dims[0] != 4:
+                raise GraphShapeError(
+                    node_id,
+                    f"output must be 4 scores [up, down, left, right], got {shape.describe()}",
+                )
+
+    if not any(node.get("kind") == "output" for node in nodes.values()):
+        raise GraphShapeError(None, "the graph has no output node")
+
+    for node_id in nodes:
+        resolve(node_id, ())
+    return shapes
+
+
+def _apply(
+    kind: str, config: dict[str, Any], args: list[Shape], node_id: str
+) -> Shape:
+    if kind in ("relu", "leaky_relu", "gelu", "tanh", "sigmoid"):
+        return args[0]
+
+    if kind == "linear":
+        if args[0].rank != 1:
+            raise GraphShapeError(
+                node_id,
+                f"Dense expects a flat vector, got a {args[0].rank}-D tensor "
+                f"{args[0].describe()} — add a Flatten or Global Avg Pool first",
+            )
+        units = int(config.get("units", 64))
+        if units < 1:
+            raise GraphShapeError(node_id, "Dense needs at least 1 unit")
+        return Shape((units,))
+
+    if kind == "conv2d":
+        if args[0].rank != 3:
+            raise GraphShapeError(
+                node_id,
+                f"Conv2D expects a 3-D grid (channels, height, width), got a "
+                f"{args[0].rank}-D tensor {args[0].describe()}",
+            )
+        filters = int(config.get("filters", 16))
+        kernel = int(config.get("kernel", 3))
+        padding = int(config.get("padding", 1))
+        stride = int(config.get("stride", 1))
+        if filters < 1:
+            raise GraphShapeError(node_id, "Conv2D needs at least 1 filter")
+        if kernel < 1:
+            raise GraphShapeError(node_id, "Conv2D kernel must be at least 1")
+        if stride < 1:
+            raise GraphShapeError(node_id, "Conv2D stride must be at least 1")
+
+        channels, in_h, in_w = args[0].dims
+        out_h = _conv_dim(in_h, kernel, padding, stride)
+        out_w = _conv_dim(in_w, kernel, padding, stride)
+        if out_h is not None and out_h < 1:
+            raise GraphShapeError(
+                node_id,
+                f"Conv2D produces an empty grid (height {in_h} with kernel {kernel}, "
+                f"padding {padding}, stride {stride})",
+            )
+        if out_w is not None and out_w < 1:
+            raise GraphShapeError(
+                node_id,
+                f"Conv2D produces an empty grid (width {in_w} with kernel {kernel}, "
+                f"padding {padding}, stride {stride})",
+            )
+        return Shape((filters, out_h, out_w))
+
+    if kind == "max_pool2d":
+        if args[0].rank != 3:
+            raise GraphShapeError(
+                node_id,
+                f"MaxPool2D expects a 3-D grid, got a {args[0].rank}-D tensor "
+                f"{args[0].describe()}",
+            )
+        kernel = int(config.get("kernel", 2))
+        stride = int(config.get("stride", kernel))
+        channels, in_h, in_w = args[0].dims
+        out_h = None if in_h is None else in_h // stride
+        out_w = None if in_w is None else in_w // stride
+        if out_h is not None and out_h < 1:
+            raise GraphShapeError(node_id, "MaxPool2D produces an empty grid")
+        return Shape((channels, out_h, out_w))
+
+    if kind == "global_avg_pool":
+        if args[0].rank != 3:
+            raise GraphShapeError(
+                node_id,
+                f"Global Avg Pool expects a 3-D grid, got a {args[0].rank}-D tensor "
+                f"{args[0].describe()}",
+            )
+        return Shape((args[0].dims[0],))
+
+    if kind == "flatten":
+        if args[0].rank == 1:
+            return args[0]
+        product = 1
+        for dim in args[0].dims:
+            if dim is None:
+                product = -1
+                break
+            product *= dim
+        return Shape((None if product < 0 else product,))
+
+    if kind == "concat":
+        axis = int(config.get("axis", -1))
+        ranks = {arg.rank for arg in args}
+        if len(ranks) != 1:
+            listing = ", ".join(arg.describe() for arg in args)
+            raise GraphShapeError(
+                node_id,
+                f"Concatenate needs every input at the same rank; got {listing}",
+            )
+        rank = ranks.pop()
+        resolved = axis if axis >= 0 else rank + axis
+        if resolved < 0 or resolved >= rank:
+            raise GraphShapeError(
+                node_id, f"Concatenate axis {axis} is out of range for rank {rank}"
+            )
+        total = 0
+        unknown = False
+        for arg in args:
+            dim = arg.dims[resolved]
+            if dim is None:
+                unknown = True
+            else:
+                total += dim
+        dims = list(args[0].dims)
+        for arg in args[1:]:
+            for position, dim in enumerate(arg.dims):
+                if position == resolved:
+                    continue
+                if dims[position] is None or dim is None:
+                    dims[position] = None
+                elif dims[position] != dim:
+                    raise GraphShapeError(
+                        node_id,
+                        f"Concatenate cannot join {args[0].describe()} and "
+                        f"{arg.describe()} along axis {axis}: dimension {position} differs",
+                    )
+        dims[resolved] = None if unknown else total
+        return Shape(tuple(dims))
+
+    if kind == "output":
+        return args[0]
+
+    raise GraphShapeError(node_id, f"unknown node type {kind!r}")
+
+
+def _conv_dim(size: int | None, kernel: int, padding: int, stride: int) -> int | None:
+    if size is None:
+        return None
+    return (size + 2 * padding - kernel) // stride + 1

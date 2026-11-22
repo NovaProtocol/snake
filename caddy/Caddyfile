@@ -23,15 +23,15 @@
 		reverse_proxy snake_documentation:8005
 	}
 
-	handle /training {
-		redir /training/ 308
+	handle /app {
+		reverse_proxy snake_main:7091
 	}
 
-	handle /training/* {
-		reverse_proxy snake_training:7092
+	handle /app/* {
+		reverse_proxy snake_main:7091
 	}
 
 	handle {
-		reverse_proxy snake_main:7091
+		redir /app 307
 	}
 }

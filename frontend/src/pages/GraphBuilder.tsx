@@ -1,0 +1,472 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams } from "react-router-dom";
+import {
+  addEdge,
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  MiniMap,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useEdgesState,
+  useNodesState,
+  type Connection,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import {
+  api,
+  type GraphDefinition,
+  type ModelSummary,
+} from "../api";
+
+interface NodeData extends Record<string, unknown> {
+  kind: string;
+  input?: string;
+  config: Record<string, number | string>;
+  shape?: string;
+  error?: string;
+}
+
+const CATALOGUE: Array<{
+  kind: string;
+  label: string;
+  defaults?: Record<string, number | string>;
+}> = [
+  { kind: "linear", label: "Dense", defaults: { units: 64 } },
+  {
+    kind: "conv2d",
+    label: "Conv2D",
+    defaults: { filters: 16, kernel: 3, padding: 1, stride: 1 },
+  },
+  { kind: "relu", label: "ReLU" },
+  { kind: "leaky_relu", label: "LeakyReLU", defaults: { negative_slope: 0.01 } },
+  { kind: "gelu", label: "GELU" },
+  { kind: "tanh", label: "Tanh" },
+  { kind: "sigmoid", label: "Sigmoid" },
+  { kind: "concat", label: "Concatenate", defaults: { axis: -1 } },
+  { kind: "flatten", label: "Flatten" },
+  { kind: "global_avg_pool", label: "Global Avg Pool" },
+  { kind: "max_pool2d", label: "MaxPool2D", defaults: { kernel: 2, stride: 2 } },
+];
+
+const INPUT_LABELS: Record<string, string> = {
+  "board.self": "Your snake",
+  "board.enemy": "Opponent",
+  "board.food": "Food",
+  extras: "Extras (10)",
+};
+
+function GraphNode({ data, selected }: NodeProps) {
+  const node = data as unknown as NodeData;
+  const isInput = node.kind === "input";
+  const isOutput = node.kind === "output";
+
+  return (
+    <div
+      className={`graph-node${node.error ? " is-error" : ""}`}
+      style={{ outline: selected ? "2px solid var(--accent)" : "none" }}
+    >
+      {!isInput && <Handle type="target" position={Position.Left} />}
+      <div className="graph-node__kind">
+        {isInput ? "input" : isOutput ? "output" : node.kind}
+      </div>
+      <div className="graph-node__title">
+        {isInput
+          ? INPUT_LABELS[node.input ?? ""] ?? node.input
+          : isOutput
+            ? "Direction scores"
+            : describe(node)}
+      </div>
+      {node.shape && <div className="graph-node__shape">{node.shape}</div>}
+      {node.error && <div className="graph-node__error">{node.error}</div>}
+      {!isOutput && <Handle type="source" position={Position.Right} />}
+    </div>
+  );
+}
+
+function describe(node: NodeData): string {
+  if (node.kind === "linear") return `Dense ${node.config.units ?? ""}`;
+  if (node.kind === "conv2d")
+    return `Conv ${node.config.filters ?? ""}×${node.config.kernel ?? ""}`;
+  return node.kind;
+}
+
+const nodeTypes = { snake: GraphNode };
+
+const DEFAULT_POSITION = { x: 80, y: 80 };
+
+function asConfig(value: unknown): Record<string, number | string> {
+  if (!value || typeof value !== "object") return {};
+  const out: Record<string, number | string> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof item === "number" || typeof item === "string") out[key] = item;
+  }
+  return out;
+}
+
+function toFlow(definition: GraphDefinition): { nodes: Node[]; edges: Edge[] } {
+  const nodes: Node[] = definition.nodes.map((node, index) => ({
+    id: node.id,
+    type: "snake",
+    position: {
+      x: DEFAULT_POSITION.x + (index % 3) * 220,
+      y: DEFAULT_POSITION.y + Math.floor(index / 3) * 110,
+    },
+    data: {
+      kind: node.kind,
+      input: node.input,
+      config: asConfig(node.config),
+    } satisfies NodeData,
+  }));
+  const edges: Edge[] = definition.edges.map((edge, index) => ({
+    id: `e${index}-${edge.from}-${edge.to}`,
+    source: edge.from,
+    target: edge.to,
+    animated: false,
+  }));
+  return { nodes, edges };
+}
+
+function toDefinition(nodes: Node[], edges: Edge[]): GraphDefinition {
+  const kinds = new Map<string, NodeData>();
+  nodes.forEach((node) => {
+    kinds.set(node.id, node.data as unknown as NodeData);
+  });
+
+  // Multiple edges between the same pair carry an explicit slot, so a Concatenate
+  // keeps a stable input order and a duplicated branch is not silently merged.
+  const slots = new Map<string, number>();
+  const definitionEdges = edges.map((edge) => {
+    const key = `${edge.target}`;
+    const slot = slots.get(key) ?? 0;
+    slots.set(key, slot + 1);
+    return { from: edge.source, to: edge.target, slot };
+  });
+
+  return {
+    version: 1,
+    nodes: nodes.map((node) => {
+      const data = kinds.get(node.id)!;
+      return {
+        id: node.id,
+        kind: data.kind,
+        ...(data.input ? { input: data.input } : {}),
+        config: data.config,
+      };
+    }),
+    edges: definitionEdges,
+  };
+}
+
+function Builder() {
+  const { id } = useParams();
+  const modelId = Number(id);
+  const [model, setModel] = useState<ModelSummary | null>(null);
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [graphError, setGraphError] = useState<{
+    node_id: string | null;
+    message: string;
+  } | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [summary, graph] = await Promise.all([
+          api.model(modelId),
+          api.graph(modelId),
+        ]);
+        if (cancelled) return;
+        setModel(summary);
+        const flow = toFlow(graph.definition);
+        setNodes(flow.nodes);
+        setEdges(flow.edges);
+        await validate(graph.definition);
+      } catch (caught) {
+        if (!cancelled)
+          setError(caught instanceof Error ? caught.message : String(caught));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelId]);
+
+  const validate = useCallback(
+    async (definition: GraphDefinition) => {
+      try {
+        const result = await api.validateGraph(modelId, definition);
+        const shapes = result.shapes ?? {};
+        setNodes((current) =>
+          current.map((node) => ({
+            ...node,
+            data: {
+              ...node.data,
+              shape: shapes[node.id],
+              error:
+                result.error && result.error.node_id === node.id
+                  ? result.error.message
+                  : undefined,
+            },
+          })),
+        );
+        setGraphError(result.error);
+      } catch (caught) {
+        setGraphError({
+          node_id: null,
+          message: caught instanceof Error ? caught.message : String(caught),
+        });
+      }
+    },
+    [modelId, setNodes],
+  );
+
+  const onConnect = useCallback(
+    (connection: Connection) => {
+      // No structural rules here: any output may feed any input. Shape problems are
+      // reported as a badge on the node, never as a refused edit.
+      setEdges((current) => addEdge({ ...connection, id: crypto.randomUUID() }, current));
+    },
+    [setEdges],
+  );
+
+  function addNode(kind: string, defaults?: Record<string, number | string>) {
+    const id = `${kind}-${Math.random().toString(36).slice(2, 7)}`;
+    setNodes((current) => [
+      ...current,
+      {
+        id,
+        type: "snake",
+        position: { x: 260, y: 80 + current.length * 30 },
+        data: { kind, config: defaults ?? {} } satisfies NodeData,
+      },
+    ]);
+    setSelected(id);
+  }
+
+  function removeSelected() {
+    if (!selected) return;
+    setNodes((current) => current.filter((node) => node.id !== selected));
+    setEdges((current) =>
+      current.filter((edge) => edge.source !== selected && edge.target !== selected),
+    );
+    setSelected(null);
+  }
+
+  function patchConfig(key: string, value: number | string) {
+    if (!selected) return;
+    setNodes((current) =>
+      current.map((node) =>
+        node.id === selected
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                config: {
+                  ...((node.data as unknown as NodeData).config ?? {}),
+                  [key]: value,
+                },
+              },
+            }
+          : node,
+      ),
+    );
+  }
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      const definition = toDefinition(nodes, edges);
+      await api.saveGraph(modelId, definition);
+      await validate(definition);
+      setSaved(new Date().toLocaleTimeString());
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function compile() {
+    setBusy(true);
+    setError(null);
+    try {
+      await save();
+      await api.compile(modelId);
+      setSaved(`queued at ${new Date().toLocaleTimeString()}`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const selectedNode = useMemo(
+    () => nodes.find((node) => node.id === selected) ?? null,
+    [nodes, selected],
+  );
+  const selectedData = selectedNode
+    ? (selectedNode.data as unknown as NodeData)
+    : null;
+
+  return (
+    <div>
+      <div className="row row--between">
+        <div>
+          <h1>{model?.name ?? "Graph"}</h1>
+          <p className="muted">
+            Wire freely. Only tensor shapes are checked, and only when you save.
+          </p>
+        </div>
+        <div className="row">
+          <span className="muted">
+            {saved ? `saved ${saved}` : "unsaved"}
+          </span>
+          <button onClick={addNode.bind(null, "output", {})}>+ Output</button>
+          <button onClick={() => void save()} disabled={busy}>
+            Save
+          </button>
+          <button className="primary" onClick={() => void compile()} disabled={busy}>
+            Compile
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="error">{error}</div>}
+      {graphError && (
+        <div className="error">
+          {graphError.node_id ? `[${graphError.node_id}] ` : ""}
+          {graphError.message}
+        </div>
+      )}
+
+      <div className="graph-shell">
+        <aside className="panel node-palette">
+          <div className="muted" style={{ fontSize: "0.65rem" }}>
+            Inputs
+          </div>
+          {Object.entries(INPUT_LABELS).map(([input, label]) => (
+            <button
+              key={input}
+              onClick={() => {
+                const nodeId = input.replace(/\./g, "-");
+                if (nodes.some((node) => node.id === nodeId)) return;
+                setNodes((current) => [
+                  ...current,
+                  {
+                    id: nodeId,
+                    type: "snake",
+                    position: { x: 20, y: 60 + current.length * 60 },
+                    data: { kind: "input", input, config: {} } satisfies NodeData,
+                  },
+                ]);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+
+          <div className="muted" style={{ fontSize: "0.65rem", marginTop: "0.5rem" }}>
+            Layers
+          </div>
+          {CATALOGUE.map((item) => (
+            <button key={item.kind} onClick={() => addNode(item.kind, item.defaults)}>
+              {item.label}
+            </button>
+          ))}
+
+          <div className="muted" style={{ fontSize: "0.65rem", marginTop: "0.5rem" }}>
+            Output
+          </div>
+          <button onClick={() => addNode("output", {})}>Direction scores</button>
+        </aside>
+
+        <div className="graph-canvas">
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={onConnect}
+            onNodeClick={(_, node) => setSelected(node.id)}
+            onPaneClick={() => setSelected(null)}
+            nodeTypes={nodeTypes}
+            fitView
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background variant={BackgroundVariant.Lines} gap={24} color="#161616" />
+            <Controls showInteractive={false} />
+            <MiniMap pannable zoomable nodeColor="#2a2a2a" maskColor="#00000099" />
+          </ReactFlow>
+        </div>
+
+        <aside className="panel">
+          <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
+            <strong style={{ fontSize: "0.7rem" }}>Inspector</strong>
+            {selectedNode && (
+              <button className="small danger" onClick={removeSelected}>
+                Remove
+              </button>
+            )}
+          </div>
+
+          {!selectedData ? (
+            <p className="muted" style={{ fontSize: "0.75rem" }}>
+              Select a node. Connect an output to any input — including an activation
+              straight onto the board.
+            </p>
+          ) : (
+            <div>
+              <p className="muted" style={{ fontSize: "0.7rem" }}>
+                {selectedData.kind}
+                {selectedData.shape ? ` · ${selectedData.shape}` : ""}
+              </p>
+              {Object.entries(selectedData.config ?? {}).map(([key, value]) => (
+                <label className="field" key={key} style={{ marginBottom: "0.5rem" }}>
+                  {key}
+                  <input
+                    type={typeof value === "number" ? "number" : "text"}
+                    value={String(value)}
+                    onChange={(event) =>
+                      patchConfig(
+                        key,
+                        typeof value === "number"
+                          ? Number(event.target.value)
+                          : event.target.value,
+                      )
+                    }
+                  />
+                </label>
+              ))}
+              {selectedData.kind === "linear" && !("units" in (selectedData.config ?? {})) && (
+                <button className="small" onClick={() => patchConfig("units", 64)}>
+                  Add units
+                </button>
+              )}
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+export function GraphBuilder() {
+  return (
+    <ReactFlowProvider>
+      <Builder />
+    </ReactFlowProvider>
+  );
+}

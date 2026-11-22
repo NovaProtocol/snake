@@ -1,0 +1,449 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from shared.auth import require_user
+from shared.db import get_db
+from shared.graph import (
+    PRESETS,
+    GraphShapeError,
+    default_graph,
+    graph_hash,
+    shape_graph,
+    tensor_spec,
+)
+from shared.models import (
+    GlobalSetting,
+    Model,
+    ModelGraph,
+    ModelVersion,
+    RewardConfig,
+    User,
+)
+
+router = APIRouter(prefix="/api/models", tags=["models"])
+
+
+class ModelCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=96)
+    preset: str = "two_branch"
+
+
+class ModelPatch(BaseModel):
+    name: str | None = Field(default=None, max_length=96)
+    is_public: bool | None = None
+
+
+class GraphPut(BaseModel):
+    definition: dict[str, Any]
+
+
+class RewardsPut(BaseModel):
+    food: float = 10.0
+    death: float = -10.0
+    step: float = -0.01
+    space: float = 0.1
+    win: float = 50.0
+    max_steps_without_food: int = Field(default=200, ge=10, le=5000)
+
+
+def _slug(name: str) -> str:
+    out = "".join(char if char.isalnum() else "-" for char in name.lower()).strip("-")
+    return (out or "model")[:96]
+
+
+async def _board(db: AsyncSession) -> tuple[int, int]:
+    setting = await db.get(GlobalSetting, "board")
+    board = (setting.value if setting else {}) or {}
+    return int(board.get("width", 20)), int(board.get("height", 20))
+
+
+async def load_owned(db: AsyncSession, model_id: int, user: User) -> Model:
+    result = await db.execute(select(Model).where(Model.id == model_id))
+    model = result.scalar_one_or_none()
+    if model is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+    if model.owner_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="That model belongs to another account")
+    return model
+
+
+def model_view(model: Model, versions: list[ModelVersion]) -> dict[str, Any]:
+    by_kind: dict[str, dict[str, Any]] = {}
+    for version in versions:
+        by_kind[version.kind] = {
+            "version": version.version,
+            "status": version.status,
+            "error": version.error,
+            "metrics": version.metrics or {},
+            "board": {"width": version.board_w, "height": version.board_h},
+            "promoted_at": version.promoted_at.isoformat() if version.promoted_at else None,
+        }
+    return {
+        "id": model.id,
+        "name": model.name,
+        "slug": model.slug,
+        "owner_id": model.owner_id,
+        "is_public": model.is_public,
+        "live": by_kind.get("live"),
+        "training": by_kind.get("training"),
+    }
+
+
+@router.get("")
+async def list_models(
+    user: User = Depends(require_user), db: AsyncSession = Depends(get_db)
+):
+    query = select(Model).order_by(Model.id)
+    if user.role != "admin":
+        query = query.where(Model.owner_id == user.id)
+    models = (await db.execute(query)).scalars().all()
+
+    items = []
+    for model in models:
+        versions = (
+            await db.execute(
+                select(ModelVersion).where(ModelVersion.model_id == model.id)
+            )
+        ).scalars().all()
+        items.append(model_view(model, list(versions)))
+    return {"data": items, "meta": {"count": len(items)}}
+
+
+@router.post("", status_code=201)
+async def create_model(
+    payload: ModelCreate,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if payload.preset not in PRESETS:
+        raise HTTPException(status_code=400, detail="Unknown preset")
+
+    width, height = await _board(db)
+    model = Model(owner_id=user.id, name=payload.name, slug=_slug(payload.name))
+
+    slug = model.slug
+    counter = 2
+    while (
+        await db.execute(select(Model).where(Model.slug == slug))
+    ).scalars().first() is not None:
+        slug = f"{model.slug}-{counter}"
+        counter += 1
+    model.slug = slug
+
+    db.add(model)
+    await db.flush()
+
+    definition = PRESETS[payload.preset]
+    # Presets ship at 20x20; re-stamp them to the server's current board.
+    definition = {**definition, "board_w": width, "board_h": height}
+
+    db.add(
+        ModelGraph(
+            model_id=model.id,
+            definition=definition,
+            graph_hash=graph_hash(definition),
+            board_w=width,
+            board_h=height,
+        )
+    )
+    db.add(RewardConfig(model_id=model.id))
+    db.add(
+        ModelVersion(
+            model_id=model.id,
+            kind="training",
+            version=1,
+            graph_hash=graph_hash(definition),
+            board_w=width,
+            board_h=height,
+            status="pending",
+        )
+    )
+    await db.commit()
+
+    versions = (
+        await db.execute(select(ModelVersion).where(ModelVersion.model_id == model.id))
+    ).scalars().all()
+    return model_view(model, list(versions))
+
+
+@router.get("/{model_id}")
+async def get_model(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    model = await load_owned(db, model_id, user)
+    versions = (
+        await db.execute(select(ModelVersion).where(ModelVersion.model_id == model.id))
+    ).scalars().all()
+    return model_view(model, list(versions))
+
+
+@router.patch("/{model_id}")
+async def patch_model(
+    model_id: int,
+    payload: ModelPatch,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    model = await load_owned(db, model_id, user)
+    if payload.name is not None:
+        model.name = payload.name
+    if payload.is_public is not None:
+        model.is_public = payload.is_public
+    await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/{model_id}", status_code=204)
+async def delete_model(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    model = await load_owned(db, model_id, user)
+    await db.delete(model)
+    await db.commit()
+    return None
+
+
+@router.get("/{model_id}/graph")
+async def get_graph(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    model = await load_owned(db, model_id, user)
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalar_one_or_none()
+    if graph is None:
+        raise HTTPException(status_code=404, detail="This model has no graph")
+    return {
+        "definition": graph.definition,
+        "board": {"width": graph.board_w, "height": graph.board_h},
+        "graph_hash": graph.graph_hash,
+    }
+
+
+@router.put("/{model_id}/graph")
+async def put_graph(
+    model_id: int,
+    payload: GraphPut,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    model = await load_owned(db, model_id, user)
+    width, height = await _board(db)
+    definition = {**payload.definition, "board_w": width, "board_h": height}
+
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalar_one_or_none()
+    if graph is None:
+        graph = ModelGraph(model_id=model.id)
+        db.add(graph)
+
+    graph.definition = definition
+    graph.board_w = width
+    graph.board_h = height
+    graph.graph_hash = graph_hash(definition)
+
+    await _mark_recompile(db, model.id, graph.graph_hash, width, height)
+    await db.commit()
+    return {
+        "graph_hash": graph.graph_hash,
+        "board": {"width": width, "height": height},
+        "errors": [],
+    }
+
+
+@router.post("/{model_id}/graph/validate")
+async def validate_graph(
+    model_id: int,
+    payload: GraphPut,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the shape error, if any. Never refuses the definition itself."""
+    await load_owned(db, model_id, user)
+    width, height = await _board(db)
+    try:
+        shapes = shape_graph(payload.definition, width, height)
+    except GraphShapeError as exc:
+        return {"ok": False, "error": exc.as_dict(), "shapes": {}}
+    return {
+        "ok": True,
+        "error": None,
+        "shapes": {node_id: shape.describe() for node_id, shape in shapes.items()},
+    }
+
+
+@router.get("/{model_id}/tensor-spec")
+async def get_tensor_spec(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await load_owned(db, model_id, user)
+    width, height = await _board(db)
+    return tensor_spec(width, height)
+
+
+@router.get("/{model_id}/rewards")
+async def get_rewards(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    model = await load_owned(db, model_id, user)
+    row = (
+        await db.execute(select(RewardConfig).where(RewardConfig.model_id == model.id))
+    ).scalar_one_or_none()
+    if row is None:
+        return RewardsPut().model_dump()
+    return {
+        "food": row.food,
+        "death": row.death,
+        "step": row.step,
+        "space": row.space,
+        "win": row.win,
+        "max_steps_without_food": row.max_steps_without_food,
+    }
+
+
+@router.put("/{model_id}/rewards")
+async def put_rewards(
+    model_id: int,
+    payload: RewardsPut,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    model = await load_owned(db, model_id, user)
+    row = (
+        await db.execute(select(RewardConfig).where(RewardConfig.model_id == model.id))
+    ).scalar_one_or_none()
+    if row is None:
+        row = RewardConfig(model_id=model.id)
+        db.add(row)
+    for field, value in payload.model_dump().items():
+        setattr(row, field, value)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/{model_id}/compile")
+async def request_compile(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Queue the training state for compilation; the trainer worker does the work."""
+    model = await load_owned(db, model_id, user)
+    width, height = await _board(db)
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalar_one_or_none()
+    if graph is None:
+        raise HTTPException(status_code=400, detail="Save a graph first")
+
+    try:
+        shape_graph(graph.definition, width, height)
+    except GraphShapeError as exc:
+        raise HTTPException(status_code=422, detail=exc.as_dict()) from exc
+
+    version = await _version(db, model.id, "training")
+    version.graph_hash = graph.graph_hash
+    version.board_w = width
+    version.board_h = height
+    version.status = "pending"
+    version.error = None
+    await db.commit()
+    return {"ok": True, "status": version.status}
+
+
+@router.get("/{model_id}/versions")
+async def list_versions(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    model = await load_owned(db, model_id, user)
+    versions = (
+        await db.execute(select(ModelVersion).where(ModelVersion.model_id == model.id))
+    ).scalars().all()
+    return {"data": [model_view(model, [v])[v.kind] for v in versions]}
+
+
+@router.post("/{model_id}/promote")
+async def promote(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Copy the training state onto the live slot, bumping the version."""
+    import shutil
+    from pathlib import Path
+
+    from shared.models import utcnow
+
+    model = await load_owned(db, model_id, user)
+    training = await _version(db, model.id, "training")
+    if training.status != "ready" or not training.onnx_path:
+        raise HTTPException(
+            status_code=409,
+            detail="The training state has not been compiled yet",
+        )
+
+    live = await _version(db, model.id, "live")
+    live.version = max(live.version, training.version) + 1
+    live.graph_hash = training.graph_hash
+    live.board_w = training.board_w
+    live.board_h = training.board_h
+    live.status = "ready"
+    live.error = None
+    live.metrics = dict(training.metrics or {})
+    live.promoted_at = utcnow()
+
+    if training.onnx_path:
+        source = Path(training.onnx_path)
+        target = source.parent.parent / "live" / f"v{live.version}" / "model.onnx"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        live.onnx_path = str(target)
+
+    await db.commit()
+    return {"ok": True, "version": live.version}
+
+
+async def _version(db: AsyncSession, model_id: int, kind: str) -> ModelVersion:
+    row = (
+        await db.execute(
+            select(ModelVersion).where(
+                ModelVersion.model_id == model_id, ModelVersion.kind == kind
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = ModelVersion(model_id=model_id, kind=kind, version=1)
+        db.add(row)
+        await db.flush()
+    return row
+
+
+async def _mark_recompile(
+    db: AsyncSession, model_id: int, new_hash: str, width: int, height: int
+) -> None:
+    versions = (
+        await db.execute(select(ModelVersion).where(ModelVersion.model_id == model_id))
+    ).scalars().all()
+    for version in versions:
+        if version.graph_hash != new_hash or version.board_w != width or version.board_h != height:
+            if version.status == "ready":
+                version.status = "recompile_required"

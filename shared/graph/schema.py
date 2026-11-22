@@ -1,0 +1,186 @@
+"""Graph IR and the fixed tensor contract.
+
+A graph is a DAG of nodes. Nothing here forbids a shape or an ordering: any node may feed
+any other node, and any node may be wired straight to an input. Only `validate_shapes`
+decides whether the wiring is runnable, and it reports a node id rather than refusing an
+edit.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+# ---------------------------------------------------------------- tensor contract
+
+BOARD_SELF = "board.self"
+BOARD_ENEMY = "board.enemy"
+BOARD_FOOD = "board.food"
+EXTRAS = "extras"
+OUTPUT = "output"
+
+INPUT_NODES: tuple[str, ...] = (BOARD_SELF, BOARD_ENEMY, BOARD_FOOD, EXTRAS)
+BOARD_INPUTS: tuple[str, ...] = (BOARD_SELF, BOARD_ENEMY, BOARD_FOOD)
+
+DIRECTION_ORDER: tuple[str, ...] = ("up", "down", "left", "right")
+EXTRAS_ORDER: tuple[str, ...] = (
+    "facing_up",
+    "facing_right",
+    "facing_down",
+    "facing_left",
+    "self_length_ratio",
+    "enemy_length_ratio",
+    "food_dx",
+    "food_dy",
+    "tick_ratio",
+    "score_ratio",
+)
+
+# ---------------------------------------------------------------- node catalogue
+
+
+@dataclass(frozen=True)
+class NodeSpec:
+    kind: str
+    label: str
+    category: str
+    config: dict[str, Any] = field(default_factory=dict)
+    min_inputs: int = 1
+    max_inputs: int = 1
+
+
+NODE_SPECS: dict[str, NodeSpec] = {
+    spec.kind: spec
+    for spec in (
+        NodeSpec("linear", "Dense", "core", {"units": 64}),
+        NodeSpec(
+            "conv2d",
+            "Conv2D",
+            "core",
+            {"filters": 16, "kernel": 3, "padding": 1, "stride": 1},
+        ),
+        NodeSpec("relu", "ReLU", "activation", {}),
+        NodeSpec("leaky_relu", "LeakyReLU", "activation", {"negative_slope": 0.01}),
+        NodeSpec("gelu", "GELU", "activation", {}),
+        NodeSpec("tanh", "Tanh", "activation", {}),
+        NodeSpec("sigmoid", "Sigmoid", "activation", {}),
+        NodeSpec("concat", "Concatenate", "merge", {"axis": -1}, min_inputs=2, max_inputs=16),
+        NodeSpec("flatten", "Flatten", "reshape", {}),
+        NodeSpec("global_avg_pool", "Global Avg Pool", "reshape", {}),
+        NodeSpec(
+            "max_pool2d", "MaxPool2D", "reshape", {"kernel": 2, "stride": 2}
+        ),
+        NodeSpec("output", "Direction Scores", "output", {}, min_inputs=1, max_inputs=4),
+    )
+}
+
+TRAINABLE = {"linear", "conv2d"}
+
+
+def default_graph(width: int = 20, height: int = 20) -> dict[str, Any]:
+    """Two-branch preset: board stack through a conv, extras through a dense, merged."""
+    return {
+        "version": 1,
+        "board_w": width,
+        "board_h": height,
+        "nodes": [
+            {"id": "self", "kind": "input", "input": BOARD_SELF},
+            {"id": "enemy", "kind": "input", "input": BOARD_ENEMY},
+            {"id": "food", "kind": "input", "input": BOARD_FOOD},
+            {"id": "extras", "kind": "input", "input": EXTRAS},
+            {"id": "stack", "kind": "concat", "config": {"axis": 0}},
+            {"id": "conv", "kind": "conv2d", "config": {"filters": 16, "kernel": 3, "padding": 1, "stride": 1}},
+            {"id": "act", "kind": "relu", "config": {}},
+            {"id": "pool", "kind": "global_avg_pool", "config": {}},
+            {"id": "board_dense", "kind": "linear", "config": {"units": 64}},
+            {"id": "extras_dense", "kind": "linear", "config": {"units": 32}},
+            {"id": "extras_act", "kind": "relu", "config": {}},
+            {"id": "merge", "kind": "concat", "config": {"axis": -1}},
+            {"id": "head", "kind": "linear", "config": {"units": 4}},
+            {"id": "scores", "kind": "output", "config": {}},
+        ],
+        "edges": [
+            {"from": "self", "to": "stack"},
+            {"from": "enemy", "to": "stack"},
+            {"from": "food", "to": "stack"},
+            {"from": "stack", "to": "conv"},
+            {"from": "conv", "to": "act"},
+            {"from": "act", "to": "pool"},
+            {"from": "pool", "to": "board_dense"},
+            {"from": "extras", "to": "extras_dense"},
+            {"from": "extras_dense", "to": "extras_act"},
+            {"from": "board_dense", "to": "merge"},
+            {"from": "extras_act", "to": "merge"},
+            {"from": "merge", "to": "head"},
+            {"from": "head", "to": "scores"},
+        ],
+    }
+
+
+def simple_hidden(width: int = 20, height: int = 20) -> dict[str, Any]:
+    """Starter preset: flatten the board stack, concat extras, one hidden layer."""
+    return {
+        "version": 1,
+        "board_w": width,
+        "board_h": height,
+        "nodes": [
+            {"id": "self", "kind": "input", "input": BOARD_SELF},
+            {"id": "enemy", "kind": "input", "input": BOARD_ENEMY},
+            {"id": "food", "kind": "input", "input": BOARD_FOOD},
+            {"id": "extras", "kind": "input", "input": EXTRAS},
+            {"id": "stack", "kind": "concat", "config": {"axis": 0}},
+            {"id": "flat", "kind": "flatten", "config": {}},
+            {"id": "merge", "kind": "concat", "config": {"axis": -1}},
+            {"id": "hidden", "kind": "linear", "config": {"units": 128}},
+            {"id": "act", "kind": "relu", "config": {}},
+            {"id": "head", "kind": "linear", "config": {"units": 4}},
+            {"id": "scores", "kind": "output", "config": {}},
+        ],
+        "edges": [
+            {"from": "self", "to": "stack"},
+            {"from": "enemy", "to": "stack"},
+            {"from": "food", "to": "stack"},
+            {"from": "stack", "to": "flat"},
+            {"from": "flat", "to": "merge"},
+            {"from": "extras", "to": "merge"},
+            {"from": "merge", "to": "hidden"},
+            {"from": "hidden", "to": "act"},
+            {"from": "act", "to": "head"},
+            {"from": "head", "to": "scores"},
+        ],
+    }
+
+
+PRESETS: dict[str, dict[str, Any]] = {
+    "two_branch": default_graph(),
+    "simple_hidden": simple_hidden(),
+}
+
+
+def graph_hash(definition: dict[str, Any]) -> str:
+    """Stable hash of the wiring only; board size is tracked separately."""
+    payload = {
+        "nodes": sorted(
+            (
+                {
+                    "id": node.get("id"),
+                    "kind": node.get("kind"),
+                    "input": node.get("input"),
+                    "config": node.get("config") or {},
+                }
+                for node in definition.get("nodes", [])
+            ),
+            key=lambda item: str(item["id"]),
+        ),
+        "edges": sorted(
+            (
+                (edge.get("from"), edge.get("to"), edge.get("slot", 0))
+                for edge in definition.get("edges", [])
+            ),
+            key=str,
+        ),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()

@@ -5,27 +5,47 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from apps.bootstrap import seed
 from apps.config import PROJECT_ROOT, get_config
-from apps.routes import not_found, router
+from apps.routes import admin, auth, matches, models, public, training
 
 _STATIC_DIR = PROJECT_ROOT / "static"
 
+API_PREFIXES = ("/api/", "/health")
+
 
 def create_app() -> FastAPI:
-    """Build the application once for granian and once per test."""
     config = get_config()
 
-    app = FastAPI(title="Snake Arena", debug=config.debug)
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await seed()
+        yield
+        from shared import db
+
+        await db.dispose()
+
+    app = FastAPI(title="Competitive AI Snake", debug=config.debug, lifespan=lifespan)
 
     _STATIC_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
-    app.include_router(router)
+    app.include_router(auth.router)
+    app.include_router(models.router)
+    app.include_router(training.router)
+    app.include_router(matches.router)
+    app.include_router(admin.router)
+    app.include_router(public.router)
+    app.include_router(public.root_router)
+
+    from apps.spa import router as spa_router
+
+    app.include_router(spa_router)
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        if exc.status_code == 404 and not request.url.path.startswith("/api/"):
-            return not_found(request)  # type: ignore[return-value]
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 
     return app

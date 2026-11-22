@@ -1,95 +1,131 @@
-# Snake Arena
+# Competitive AI Snake
 
-Neural networks play snake in the browser. Every move is decided client-side
-with ONNX Runtime Web (WASM); the server only serves pages, metadata, and model
-bytes.
+An account-based arena where you build neural networks visually, train them on the
+server under your own reward settings, promote the trained state, and race or fight it.
 
-**Stack:** Python 3.14 + FastAPI + Granian · Caddy · ONNX Runtime Web · MkDocs
-**Design language:** brutalism/dark
-
-## Pages
-
-| Path | What it is |
-|---|---|
-| `/` | Landing page |
-| `/inference` | Seeded boards, one per network; run one or run all |
-| `/comparison` | Average length, success rate, steps, time to max |
-| `/info/<id>` | Metadata and a single runnable board |
-| `/documentation/` | This documentation site |
+**Stack:** Python 3.14 + FastAPI + Granian · PyTorch (trainer only) · ONNX Runtime
+(server) + ONNX Runtime Web (browser) · React 19 + TypeScript + Vite · MySQL 8.4 · Caddy
 
 ## How it works
 
-`caddy` (`:7090`) is the entry point and fans out by path to `snake_main`
-(`:7091`) and `snake_documentation` (`:8005`). Gating is a GateKeeper routing
-decision; the local Caddyfile carries zero `forward_auth`.
-
-`GET /api/networks` rescans the networks directory on every call, so a new pair
-of files appears immediately. The browser loads each `.onnx` model, builds the
-24-float feature vector for every legal direction, and takes the highest score.
-
-## Model contract
-
-A network is a pair of files in `NETWORKS_DIR`:
-
 ```
-<id>.onnx
-<id>.json
+frontend/  React SPA, served at /app          (built into static/app)
+apps/      FastAPI: auth, models, graphs, training control, matches, admin
+trainer/   torch worker: compiles graphs, runs REINFORCE, writes checkpoints
+shared/    game engine, graph IR, match protocol, rewards, DB models
 ```
 
-The sidecar declares the board, feature spec, architecture, model metadata,
-and the 50-run evaluation:
+Inference happens in two places, from one rulebook:
 
-```json
-{
-  "format": "snake-network/1",
-  "board": { "width": 10, "height": 10 },
-  "feature_spec": "snake-rel-v1",
-  "input_dim": 24,
-  "output_dim": 1,
-  "output_mode": "score",
-  "stats": { "runs": 50, "success_rate": 0.96, "working": true }
-}
-```
+- **Browser** — `/app/play` runs both modes client-side with ONNX Runtime Web. Both
+  snakes act on a barrier: a tick resolves only after every model answers.
+- **Server** — ranked matches and tournaments use the same `resolve_tick`, with an
+  `asyncio.gather` barrier so a slow model delays the tick for everyone.
 
-The ONNX graph takes `float32[batch, 24]` named `features` and returns
-`float32[batch, 1]` named `score`. Board size, architecture, and loss are read
-from the sidecar — nothing about the model is hardcoded in the frontend.
+`shared/engine` and `frontend/src/game` are pinned against the same golden vectors
+(`frontend/tests/golden.json`), so the two engines cannot drift.
 
-The feature order is fixed in `static/js/snake/features.js` and mirrored in
-`training/snake_env.py`:
+## Models
 
-```
-0-3   candidate direction one-hot (up, right, down, left)
-4-7   current direction one-hot
-8     wall distance along the candidate direction
-9-11  blocked straight / left / right after the move
-12    reachable free cells after the move
-13    BFS distance to food
-14    Manhattan distance to food
-15-16 food delta x, y
-17    snake length / board area
-18    free cells / board area
-19-20 head x, y
-21    Manhattan distance to the tail
-22    candidate cell is the previous tail
-23    1 / sqrt(board area)
-```
+Every model owns two states:
 
-Only non-reverse, non-immediately-fatal directions are scored. A seed fixes the
-food candidate sequence for every board, so same-sized networks play the same
-food positions.
+| State | Used by |
+|---|---|
+| `live_model` | public inference, opponents, ranked matches |
+| `live_training_state` | mutated by training |
 
-Working means the network fills the board on at least 90% of its 50 evaluation
-runs. Score is snake length; the maximum is width × height.
+**Promote to Live** copies the training artifact into the live slot and bumps the
+version. Training never touches the live slot.
+
+Compiled artifacts are keyed by `(graph_hash, board_w, board_h)`, because `Flatten →
+Dense` bakes the board area into the weight matrix. Changing the board through the admin
+panel marks every ready version `recompile_required`.
+
+## Tensor contract
+
+Inputs, in this order:
+
+| Name | Shape | Meaning |
+|---|---|---|
+| `self` | `[1, H, W]` | your snake, head = `len`, tail = `1`, divided by length |
+| `enemy` | `[1, H, W]` | opponent, same numbering (zeros in solo) |
+| `food` | `[1, H, W]` | `1.0` at the food |
+| `extras` | `[10]` | facing one-hot, own/enemy length ratio, food Δx/Δy, tick, score |
+
+Output: `scores[4]` in `[up, down, left, right]` order. Illegal directions are masked
+before the argmax.
+
+## Graph builder
+
+Nodes: Dense, Conv2D, ReLU, LeakyReLU, GELU, Tanh, Sigmoid, Concatenate, Flatten,
+Global Avg Pool, MaxPool2D, plus the four inputs and one output.
+
+There are **no structural restrictions**. A ReLU may sit directly on a board plane, a
+Concat may join anything of equal rank, and duplicated branches are preserved by slot
+order. Only tensor-shape errors are reported, and they name the node that would fail.
+
+## Game modes
+
+**Solo** — one snake, maximise length in minimum ticks. Score is length.
+
+**Versus** — two snakes, simultaneous ticks. Score starts at one grace period, each food
+buys another, and it drains 1 point per `decay_every` ticks. At zero the snake is
+eliminated, so circling cannot stall a match.
+
+Every versus run is **two rounds**: round 2 swaps spawn slots and reuses the same food
+seed, so neither side wins on spawn luck.
+
+## Training
+
+Server-mediated, headless. Solo or versus (against its own live model, a chosen live
+model, or a random one). REINFORCE with an entropy bonus over the legal-move softmax,
+reading the owner's reward settings:
+
+| Setting | Meaning |
+|---|---|
+| `food` | reward per food eaten |
+| `death` | penalty on death |
+| `step` | per-tick penalty |
+| `space` | bonus for keeping reachable space |
+| `win` | bonus for filling the board |
+| `max_steps_without_food` | episode cap without progress |
+
+The training page also runs the current training state in your browser, so you can watch
+it without leaving the page.
+
+## Account types
+
+- **user** — owns models, graphs, reward settings, and training runs.
+- **admin** — plus: board size, decay interval, match step cap, user management,
+  model listing, tournaments, and server/training status.
+
+The admin account is seeded from `ADMIN_USER` / `ADMIN_PASS` and reconciled on every
+boot.
 
 ## API
 
-| Method | Path | Returns |
+Everything JSON lives under `/api`. Highlights:
+
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/networks` | `{networks: [...], count}` |
-| GET | `/api/networks/<id>` | one sidecar |
-| GET | `/api/networks/<id>/model` | the ONNX bytes (ETag) |
-| GET | `/health` | `{"status": "ok"}` |
+| POST | `/api/auth/register` · `/api/auth/login` · `/api/auth/logout` | session cookie |
+| GET/POST | `/api/models` | list / create |
+| GET/PUT | `/api/models/{id}/graph` | graph definition |
+| POST | `/api/models/{id}/graph/validate` | shape check, returns the failing node |
+| POST | `/api/models/{id}/compile` | queue a compile |
+| POST | `/api/models/{id}/promote` | copy training state to live |
+| GET/PUT | `/api/models/{id}/rewards` | reward settings |
+| POST | `/api/training/jobs` | start training |
+| POST | `/api/training/jobs/{id}/{pause,resume,stop}` | control a run |
+| GET | `/api/training/jobs/{id}/events` | SSE progress |
+| POST | `/api/matches` | start a two-round match |
+| GET | `/api/matches/{id}/events` | SSE tick stream |
+| POST | `/api/tournaments` | admin: every-pair tournament |
+| GET/PATCH | `/api/admin/settings` | admin: board, decay, step cap |
+| GET | `/api/public/models` | models with a ready live version |
+| GET | `/health` | liveness |
+
+Live views use **SSE**, not WebSockets: the gate does not proxy upgrades.
 
 ## Ports
 
@@ -98,30 +134,38 @@ runs. Score is snake length; the maximum is width × height.
 | Caddy | `7090` (host loopback) |
 | App | `7091` (internal) |
 | Documentation | `8005` (internal) |
+| MySQL | internal only |
 
 ## Quick start
 
 ```bash
 cd snake
 export DEPLOYMENT_TYPE=debug
+export SECRET_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+export MYSQL_PASS=dev-password
+export ADMIN_USER=admin
+export ADMIN_PASS=change-me
+export DATABASE_URL=sqlite+aiosqlite:///./dev.db
 
-npm install
-npm run build
-
+cd frontend && npm install --include=dev && npm run build && cd ..
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r requirements.txt
 python run.py
 ```
 
-There is no `.env` file. Values come from the shell or compose interpolation
-(`${VAR:?}` in `compose.yaml`); `.env.example` documents them.
+`SECRET_KEY`, `MYSQL_PASS`, `ADMIN_USER` and `ADMIN_PASS` have no defaults: the app
+refuses to boot without them.
+
+Open `http://127.0.0.1:7091/app`. The trainer runs separately:
+
+```bash
+python -m trainer.worker
+```
 
 ## Tests
 
 ```bash
-pytest
-npm test
+pytest                      # backend: auth, engine, graph, matches, training, SPA
+cd frontend && npm test     # TS↔Python engine parity
+cd frontend && npm run build
 ```
-
-The Python and Node suites pin the same RNG, food-spawn, and feature-vector
-snapshots, so the browser and the trainer cannot drift.

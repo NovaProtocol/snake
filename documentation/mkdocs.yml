@@ -28,6 +28,6 @@ plugins:
 
 nav:
   - Home: index.md
-  - Inference: inference.md
+  - Arena: arena.md
   - Model format: model-format.md
   - API: api.md

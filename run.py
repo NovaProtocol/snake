@@ -5,7 +5,7 @@ import os
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Snake Arena")
+    parser = argparse.ArgumentParser(description="Competitive AI Snake")
     parser.add_argument(
         "--mode",
         choices=["debug", "production"],

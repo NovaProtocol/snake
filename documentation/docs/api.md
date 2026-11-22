@@ -1,50 +1,71 @@
 # API
 
-## `GET /api/networks`
+All JSON. Session auth uses an `HttpOnly` cookie (`snake_token`, `SameSite=Lax`).
 
-Rescans `NETWORKS_DIR` on every request — never cached.
+## Auth
 
-```json
-{
-  "networks": [
-    {
-      "id": "snake-mlp",
-      "name": "Snake MLP",
-      "board": { "width": 10, "height": 10 },
-      "feature_spec": "snake-rel-v1",
-      "input_dim": 24,
-      "output_dim": 1,
-      "output_mode": "score",
-      "max_score": 100,
-      "model_url": "/api/networks/snake-mlp/model",
-      "architecture": { "summary": "MLP 24 -> 64 -> 1", "parameters": 1741 },
-      "training": { "algorithm": "imitation" },
-      "stats": { "runs": 50, "success_rate": 0.96, "working": true }
-    }
-  ],
-  "count": 1
-}
-```
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| POST | `/api/auth/register` | `{username, password}` | 201, sets the cookie |
+| POST | `/api/auth/login` | `{username, password}` | 200, sets the cookie |
+| POST | `/api/auth/logout` | — | clears the cookie |
+| GET | `/api/auth/me` | — | 401 when signed out |
 
-`Cache-Control: no-store`.
+## Models
 
-## `GET /api/networks/<id>`
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/models` | owned models, admins see all |
+| POST | `/api/models` | `{name, preset}` |
+| GET/PATCH/DELETE | `/api/models/{id}` | patch `name` / `is_public` |
+| GET/PUT | `/api/models/{id}/graph` | graph definition |
+| POST | `/api/models/{id}/graph/validate` | `{ok, error, shapes}` — never refuses a structure |
+| GET | `/api/models/{id}/tensor-spec` | shapes and orders for the current board |
+| GET/PUT | `/api/models/{id}/rewards` | food, death, step, space, win, max_steps_without_food |
+| POST | `/api/models/{id}/compile` | queue a compile |
+| POST | `/api/models/{id}/promote` | training → live, bumps the version |
+| GET | `/api/models/{id}/versions` | |
 
-The same object for one network, including `notes` and `source`.
+## Training
 
-## `GET /api/networks/<id>/model`
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/training/jobs` | `{model_id, mode, episodes, opponent_kind?, opponent_model_id?}` |
+| GET | `/api/training/jobs` | own jobs |
+| GET | `/api/training/jobs/{id}` | |
+| POST | `/api/training/jobs/{id}/{pause,resume,stop}` | |
+| GET | `/api/training/jobs/{id}/events` | SSE: history frames, then status |
+| GET | `/api/training/jobs/{id}/snapshot.onnx` | the current training state |
 
-The raw ONNX bytes as `application/octet-stream`, with a strong `ETag`.
-`If-None-Match` returns `304`. The response is `Cache-Control: no-cache`, so a
-retrained model is picked up on the next load.
+## Matches and tournaments
 
-## `GET /health`
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/matches` | `{model_a_id, model_b_id, seed?, decay_every?}` |
+| GET | `/api/matches` · `/api/matches/{id}` | |
+| GET | `/api/matches/{id}/events` | SSE tick stream |
+| POST | `/api/tournaments` | admin; every pair, aggregated leaderboard |
+| GET | `/api/tournaments` · `/api/tournaments/{id}` | standings included |
 
-```json
-{ "status": "ok" }
-```
+## Admin
+
+| Method | Path | Notes |
+|---|---|---|
+| GET/PATCH | `/api/admin/settings` | board, decay_every, match_step_cap |
+| GET | `/api/admin/users` · PATCH `/api/admin/users/{id}` | |
+| GET | `/api/admin/models` | every model with version status |
+| GET | `/api/admin/status` | queue depth, sessions, data dir |
+
+## Public
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/public/spec` | board, tensor spec, decay, step cap |
+| GET | `/api/public/models` | models with a ready live version |
+| GET | `/api/public/models/{id}/model.onnx` | the live bytes |
+| GET | `/health` | `{"status": "ok"}` |
 
 ## Errors
 
-Unknown or invalid ids return `404` with `{"error": "..."}`. Page routes return
-the styled 404 page instead.
+`{"error": "message"}` with a matching status. A shape failure returns
+`{"error": {"node_id": "...", "message": "..."}}` from the validate route.

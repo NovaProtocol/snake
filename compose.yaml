@@ -9,9 +9,21 @@ services:
     restart: unless-stopped
     environment:
       DEPLOYMENT_TYPE: ${DEPLOYMENT_TYPE:?DEPLOYMENT_TYPE is required}
-      NETWORKS_DIR: /data/networks
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+      MYSQL_USER: ${MYSQL_USER:-snake}
+      MYSQL_PASS: ${MYSQL_PASS:?MYSQL_PASS is required}
+      MYSQL_HOST: mysql-db
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-snake}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      ADMIN_USER: ${ADMIN_USER:?ADMIN_USER is required}
+      ADMIN_PASS: ${ADMIN_PASS:?ADMIN_PASS is required}
+      DATA_DIR: /data
     volumes:
-      - networks_data:/data/networks:ro
+      - models_data:/data/models
+    depends_on:
+      mysql-db:
+        condition: service_healthy
     expose:
       - "7091"
     healthcheck:
@@ -19,38 +31,55 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
-    mem_limit: 256m
+      start_period: 15s
+    mem_limit: 768m
     networks:
       - default
 
-  training:
+  trainer:
     build:
-      context: ./training
-      dockerfile: Dockerfile
-    container_name: snake_training
+      context: .
+      dockerfile: trainer/Dockerfile
+    container_name: snake_trainer
     restart: unless-stopped
     environment:
-      TRAINING_PASSWORD: ${TRAINING_PASSWORD:?TRAINING_PASSWORD is required}
-      NETWORKS_DIR: /data/networks
-      NOTEBOOKS_DIR: /data/notebooks
-      MARIMO_PORT: "7092"
-      # The gateway proxies HTTP streams but not WebSocket upgrades, so the
-      # notebook kernel connects over SSE. Its terminal/LSP panels still need a
-      # WebSocket and are unavailable behind the gate.
-      MARIMO_SERVER_TRANSPORT: sse
+      DEPLOYMENT_TYPE: ${DEPLOYMENT_TYPE:?DEPLOYMENT_TYPE is required}
+      MYSQL_USER: ${MYSQL_USER:-snake}
+      MYSQL_PASS: ${MYSQL_PASS:?MYSQL_PASS is required}
+      MYSQL_HOST: mysql-db
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-snake}
+      DATA_DIR: /data
+      OMP_NUM_THREADS: "2"
     volumes:
-      - networks_data:/data/networks
-      - notebooks_data:/data/notebooks
-    expose:
-      - "7092"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:7092/training/health')"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 40s
+      - models_data:/data/models
+    depends_on:
+      mysql-db:
+        condition: service_healthy
+      app:
+        condition: service_started
     mem_limit: 3g
+    networks:
+      - default
+
+  mysql-db:
+    image: mysql:8.4
+    container_name: snake_db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_PASS:?MYSQL_PASS is required}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-snake}
+      MYSQL_USER: ${MYSQL_USER:-snake}
+      MYSQL_PASSWORD: ${MYSQL_PASS:?MYSQL_PASS is required}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_PASS}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    mem_limit: 512m
     networks:
       - default
 
@@ -82,7 +111,6 @@ services:
       - "127.0.0.1:7090:7090"
     depends_on:
       - app
-      - training
       - documentation
     mem_limit: 128m
     networks:
@@ -90,8 +118,8 @@ services:
       - gatekeeper
 
 volumes:
-  networks_data:
-  notebooks_data:
+  mysql_data:
+  models_data:
 
 networks:
   default:

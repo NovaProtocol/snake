@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+UP = (0, -1)
+RIGHT = (1, 0)
+DOWN = (0, 1)
+LEFT = (-1, 0)
+
+DIRECTIONS: tuple[tuple[int, int], ...] = (UP, RIGHT, DOWN, LEFT)
+# Output order is [up, down, left, right]; keep these two lists distinct.
+OUTPUT_ORDER: tuple[tuple[int, int], ...] = (UP, DOWN, LEFT, RIGHT)
+
+INITIAL_LENGTH = 3
+
+
+class Mulberry32:
+    """Seeded generator; identical to the browser implementation."""
+
+    __slots__ = ("state",)
+
+    def __init__(self, seed: int) -> None:
+        self.state = seed & 0xFFFFFFFF
+
+    def __call__(self) -> float:
+        self.state = (self.state + 0x6D2B79F5) & 0xFFFFFFFF
+        value = self.state
+        value = ((value ^ (value >> 15)) * (value | 1)) & 0xFFFFFFFF
+        mixed = (value + (((value ^ (value >> 7)) * (value | 61)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        value = (value ^ mixed) & 0xFFFFFFFF
+        return ((value ^ (value >> 14)) & 0xFFFFFFFF) / 4294967296.0
+
+
+@dataclass
+class Snake:
+    cells: list[tuple[int, int]]
+    direction: tuple[int, int] = RIGHT
+    food_eaten: int = 0
+    score: float = 0.0
+    alive: bool = True
+    eliminated: bool = False
+    death_reason: str | None = None
+
+    @property
+    def head(self) -> tuple[int, int]:
+        return self.cells[0]
+
+    @property
+    def tail(self) -> tuple[int, int]:
+        return self.cells[-1]
+
+    @property
+    def length(self) -> int:
+        return len(self.cells)
+
+    def copy(self) -> "Snake":
+        return Snake(
+            cells=list(self.cells),
+            direction=self.direction,
+            food_eaten=self.food_eaten,
+            score=self.score,
+            alive=self.alive,
+            eliminated=self.eliminated,
+            death_reason=self.death_reason,
+        )
+
+
+@dataclass
+class Arena:
+    width: int
+    height: int
+    seed: int
+    decay_every: int = 0
+    step_cap: int = 0
+    snakes: list[Snake] = field(default_factory=list)
+    food: tuple[int, int] | None = None
+    ticks: int = 0
+    done: bool = False
+    result: str | None = None
+    _rng: Mulberry32 = field(default=None, repr=False)  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        self._rng = Mulberry32(self.seed)
+        if not self.step_cap:
+            self.step_cap = 50 * self.width * self.height
+
+    @property
+    def cells(self) -> int:
+        return self.width * self.height
+
+    def in_bounds(self, cell: tuple[int, int]) -> bool:
+        x, y = cell
+        return 0 <= x < self.width and 0 <= y < self.height
+
+    def occupied(self) -> dict[tuple[int, int], list[int]]:
+        """Map cell -> indices of living snakes whose body covers it."""
+        taken: dict[tuple[int, int], list[int]] = {}
+        for index, snake in enumerate(self.snakes):
+            if not snake.alive:
+                continue
+            for cell in snake.cells:
+                taken.setdefault(cell, []).append(index)
+        return taken
+
+    def spawn_food(self) -> tuple[int, int] | None:
+        taken = set()
+        for snake in self.snakes:
+            if snake.alive:
+                taken.update(snake.cells)
+        free = [
+            (x, y)
+            for y in range(self.height)
+            for x in range(self.width)
+            if (x, y) not in taken
+        ]
+        if not free:
+            return None
+        return free[int(self._rng() * len(free)) % len(free)]
+
+    def legal_directions(self, index: int) -> list[tuple[int, int]]:
+        """Never reverse; never step off the board or into a body that stays put."""
+        snake = self.snakes[index]
+        taken = self.occupied()
+        legal: list[tuple[int, int]] = []
+        for direction in OUTPUT_ORDER:
+            if direction == (-snake.direction[0], -snake.direction[1]):
+                continue
+            head = snake.head
+            target = (head[0] + direction[0], head[1] + direction[1])
+            if not self.in_bounds(target):
+                continue
+            holders = taken.get(target, [])
+            # A cell is passable when every occupier is a tail about to vacate.
+            blocking = False
+            for holder in holders:
+                other = self.snakes[holder]
+                if target == other.tail and len(other.cells) > 1:
+                    continue
+                blocking = True
+                break
+            if not blocking:
+                legal.append(direction)
+        return legal
+
+    def observation(self, index: int) -> dict:
+        """Pre-tick snapshot; never includes another snake's pending direction."""
+        me = self.snakes[index]
+        enemy = self.snakes[1 - index] if len(self.snakes) > 1 else None
+        return {
+            "width": self.width,
+            "height": self.height,
+            "ticks": self.ticks,
+            "step_cap": self.step_cap,
+            "decay_every": self.decay_every,
+            "food": self.food,
+            "self": {
+                "cells": list(me.cells),
+                "direction": me.direction,
+                "length": me.length,
+                "score": me.score,
+                "food_eaten": me.food_eaten,
+            },
+            "enemy": (
+                {
+                    "cells": list(enemy.cells),
+                    "length": enemy.length,
+                    "score": enemy.score,
+                    "food_eaten": enemy.food_eaten,
+                }
+                if enemy is not None and enemy.alive
+                else None
+            ),
+        }
