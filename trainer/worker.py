@@ -178,7 +178,7 @@ async def run_job(job_id: int) -> None:
             trainer.rebuild_optimizer()
         job.metrics = {
             **(job.metrics or {}),
-            "weights_restored": restore,
+            "weights": restore,
         }
         await db.commit()
 
