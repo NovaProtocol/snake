@@ -146,3 +146,86 @@ def test_stop_is_honoured_between_episodes(data_dir):
             assert job.episodes_done < 500
 
     asyncio.run(_run())
+
+
+def test_training_totals_accumulate_across_runs(data_dir):
+    """Runs must add up: episodes, runs and seconds persist on the training version."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from shared.db import session_factory
+    from shared.models import Model, ModelGraph, ModelVersion, TrainingJob, User, utcnow
+    from shared.graph import simple_hidden
+    from trainer.worker import run_job
+
+    async def _prepare() -> int:
+        import uuid
+
+        async with session_factory()() as db:
+            suffix = uuid.uuid4().hex[:8]
+            user = await db.get(User, 1)
+            model = Model(owner_id=user.id, name="Cum", slug=f"cum-{suffix}")
+            db.add(model)
+            await db.flush()
+            definition = simple_hidden(10, 10)
+            db.add(
+                ModelGraph(
+                    model_id=model.id,
+                    definition=definition,
+                    graph_hash="h",
+                    board_w=10,
+                    board_h=10,
+                )
+            )
+            db.add(
+                ModelVersion(
+                    model_id=model.id,
+                    kind="training",
+                    version=1,
+                    graph_hash="h",
+                    board_w=10,
+                    board_h=10,
+                    status="pending",
+                )
+            )
+            await db.commit()
+            return model.id
+
+    async def _queue(model_id: int, episodes: int) -> int:
+        async with session_factory()() as db:
+            job = TrainingJob(
+                model_id=model_id, owner_id=1, mode="solo", episodes=episodes, status="queued"
+            )
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            return job.id
+
+    async def _metrics(model_id: int) -> dict:
+        async with session_factory()() as db:
+            row = (
+                await db.execute(
+                    select(ModelVersion).where(
+                        ModelVersion.model_id == model_id,
+                        ModelVersion.kind == "training",
+                    )
+                )
+            ).scalar_one()
+            return dict(row.metrics or {})
+
+    model_id = asyncio.run(_prepare())
+
+    asyncio.run(run_job(asyncio.run(_queue(model_id, 2))))
+    first = asyncio.run(_metrics(model_id))
+    assert first["total_episodes"] == 2
+    assert first["total_runs"] == 1
+
+    asyncio.run(run_job(asyncio.run(_queue(model_id, 3))))
+    second = asyncio.run(_metrics(model_id))
+    assert second["total_episodes"] == 5
+    assert second["total_runs"] == 2
+    assert second["total_seconds"] >= first["total_seconds"]
+
+    lifetime = [item["lifetime_episode"] for item in second["history"]]
+    assert lifetime == [1, 2, 3, 4, 5]

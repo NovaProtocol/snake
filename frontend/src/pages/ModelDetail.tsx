@@ -2,6 +2,29 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, type ModelSummary } from "../api";
 
+function formatSeconds(value: unknown): string {
+  const seconds = typeof value === "number" ? value : 0;
+  if (seconds <= 0) return "—";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  if (minutes < 60) return `${minutes}m ${rest}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
+function formatWeights(value: unknown): string {
+  if (!value || typeof value !== "object") return "not saved yet";
+  const report = value as { restored?: number; resized?: number; missing?: number };
+  const restored = report.restored ?? 0;
+  const resized = report.resized ?? 0;
+  const missing = report.missing ?? 0;
+  const parts = [`${restored} kept`];
+  if (resized) parts.push(`${resized} resized`);
+  if (missing) parts.push(`${missing} new`);
+  return parts.join(", ");
+}
+
 export function ModelDetail() {
   const { id } = useParams();
   const modelId = Number(id);
@@ -139,6 +162,27 @@ export function ModelDetail() {
                   <td>
                     {training.board.width}×{training.board.height}
                   </td>
+                </tr>
+                <tr>
+                  <th>Episodes trained</th>
+                  <td className="num">
+                    {String(training.metrics?.total_episodes ?? 0)}
+                    {typeof training.metrics?.total_runs === "number" && (
+                      <span className="muted">
+                        {" "}
+                        over {String(training.metrics.total_runs)} run
+                        {training.metrics.total_runs === 1 ? "" : "s"}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Time trained</th>
+                  <td className="num">{formatSeconds(training.metrics?.total_seconds)}</td>
+                </tr>
+                <tr>
+                  <th>Weights</th>
+                  <td>{formatWeights(training.metrics?.weights)}</td>
                 </tr>
                 {training.error && (
                   <tr>

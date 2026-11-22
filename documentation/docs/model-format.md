@@ -98,6 +98,25 @@ The saved state is keyed by node id, so an edit is judged by whether the tensors
 The outcome is recorded on the version as `metrics.weights`: `restored`, `resized`,
 `missing`, and `unexpected` counts. A resize is a partial carry-over, never a silent reset.
 
+## Training history
+
+Because runs continue the same weights, the version also carries cumulative counters that
+survive new runs and restarts:
+
+| Key | Meaning |
+|---|---|
+| `total_episodes` | every episode this model has ever trained |
+| `total_runs` | how many jobs have contributed |
+| `total_seconds` | wall-clock training time, summed |
+| `history` | per-episode rows, up to 500, each carrying `episode`, `lifetime_episode`, `length`, `food`, `reward`, `result` |
+
+`episode` is the position within the job that produced the row; `lifetime_episode` is the
+model's running count. History is appended across runs rather than replaced, so a run that
+trains 3 episodes after a run of 2 leaves five rows numbered 1 to 5.
+
+Starting a fresh model therefore reads `total_episodes: 0`, and every subsequent run adds to
+it. Promoting copies the counters onto the live version with the rest of the metrics.
+
 Changing the board or the graph still marks compiled versions `recompile_required`, because
 the exported file is tied to those dimensions. What changed is that recompiling now restores
 the weights instead of producing a new random network.

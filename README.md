@@ -44,6 +44,10 @@ inserting an activation costs nothing, and resizing a layer copies the overlappi
 and initialises only the new rows or columns. The outcome is reported on the version as
 `metrics.weights`.
 
+Training history is cumulative too: `total_episodes`, `total_runs` and `total_seconds` add
+up across runs, and the `history` log appends rather than resetting, so you can always see
+how long a model has actually been trained.
+
 Compiled artifacts are keyed by `(graph_hash, board_w, board_h)`, because `Flatten →
 Dense` bakes the board area into the weight matrix. Changing the board through the admin
 panel marks every ready version `recompile_required`.

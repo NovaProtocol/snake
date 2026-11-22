@@ -51,6 +51,34 @@ def model_dir(data_dir: Path, model_id: int) -> Path:
     return data_dir / "models" / str(model_id)
 
 
+def merge_history(
+    previous: list[dict[str, Any]],
+    current: list[dict[str, Any]],
+    metrics: dict[str, Any],
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Keep a running episode log across runs instead of replacing it each time."""
+    merged = list(previous) + list(current)
+    if len(merged) > limit:
+        merged = merged[-limit:]
+    return {**metrics, "history": merged}
+
+
+async def _training_version(db, model_id: int) -> ModelVersion:
+    row = (
+        await db.execute(
+            select(ModelVersion).where(
+                ModelVersion.model_id == model_id, ModelVersion.kind == "training"
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = ModelVersion(model_id=model_id, kind="training", version=1)
+        db.add(row)
+        await db.flush()
+    return row
+
+
 async def compile_training_version(db, model: Model) -> ModelVersion:
     """Compile the model's graph into the training slot and mark it ready."""
     graph = (
@@ -59,17 +87,7 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
     if graph is None:
         raise RuntimeError("model has no graph")
 
-    version = (
-        await db.execute(
-            select(ModelVersion).where(
-                ModelVersion.model_id == model.id, ModelVersion.kind == "training"
-            )
-        )
-    ).scalar_one_or_none()
-    if version is None:
-        version = ModelVersion(model_id=model.id, kind="training", version=1)
-        db.add(version)
-
+    version = await _training_version(db, model.id)
     version.status = "compiling"
     version.error = None
     await db.commit()
@@ -177,9 +195,20 @@ async def run_job(job_id: int) -> None:
         restore = load_state(trainer.module, config_path)
         if restore["restored"] or restore["resized"]:
             trainer.rebuild_optimizer()
+
+        # Cumulative counters live on the version, so they survive across runs and
+        # restarts rather than resetting with each job.
+        version = await _training_version(db, model.id)
+        previous = dict(version.metrics or {})
+        total_before = int(previous.get("total_episodes", 0) or 0)
+        seconds_before = float(previous.get("total_seconds", 0.0) or 0.0)
+        runs_before = int(previous.get("total_runs", 0) or 0)
+        previous_history = list(previous.get("history") or [])
+
         job.metrics = {
             **(job.metrics or {}),
             "weights": restore,
+            "total_episodes_before": total_before,
         }
         await db.commit()
 
@@ -204,9 +233,11 @@ async def run_job(job_id: int) -> None:
 
             stats = trainer.run_episode(opponent)
             job.episodes_done += 1
+            elapsed = time.perf_counter() - started
             history.append(
                 {
                     "episode": job.episodes_done,
+                    "lifetime_episode": total_before + job.episodes_done,
                     "length": stats.length,
                     "food": stats.food,
                     "reward": round(stats.reward, 3),
@@ -225,7 +256,10 @@ async def run_job(job_id: int) -> None:
                 "avg_reward": round(
                     sum(item["reward"] for item in history) / len(history), 3
                 ),
-                "elapsed_s": round(time.perf_counter() - started, 2),
+                "elapsed_s": round(elapsed, 2),
+                "total_episodes": total_before + job.episodes_done,
+                "total_seconds": round(seconds_before + elapsed, 2),
+                "total_runs": runs_before + 1,
             }
             await db.commit()
 
@@ -252,19 +286,28 @@ async def run_job(job_id: int) -> None:
         save_state(
             trainer.module,
             config_path,
-            {"graph_hash": graph_hash(definition), "episodes": job.episodes},
+            {
+                "graph_hash": graph_hash(definition),
+                "episodes": job.episodes,
+                "total_episodes": (job.metrics or {}).get("total_episodes", 0),
+            },
         )
         version.onnx_path = str(config_path)
         version.state_path = str(state_path_for(config_path))
         version.status = "ready"
-        version.metrics = dict(job.metrics or {})
+        version.metrics = merge_history(previous_history, history, job.metrics or {})
         version.date_modified = utcnow()
         version.version += 1
 
         job.status = "finished"
         job.date_finished = utcnow()
         await db.commit()
-        log.info("job %s finished (%s episodes)", job.id, job.episodes_done)
+        log.info(
+            "job %s finished (%s episodes, %s lifetime)",
+            job.id,
+            job.episodes_done,
+            (version.metrics or {}).get("total_episodes", 0),
+        )
 
 
 async def _resolve_opponent(db, job: TrainingJob, model: Model, config: TrainConfig):
