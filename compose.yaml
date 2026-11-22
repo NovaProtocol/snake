@@ -35,6 +35,10 @@ services:
       NETWORKS_DIR: /data/networks
       NOTEBOOKS_DIR: /data/notebooks
       MARIMO_PORT: "7092"
+      # The gateway proxies HTTP streams but not WebSocket upgrades, so the
+      # notebook kernel connects over SSE. Its terminal/LSP panels still need a
+      # WebSocket and are unavailable behind the gate.
+      MARIMO_SERVER_TRANSPORT: sse
     volumes:
       - networks_data:/data/networks
       - notebooks_data:/data/notebooks
