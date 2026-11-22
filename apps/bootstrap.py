@@ -66,14 +66,17 @@ async def _seed_admin(session, config) -> User:
     result = await session.execute(select(User).where(User.role == "admin"))
     admin = result.scalars().first()
 
+    username = config.ADMIN_USER
+    password = config.ADMIN_PASS
+    assert username and password, "create_app validates these before startup"
+
     if admin is None:
-        username = config.ADMIN_USER
         existing = await session.execute(select(User).where(User.username == username))
         admin = existing.scalar_one_or_none()
         if admin is None:
             admin = User(
                 username=username,
-                password_hash=hash_password(config.ADMIN_PASS),
+                password_hash=hash_password(password),
                 role="admin",
             )
             session.add(admin)
@@ -84,12 +87,11 @@ async def _seed_admin(session, config) -> User:
 
     # Reconcile the password from the environment on every boot, same rule as the
     # house admin pattern: compose values are the source of truth for this one account.
-    if config.ADMIN_PASS:
-        from shared.auth import verify_password
+    from shared.auth import verify_password
 
-        if not verify_password(config.ADMIN_PASS, admin.password_hash):
-            admin.password_hash = hash_password(config.ADMIN_PASS)
-            log.info("reconciled admin password from environment")
+    if not verify_password(password, admin.password_hash):
+        admin.password_hash = hash_password(password)
+        log.info("reconciled admin password from environment")
     return admin
 
 

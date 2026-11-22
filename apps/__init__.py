@@ -16,6 +16,9 @@ API_PREFIXES = ("/api/", "/health")
 
 def create_app() -> FastAPI:
     config = get_config()
+    # The web process mints sessions and seeds the admin account, so it must have
+    # those values. The training worker shares this file but is never given them.
+    config.require_web_secrets()
 
     from contextlib import asynccontextmanager
 

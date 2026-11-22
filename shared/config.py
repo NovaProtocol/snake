@@ -10,10 +10,16 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
+    """Environment configuration shared by the web app and the training worker.
+
+    `MYSQL_PASS` is required by both. `SECRET_KEY` and the admin credentials are
+    required only where sessions are minted and the seed account is created, so they
+    are validated on access (`require_web_secrets`) rather than at import: the worker
+    container is never given them and must still boot.
+    """
+
     DEPLOYMENT_TYPE: str = "debug"
-    SECRET_KEY: str = Field(
-        min_length=32, description="Session signing key, >=32 chars"
-    )
+    SECRET_KEY: str | None = Field(default=None, min_length=32)
     MYSQL_USER: str = "snake"
     MYSQL_PASS: str = Field(description="Database password")
     MYSQL_HOST: str = "mysql-db"
@@ -24,8 +30,8 @@ class Settings(BaseSettings):
     COOKIE_SECURE: bool = False
     SESSION_DAYS: int = 30
 
-    ADMIN_USER: str = Field(description="System administrator username")
-    ADMIN_PASS: str = Field(description="System administrator password")
+    ADMIN_USER: str | None = None
+    ADMIN_PASS: str | None = None
 
     DATA_DIR: str = str(PROJECT_ROOT / "data")
     MAX_BOARD: int = 50
@@ -52,6 +58,25 @@ class Settings(BaseSettings):
         path = Path(self.DATA_DIR)
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    def require_web_secrets(self) -> None:
+        """Fail closed on the fields only the web process needs."""
+        missing = [
+            name
+            for name in ("SECRET_KEY", "ADMIN_USER", "ADMIN_PASS")
+            if not getattr(self, name)
+        ]
+        if missing:
+            raise RuntimeError(
+                "Missing required environment variables for the web process: "
+                + ", ".join(missing)
+            )
+
+    @property
+    def secret_key(self) -> str:
+        if not self.SECRET_KEY:
+            raise RuntimeError("SECRET_KEY is required")
+        return self.SECRET_KEY
 
 
 Config = Settings

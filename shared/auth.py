@@ -80,7 +80,7 @@ def create_token(user_id: int) -> str:
         "jti": uuid.uuid4().hex,
         "user_id": user_id,
     }
-    return jwt.encode(payload, config.SECRET_KEY, algorithm=ALG)
+    return jwt.encode(payload, config.secret_key, algorithm=ALG)
 
 
 def read_token(token: str | None) -> int | None:
@@ -89,7 +89,7 @@ def read_token(token: str | None) -> int | None:
     try:
         data = jwt.decode(
             token,
-            get_config().SECRET_KEY,
+            get_config().secret_key,
             algorithms=[ALG],
             audience=AUD,
             issuer=ISS,
