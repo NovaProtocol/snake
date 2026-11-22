@@ -229,3 +229,86 @@ def test_training_totals_accumulate_across_runs(data_dir):
 
     lifetime = [item["lifetime_episode"] for item in second["history"]]
     assert lifetime == [1, 2, 3, 4, 5]
+
+
+def test_training_board_matches_the_compiled_artifact(data_dir):
+    """The version row and the ONNX must agree, or inference feeds the wrong shape."""
+    import asyncio
+
+    import onnxruntime as ort
+    from sqlalchemy import select
+
+    from shared.db import session_factory
+    from shared.graph import simple_hidden
+    from shared.models import GlobalSetting, Model, ModelGraph, ModelVersion, TrainingJob, User
+    from trainer.worker import run_job
+
+    async def _prepare() -> tuple[int, int]:
+        import uuid
+
+        async with session_factory()() as db:
+            suffix = uuid.uuid4().hex[:8]
+            user = await db.get(User, 1)
+            model = Model(owner_id=user.id, name="Shape", slug=f"shape-{suffix}")
+            db.add(model)
+            await db.flush()
+            definition = simple_hidden(20, 20)
+            db.add(
+                ModelGraph(
+                    model_id=model.id,
+                    definition=definition,
+                    graph_hash="h20",
+                    board_w=20,
+                    board_h=20,
+                )
+            )
+            db.add(
+                ModelVersion(
+                    model_id=model.id,
+                    kind="training",
+                    version=1,
+                    graph_hash="h20",
+                    board_w=20,
+                    board_h=20,
+                    status="pending",
+                )
+            )
+            # The arena is deliberately a different size from the model's board.
+            board = await db.get(GlobalSetting, "board")
+            board.value = {"width": 10, "height": 10}
+            job = TrainingJob(
+                model_id=model.id, owner_id=1, mode="solo", episodes=1, status="queued"
+            )
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            return job.id, model.id
+
+    async def _version(model_id: int) -> ModelVersion:
+        async with session_factory()() as db:
+            return (
+                await db.execute(
+                    select(ModelVersion).where(
+                        ModelVersion.model_id == model_id,
+                        ModelVersion.kind == "training",
+                    )
+                )
+            ).scalar_one()
+
+    async def _restore_board() -> None:
+        async with session_factory()() as db:
+            board = await db.get(GlobalSetting, "board")
+            board.value = {"width": 20, "height": 20}
+            await db.commit()
+
+    job_id, model_id = asyncio.run(_prepare())
+    try:
+        asyncio.run(run_job(job_id))
+        version = asyncio.run(_version(model_id))
+    finally:
+        asyncio.run(_restore_board())
+
+    assert (version.board_w, version.board_h) == (20, 20)
+    session = ort.InferenceSession(version.onnx_path)
+    shape = session.get_inputs()[0].shape
+    assert shape[1:] == [20, 20], f"artifact is {shape}, version says 20x20"

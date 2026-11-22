@@ -122,7 +122,6 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
 
 async def _load_config(db, job: TrainingJob, model: Model) -> tuple[TrainConfig, dict]:
     values = await settings(db)
-    board = values.get("board") or {"width": 20, "height": 20}
     graph = (
         await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
     ).scalar_one()
@@ -131,9 +130,12 @@ async def _load_config(db, job: TrainingJob, model: Model) -> tuple[TrainConfig,
     ).scalar_one_or_none()
 
     decay = int(values.get("decay_every", 50))
+    # Train on the board this model was compiled for, not whatever the arena is set to
+    # today. The artifact and the version row must agree, or inference feeds the wrong
+    # tensor shape.
     config = TrainConfig(
-        width=int(board.get("width", 20)),
-        height=int(board.get("height", 20)),
+        width=graph.board_w,
+        height=graph.board_h,
         episodes=job.episodes,
         mode=job.mode,
         rewards=Rewards.from_row(reward_row),
