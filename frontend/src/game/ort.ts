@@ -22,13 +22,17 @@ export async function loadSession(url: string): Promise<ort.InferenceSession> {
   return session;
 }
 
-/** One forward pass per model per tick, against the pre-tick snapshot. */
+/** One forward pass per model per tick, against the pre-tick snapshot.
+
+ *  `frame` is the board the model was compiled for. When it is larger than the arena the
+ *  extra area is padded as walls, so a 50x50 model can play a 20x20 arena. */
 export async function decide(
   session: ort.InferenceSession,
   arena: ArenaState,
   index: number,
+  frame?: { width: number; height: number },
 ): Promise<Direction> {
-  const inputs = buildInputs(arena, index);
+  const inputs = buildInputs(arena, index, frame);
   const feeds: Record<string, ort.Tensor> = {
     self: new ort.Tensor("float32", inputs.self, inputs.shapes.self),
     enemy: new ort.Tensor("float32", inputs.enemy, inputs.shapes.enemy),
@@ -56,6 +60,10 @@ export async function runLockstep(
   sessionB: ort.InferenceSession | null,
   arena: ArenaState,
   options: LockstepOptions = {},
+  frames: {
+    a?: { width: number; height: number };
+    b?: { width: number; height: number };
+  } = {},
 ): Promise<TickEvent | null> {
   let last: TickEvent | null = null;
   while (!arena.done) {
@@ -63,8 +71,11 @@ export async function runLockstep(
 
     const started = performance.now();
     const directions = sessionB
-      ? await Promise.all([decide(sessionA, arena, 0), decide(sessionB, arena, 1)])
-      : [await decide(sessionA, arena, 0)];
+      ? await Promise.all([
+          decide(sessionA, arena, 0, frames.a),
+          decide(sessionB, arena, 1, frames.b),
+        ])
+      : [await decide(sessionA, arena, 0, frames.a)];
 
     last = resolveTick(arena, directions);
     options.onTick?.(last);

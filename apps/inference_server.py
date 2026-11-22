@@ -45,7 +45,12 @@ class Policy(Protocol):
 
 
 class OnnxPolicy:
-    """Wraps one compiled graph as a policy the arena can drive."""
+    """Wraps one compiled graph as a policy the arena can drive.
+
+    `width`/`height` are the board the model was compiled for, not the arena it plays on.
+    When the arena is smaller, the model sees a padded frame of its own size and the extra
+    area reads as walls.
+    """
 
     def __init__(self, path: str, width: int, height: int, delay: float = 0.0) -> None:
         self.path = path
@@ -58,7 +63,7 @@ class OnnxPolicy:
         # A graph may declare any subset of the four contract inputs, so feed exactly
         # the names the session asks for.
         declared = {item.name for item in session.get_inputs()}
-        built = build_inputs(arena, index)
+        built = build_inputs(arena, index, self.width, self.height)
         feeds = {}
         for name, (values, shape) in built.items():
             onnx_name = _onnx_name(name)

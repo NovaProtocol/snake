@@ -141,6 +141,7 @@ export const api = {
       ok: boolean;
       error: { node_id: string | null; message: string } | null;
       shapes: Record<string, string>;
+      warnings?: Array<{ node_id: string; message: string }>;
     }>(`/api/models/${id}/graph/validate`, {
       method: "POST",
       body: JSON.stringify({ definition }),

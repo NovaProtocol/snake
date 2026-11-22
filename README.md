@@ -52,6 +52,11 @@ Compiled artifacts are keyed by `(graph_hash, board_w, board_h)`, because `Flatt
 Dense` bakes the board area into the weight matrix. Changing the board through the admin
 panel marks every ready version `recompile_required`.
 
+A model compiled for a **larger** board can play a smaller arena: the arena is placed in
+the top-left of the model's own frame and the uncovered cells are padded as walls (`1.5`),
+so it sees the layout it was trained for. A model compiled for a **smaller** board cannot
+see a larger arena, and that pairing is refused with the sizes named.
+
 ## Tensor contract
 
 Inputs, in this order:

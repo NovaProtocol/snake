@@ -7,8 +7,20 @@ from shared.engine.arena import Arena, Snake
 FOOD = "food"
 
 
-def build_inputs(arena: Arena, index: int) -> dict[str, Any]:
-    """Tensors for one participant, built only from the pre-tick snapshot."""
+def build_inputs(
+    arena: Arena,
+    index: int,
+    frame_width: int | None = None,
+    frame_height: int | None = None,
+) -> dict[str, Any]:
+    """Tensors for one participant, built only from the pre-tick snapshot.
+
+    When `frame_width`/`frame_height` are given they are the size the consuming model was
+    compiled for. A larger frame pads the arena as walls so a 50x50 model can play a 20x20
+    arena without being recompiled; omitting them uses the arena's own size.
+    """
+    from shared.engine.frame import Frame, fit, pad_plane
+
     width, height = arena.width, arena.height
     cells = width * height
     me = arena.snakes[index]
@@ -56,10 +68,19 @@ def build_inputs(arena: Arena, index: int) -> dict[str, Any]:
         max(0.0, me.score) / max(1, cells),
     ]
 
+    if frame_width is None or frame_height is None:
+        return {
+            "board.self": (own, [1, height, width]),
+            "board.enemy": (foe, [1, height, width]),
+            "board.food": (food, [1, height, width]),
+            "extras": (extras, [10]),
+        }
+
+    frame: Frame = fit(arena, frame_width, frame_height)
     return {
-        "board.self": (own, [1, height, width]),
-        "board.enemy": (foe, [1, height, width]),
-        "board.food": (food, [1, height, width]),
+        "board.self": (pad_plane(own, arena, frame), [1, frame.height, frame.width]),
+        "board.enemy": (pad_plane(foe, arena, frame), [1, frame.height, frame.width]),
+        "board.food": (pad_plane(food, arena, frame), [1, frame.height, frame.width]),
         "extras": (extras, [10]),
     }
 

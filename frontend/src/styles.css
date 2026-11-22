@@ -465,3 +465,29 @@ canvas.legend {
   height: 12px;
   border: 1px solid var(--line-strong);
 }
+
+.node-help {
+  border-left: 2px solid var(--accent);
+  padding-left: 0.6rem;
+  margin-bottom: 0.75rem;
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
+.node-help__line {
+  margin: 0 0 0.35rem;
+}
+
+.node-help__line span {
+  display: inline-block;
+  min-width: 3.2rem;
+  color: var(--accent);
+  text-transform: uppercase;
+  font-size: 0.6rem;
+  letter-spacing: 0.08em;
+}
+
+.node-help__note {
+  margin: 0 0 0.35rem;
+  color: var(--muted);
+}

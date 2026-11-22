@@ -163,11 +163,17 @@ export function Train() {
       const session = await loadSession(`/api/training/jobs/${job.id}/snapshot.onnx`);
       const arenaState = createSolo(spec.board.width, spec.board.height, 1337, 2000);
       setArena({ ...arenaState });
-      await runLockstep(session, null, arenaState, {
-        paceMs: 60,
-        shouldStop: () => stopRef.current,
-        onTick: () => setArena({ ...arenaState, snakes: [...arenaState.snakes] }),
-      });
+      await runLockstep(
+        session,
+        null,
+        arenaState,
+        {
+          paceMs: 60,
+          shouldStop: () => stopRef.current,
+          onTick: () => setArena({ ...arenaState, snakes: [...arenaState.snakes] }),
+        },
+        { a: board },
+      );
       setArena({ ...arenaState });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));

@@ -75,6 +75,8 @@ export function ModelDetail() {
 
   const live = model.live;
   const training = model.training;
+  const boardRef = training?.board ?? live?.board;
+  const boardLabel = boardRef ? `${boardRef.width}×${boardRef.height}` : "20×20";
 
   return (
     <div>
@@ -82,7 +84,7 @@ export function ModelDetail() {
         <div>
           <h1>{model.name}</h1>
           <p className="muted">
-            {model.slug} · {model.is_public ? "public" : "private"}
+            {model.slug} ({boardLabel} model)
           </p>
         </div>
         <div className="row">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   addEdge,
@@ -23,6 +23,7 @@ import {
   type GraphDefinition,
   type ModelSummary,
 } from "../api";
+import { fillBoard, helpFor } from "../graphHelp";
 
 interface NodeData extends Record<string, unknown> {
   kind: string;
@@ -175,6 +176,7 @@ function Builder() {
     node_id: string | null;
     message: string;
   } | null>(null);
+  const [warnings, setWarnings] = useState<Array<{ node_id: string; message: string }>>([]);
   const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -222,6 +224,7 @@ function Builder() {
           })),
         );
         setGraphError(result.error);
+        setWarnings(result.warnings ?? []);
       } catch (caught) {
         setGraphError({
           node_id: null,
@@ -231,6 +234,25 @@ function Builder() {
     },
     [modelId, setNodes],
   );
+
+  // Shapes follow every edit, not just a save: a beginner should never have to press a
+  // button to find out a connection is wrong. The signature guard stops the shape results
+  // (which also update nodes) from retriggering validation forever.
+  const lastValidated = useRef<string>("");
+  useEffect(() => {
+    if (nodes.length === 0) return;
+    const definition = toDefinition(nodes, edges);
+    const signature = JSON.stringify({
+      n: definition.nodes.map((n) => [n.id, n.kind, n.input ?? "", n.config]),
+      e: definition.edges.map((e) => [e.from, e.to, e.slot]),
+    });
+    if (signature === lastValidated.current) return;
+    const timer = setTimeout(() => {
+      lastValidated.current = signature;
+      void validate(definition);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [nodes, edges, validate]);
 
   const onConnect = useCallback(
     (connection: Connection) => {
@@ -313,6 +335,8 @@ function Builder() {
     }
   }
 
+  const board = model?.training?.board ?? { width: 20, height: 20 };
+
   const selectedNode = useMemo(
     () => nodes.find((node) => node.id === selected) ?? null,
     [nodes, selected],
@@ -320,6 +344,7 @@ function Builder() {
   const selectedData = selectedNode
     ? (selectedNode.data as unknown as NodeData)
     : null;
+  const help = selectedData ? helpFor(selectedData.kind, selectedData.input) : null;
 
   return (
     <div>
@@ -349,6 +374,15 @@ function Builder() {
         <div className="error">
           {graphError.node_id ? `[${graphError.node_id}] ` : ""}
           {graphError.message}
+        </div>
+      )}
+      {!graphError && warnings.length > 0 && (
+        <div className="notice">
+          {warnings.map((warning) => (
+            <div key={warning.node_id}>
+              <strong>[{warning.node_id}]</strong> {warning.message}
+            </div>
+          ))}
         </div>
       )}
 
@@ -424,8 +458,8 @@ function Builder() {
 
           {!selectedData ? (
             <p className="muted" style={{ fontSize: "0.75rem" }}>
-              Select a node. Connect an output to any input — including an activation
-              straight onto the board.
+              Select a node to see what it expects and what it produces. Connect an output
+              to any input — including an activation straight onto the board.
             </p>
           ) : (
             <div>
@@ -433,6 +467,29 @@ function Builder() {
                 {selectedData.kind}
                 {selectedData.shape ? ` · ${selectedData.shape}` : ""}
               </p>
+
+              {help && (
+                <div className="node-help">
+                  <p className="node-help__line">
+                    <span>takes</span> {fillBoard(help.wants, board.width, board.height)}
+                  </p>
+                  <p className="node-help__line">
+                    <span>makes</span> {fillBoard(help.produces, board.width, board.height)}
+                  </p>
+                  {help.notes?.map((note) => (
+                    <p className="node-help__note" key={note}>
+                      {fillBoard(note, board.width, board.height)}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {selectedData.error && (
+                <div className="error" style={{ marginTop: "0.5rem", fontSize: "0.7rem" }}>
+                  {selectedData.error}
+                </div>
+              )}
+
               {Object.entries(selectedData.config ?? {}).map(([key, value]) => (
                 <label className="field" key={key} style={{ marginBottom: "0.5rem" }}>
                   {key}

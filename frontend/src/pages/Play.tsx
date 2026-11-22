@@ -64,14 +64,22 @@ export function Play() {
 
       setArena({ ...arenaState, snakes: [...arenaState.snakes] });
 
-      const final = await runLockstep(sessionA, sessionB, arenaState, {
-        paceMs: pace,
-        shouldStop: () => stopRef.current,
-        onTick: (event) => {
-          setArena({ ...arenaState, snakes: arenaState.snakes.map((s) => ({ ...s })) });
-          if (event.done) setResult(event.result);
+      const boardA = models.find((item) => item.id === aId)?.board;
+      const boardB = models.find((item) => item.id === bId)?.board;
+      const final = await runLockstep(
+        sessionA,
+        sessionB,
+        arenaState,
+        {
+          paceMs: pace,
+          shouldStop: () => stopRef.current,
+          onTick: (event) => {
+            setArena({ ...arenaState, snakes: arenaState.snakes.map((s) => ({ ...s })) });
+            if (event.done) setResult(event.result);
+          },
         },
-      });
+        { a: boardA, b: boardB },
+      );
       if (final?.result) setResult(final.result);
       setArena({ ...arenaState, snakes: arenaState.snakes.map((s) => ({ ...s })) });
     } catch (caught) {
@@ -79,7 +87,7 @@ export function Play() {
     } finally {
       setRunning(false);
     }
-  }, [aId, bId, board, decayEvery, mode, pace]);
+  }, [aId, bId, board, decayEvery, mode, pace, models]);
 
   function modelUrl(id: number): string {
     const found = models.find((item) => item.id === id);

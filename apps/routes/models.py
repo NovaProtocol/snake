@@ -19,6 +19,7 @@ from shared.graph import (
     tensor_spec,
 )
 from shared.artifacts import state_path_for
+from shared.graph.shapes import graph_warnings
 from shared.models import (
     GlobalSetting,
     Model,
@@ -315,17 +316,23 @@ async def validate_graph(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return the shape error, if any. Never refuses the definition itself."""
+    """Return the shape error, if any. Never refuses the definition itself.
+
+    Structural oddities that still build are reported as `warnings` rather than errors:
+    the contract is that a beginner may wire anything, and only genuine shape failures are
+    rejected.
+    """
     await load_owned(db, model_id, user)
     width, height = await _board(db)
     try:
         shapes = shape_graph(payload.definition, width, height)
     except GraphShapeError as exc:
-        return {"ok": False, "error": exc.as_dict(), "shapes": {}}
+        return {"ok": False, "error": exc.as_dict(), "shapes": {}, "warnings": []}
     return {
         "ok": True,
         "error": None,
         "shapes": {node_id: shape.describe() for node_id, shape in shapes.items()},
+        "warnings": graph_warnings(payload.definition),
     }
 
 
@@ -446,7 +453,9 @@ async def promote(
         )
 
     live = await _version(db, model.id, "live")
-    live.version = max(live.version, training.version) + 1
+    # The training state is always the newest work, so the live slot mirrors its version
+    # rather than inventing a higher number.
+    live.version = training.version
     live.graph_hash = training.graph_hash
     live.board_w = training.board_w
     live.board_h = training.board_h

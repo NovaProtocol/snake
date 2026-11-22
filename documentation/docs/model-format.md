@@ -65,6 +65,27 @@ depends on the board area, and a Conv2D chain depends on its dimensions, so a bo
 change marks every ready version `recompile_required` rather than serving a silently
 wrong tensor.
 
+### Playing on a smaller board
+
+A model compiled for a larger board can play a smaller arena without recompiling. The
+arena is placed at the top-left of the model's own frame and every uncovered cell is filled
+with `1.5` on all three board planes, so the network reads the extra area as solid wall.
+
+```
+model compiled 20x20, arena 10x10
+┌────────────────────┐
+│ arena    │  wall   │
+│ 10x10    │ (padded)│
+└────────────────────┘
+```
+
+The snake is still driven by the real arena, so a padded wall costs a move without ending
+the game — only the network's view changes.
+
+The reverse is refused: a model compiled for 10x10 cannot see a 20x20 arena, and cropping
+the world would be worse than an error. Asking for that pairing returns
+`409` with the sizes named, and the browser runs the same check so both agree.
+
 ## Files
 
 ```

@@ -13,12 +13,45 @@ export interface Inputs {
   };
 }
 
-/** Mirror of shared/engine/observe.build_inputs. Built from the pre-tick snapshot only. */
-export function buildInputs(arena: ArenaState, index: number): Inputs {
+/** Mirror of shared/engine/frame.py: uncovered cells in a larger frame read as walls. */
+export const WALL = 1.5;
+
+function padPlane(
+  values: Float32Array,
+  width: number,
+  height: number,
+  frameWidth: number,
+  frameHeight: number,
+): Float32Array {
+  if (frameWidth === width && frameHeight === height) return values;
+  const out = new Float32Array(frameWidth * frameHeight).fill(WALL);
+  for (let y = 0; y < height; y += 1) {
+    out.set(values.subarray(y * width, (y + 1) * width), y * frameWidth);
+  }
+  return out;
+}
+
+/** Mirror of shared/engine/observe.build_inputs, from the pre-tick snapshot only.
+
+ *  `frame` is the board the loaded model was compiled for. A larger frame pads the arena as
+ *  walls so a 50x50 model can play a 20x20 arena without being recompiled. A model compiled
+ *  for a smaller board than the arena cannot see the extra area, so that is refused. */
+export function buildInputs(
+  arena: ArenaState,
+  index: number,
+  frame?: { width: number; height: number },
+): Inputs {
   const { width, height } = arena;
   const total = cells(arena);
   const me = arena.snakes[index];
   const enemy = arena.snakes.length > 1 ? arena.snakes[1 - index] : null;
+
+  if (frame && (frame.width < width || frame.height < height)) {
+    throw new Error(
+      `this model was compiled for ${frame.width}x${frame.height} and cannot see a ` +
+        `${width}x${height} arena; recompile it at the larger size`,
+    );
+  }
 
   const own = new Float32Array(total);
   me.cells.forEach(([x, y], position) => {
@@ -64,15 +97,18 @@ export function buildInputs(arena: ArenaState, index: number): Inputs {
     Math.max(0, me.score) / Math.max(1, total),
   ]);
 
+  const frameWidth = frame?.width ?? width;
+  const frameHeight = frame?.height ?? height;
+
   return {
-    self: own,
-    enemy: foe,
-    food,
+    self: padPlane(own, width, height, frameWidth, frameHeight),
+    enemy: padPlane(foe, width, height, frameWidth, frameHeight),
+    food: padPlane(food, width, height, frameWidth, frameHeight),
     extras,
     shapes: {
-      self: [1, height, width],
-      enemy: [1, height, width],
-      food: [1, height, width],
+      self: [1, frameHeight, frameWidth],
+      enemy: [1, frameHeight, frameWidth],
+      food: [1, frameHeight, frameWidth],
       extras: [10],
     },
   };

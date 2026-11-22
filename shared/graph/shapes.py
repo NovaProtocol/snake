@@ -225,7 +225,9 @@ def _apply(
             listing = ", ".join(arg.describe() for arg in args)
             raise GraphShapeError(
                 node_id,
-                f"Concatenate needs every input at the same rank; got {listing}",
+                f"Concatenate needs every input at the same rank; got {listing}. "
+                "A board layer is a 3-D grid and Extras is a flat list of 10 — flatten "
+                "the grid first if you want to join them to Extras.",
             )
         rank = ranks.pop()
         resolved = axis if axis >= 0 else rank + axis
@@ -267,3 +269,37 @@ def _conv_dim(size: int | None, kernel: int, padding: int, stride: int) -> int |
     if size is None:
         return None
     return (size + 2 * padding - kernel) // stride + 1
+
+
+def graph_warnings(definition: dict[str, Any]) -> list[dict[str, str]]:
+    """Non-fatal advice: things that build but are almost certainly not intended.
+
+    A beginner wiring board planes together with `axis: 1` gets a valid graph that glues
+    the boards at the seam. Nothing fails, so the only way to catch it is to say so.
+    """
+    nodes = {node["id"]: node for node in definition.get("nodes", [])}
+    warnings: list[dict[str, str]] = []
+    board_inputs = {"board.self", "board.enemy", "board.food"}
+
+    for node_id, node in nodes.items():
+        if node.get("kind") != "concat":
+            continue
+        axis = int((node.get("config") or {}).get("axis", -1))
+        feeds_board = any(
+            nodes.get(edge["from"], {}).get("input") in board_inputs
+            for edge in definition.get("edges", [])
+            if edge["to"] == node_id
+        )
+        if feeds_board and axis not in (0, -3):
+            warnings.append(
+                {
+                    "node_id": node_id,
+                    "message": (
+                        f"Concatenate at axis {axis} lays board layers side by side or top "
+                        "to bottom, which joins the boards at the seam. Use axis 0 to stack "
+                        "them as channels for Conv2D."
+                    ),
+                }
+            )
+
+    return warnings

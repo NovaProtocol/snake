@@ -61,6 +61,23 @@ async def _live_version(db: AsyncSession, model_id: int) -> ModelVersion:
     return row
 
 
+def _check_frame(version: ModelVersion, width: int, height: int) -> None:
+    """A model compiled for a smaller board cannot see a larger arena.
+
+    The opposite is fine: a bigger model sees the arena inside its own frame, with the
+    uncovered area padded as walls.
+    """
+    if version.board_w < width or version.board_h < height:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Model {version.model_id} was compiled for "
+                f"{version.board_w}x{version.board_h} and cannot play a {width}x{height} "
+                "arena. Recompile it at the larger size first."
+            ),
+        )
+
+
 async def run_match_execution(match_id: int) -> None:
     """Background task: play two rounds and stream frames into LIVE."""
     async with session_factory()() as db:
@@ -71,6 +88,9 @@ async def run_match_execution(match_id: int) -> None:
         try:
             live_a = await _live_version(db, match.model_a_id)
             live_b = await _live_version(db, match.model_b_id)
+            # Reject an impossible pairing before the arena runs.
+            _check_frame(live_a, match.board_w, match.board_h)
+            _check_frame(live_b, match.board_w, match.board_h)
         except HTTPException as exc:
             match.status = "failed"
             match.error = str(exc.detail)
@@ -96,9 +116,11 @@ async def run_match_execution(match_id: int) -> None:
                 )
                 # slots: round 1 -> A is index 0; round 2 -> A is index 1.
                 first_is_a = not swap
+                # Each policy is given the board its model was compiled for; the arena may
+                # be smaller, in which case the model sees padded walls.
                 policies = [
-                    OnnxPolicy(live_a.onnx_path, match.board_w, match.board_h),
-                    OnnxPolicy(live_b.onnx_path, match.board_w, match.board_h),
+                    OnnxPolicy(live_a.onnx_path, live_a.board_w, live_a.board_h),
+                    OnnxPolicy(live_b.onnx_path, live_b.board_w, live_b.board_h),
                 ]
                 runner = FairTickRunner(arena, policies)
 

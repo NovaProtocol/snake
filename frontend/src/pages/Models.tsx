@@ -8,6 +8,11 @@ const PRESETS = [
   { id: "simple_hidden", label: "Simple Hidden Layer" },
 ];
 
+function boardOf(model: ModelSummary): string | null {
+  const board = model.training?.board ?? model.live?.board;
+  return board ? `${board.width}×${board.height}` : null;
+}
+
 function statusBadge(status: string | undefined) {
   if (!status) return <span className="badge">none</span>;
   const variant =
@@ -133,6 +138,7 @@ export function Models() {
                     <Link to={`/models/${model.id}`}>{model.name}</Link>
                     <div className="muted" style={{ fontSize: "0.7rem" }}>
                       {model.slug}
+                      {boardOf(model) && ` (${boardOf(model)} model)`}
                     </div>
                   </td>
                   <td>
