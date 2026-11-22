@@ -236,3 +236,40 @@ def test_summary(client, admin):
     assert response.status_code == 200
     body = response.json()
     assert "data" in body
+
+
+def test_delete_model_with_training_history(user, client):
+    """A model that has been trained must still be deletable.
+
+    training_jobs.model_id is a real foreign key, so a naive delete raises a constraint
+    error on MySQL. The row must go and its job history must go with it.
+    """
+    import asyncio
+
+    from shared.db import session_factory
+    from shared.models import TrainingJob
+
+    created = client.post("/api/models", json={"name": "Doomed", "preset": "two_branch"})
+    model_id = created.json()["id"]
+
+    async def _add_job() -> int:
+        async with session_factory()() as db:
+            job = TrainingJob(
+                model_id=model_id, owner_id=user["id"], mode="solo", episodes=1, status="queued"
+            )
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            return job.id
+
+    job_id = asyncio.run(_add_job())
+
+    response = client.delete(f"/api/models/{model_id}")
+    assert response.status_code == 204, response.text
+    assert client.get(f"/api/models/{model_id}").status_code == 404
+
+    async def _gone() -> bool:
+        async with session_factory()() as db:
+            return await db.get(TrainingJob, job_id) is None
+
+    assert asyncio.run(_gone()), "training job was orphaned instead of deleted"

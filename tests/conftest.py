@@ -26,6 +26,24 @@ from apps import create_app  # noqa: E402
 from shared import db as shared_db  # noqa: E402
 
 
+def _enforce_foreign_keys() -> None:
+    """SQLite ignores foreign keys unless asked; production is MySQL, which does not.
+
+    Without this the suite cannot catch a delete that violates a constraint, which is how
+    a 500 on model deletion reached production.
+    """
+    from sqlalchemy import event
+
+    @event.listens_for(shared_db.engine().sync_engine, "connect")
+    def _fk_on(dbapi_connection, _record):  # noqa: ANN001
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
+_enforce_foreign_keys()
+
+
 @pytest.fixture(scope="session")
 def data_dir() -> Path:
     return _DATA

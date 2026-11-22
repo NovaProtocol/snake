@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.auth import require_user
+from shared.config import get_config
 from shared.db import get_db
 from shared.graph import (
     PRESETS,
@@ -208,9 +209,51 @@ async def delete_model(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """Delete a model, its graph, rewards, versions, jobs and stored artifacts.
+
+    `training_jobs.model_id` is a real foreign key with no cascade, so jobs are removed
+    explicitly before the model row; matches and tournament entries hold plain integers and
+    are detached instead, so history never dangles.
+    """
+    import asyncio
+    import shutil
+
+    from sqlalchemy import delete as sql_delete
+    from sqlalchemy import update as sql_update
+
+    from shared.models import Match, TournamentEntry, TrainingJob
+
     model = await load_owned(db, model_id, user)
+
+    await db.execute(sql_delete(TrainingJob).where(TrainingJob.model_id == model.id))
+    # Matches and tournament entries are historical records; keep them readable but
+    # unlinked, so a deleted model never leaves a dangling reference.
+    await db.execute(
+        sql_update(Match).where(Match.model_a_id == model.id).values(model_a_id=0)
+    )
+    await db.execute(
+        sql_update(Match).where(Match.model_b_id == model.id).values(model_b_id=0)
+    )
+    await db.execute(
+        sql_update(TournamentEntry)
+        .where(TournamentEntry.model_a_id == model.id)
+        .values(model_a_id=0)
+    )
+    await db.execute(
+        sql_update(TournamentEntry)
+        .where(TournamentEntry.model_b_id == model.id)
+        .values(model_b_id=0)
+    )
+
     await db.delete(model)
     await db.commit()
+
+    # Artifacts live outside the database; remove them after the row is gone so a failed
+    # delete never leaves the model pointing at missing files.
+    directory = get_config().data_dir / "models" / str(model_id)
+    if directory.is_dir():
+        await asyncio.to_thread(shutil.rmtree, directory, True)
+
     return None
 
 
