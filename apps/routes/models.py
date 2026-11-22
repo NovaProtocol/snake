@@ -17,6 +17,7 @@ from shared.graph import (
     shape_graph,
     tensor_spec,
 )
+from shared.artifacts import state_path_for
 from shared.models import (
     GlobalSetting,
     Model,
@@ -412,8 +413,6 @@ async def promote(
     live.promoted_at = utcnow()
 
     if training.onnx_path:
-        from trainer.export import state_path_for
-
         source = Path(training.onnx_path)
         target = source.parent.parent / "live" / f"v{live.version}" / "model.onnx"
         target.parent.mkdir(parents=True, exist_ok=True)

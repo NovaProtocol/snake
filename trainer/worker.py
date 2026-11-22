@@ -30,7 +30,8 @@ from shared.models import (
     utcnow,
 )
 from shared.rewards import Rewards
-from trainer.export import export, load_state, save_state, state_path_for
+from shared.artifacts import state_path_for
+from trainer.export import export, load_state, save_state
 from trainer.to_torch import build
 from trainer.runner import TrainConfig, Trainer, greedy_opponent
 

@@ -17,6 +17,7 @@ from typing import Any
 
 import torch
 
+from shared.artifacts import state_path_for
 from shared.graph.shapes import input_shapes
 from trainer.to_torch import GraphModule, build
 
@@ -61,10 +62,6 @@ def export(
         )
     temporary.replace(target)
     return target
-
-
-def state_path_for(artifact: Path) -> Path:
-    return artifact.with_suffix(".state.pt")
 
 
 def save_state(module: GraphModule, artifact: Path, metadata: dict[str, Any] | None = None) -> Path:
