@@ -1,0 +1,16 @@
+{
+  "name": "snake-arena",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build:css": "tailwindcss -c tailwind.config.cjs -i ./static/css/src/input.css -o ./static/css/tailwind.css --minify",
+    "copy:ort": "mkdir -p static/vendor/onnxruntime && cp -R node_modules/onnxruntime-web/dist/. static/vendor/onnxruntime/",
+    "build": "npm run build:css && npm run copy:ort",
+    "test": "node --test tests/js/*.test.mjs"
+  },
+  "devDependencies": {
+    "onnxruntime-web": "^1.31.1",
+    "tailwindcss": "^3.4.17"
+  }
+}

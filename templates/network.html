@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+
+{% block title %}{{ network.name }} — snake{% endblock %}
+
+{% block content %}
+{% set stats = network.stats %}
+<section class="page-head">
+    <div>
+        <p class="kicker"><a href="/comparison">comparison</a> / network</p>
+        <h1>{{ network.name }}</h1>
+    </div>
+    <div class="head-badges">
+        <span class="ui-badge">{{ network.board.width }}×{{ network.board.height }}</span>
+        {% if stats.get('working') %}
+            <span class="ui-badge ui-badge--success">working</span>
+        {% elif stats.get('runs') %}
+            <span class="ui-badge ui-badge--warn">in progress</span>
+        {% else %}
+            <span class="ui-badge">unevaluated</span>
+        {% endif %}
+    </div>
+</section>
+
+<div class="detail-grid">
+    <section class="ui-card detail-run" id="network-run">
+        <div class="board-wrap">
+            <canvas id="board" class="board-canvas" role="img" aria-label="{{ network.name }} board"></canvas>
+            <span id="board-waiting" class="board-waiting" hidden>waiting…</span>
+            <span id="board-status" class="board-state">idle</span>
+        </div>
+        <dl class="network-facts">
+            <div><dt>length</dt><dd id="run-length">3</dd></div>
+            <div><dt>steps</dt><dd id="run-steps">0</dd></div>
+            <div><dt>inference</dt><dd id="run-elapsed">0.0s</dd></div>
+        </dl>
+        <div class="detail-controls">
+            <label class="ui-field control">
+                <span class="ui-field__label">Seed</span>
+                <input class="ui-input" id="run-seed" type="number" step="1" value="1337">
+            </label>
+            <button class="ui-btn ui-btn--primary" id="run-toggle" type="button">Run</button>
+            <button class="ui-btn ui-btn--ghost" id="run-reset" type="button">Reset</button>
+        </div>
+        <p class="run-status" id="run-tick">idle</p>
+    </section>
+
+    <section class="ui-card detail-stats">
+        <h2>Evaluation</h2>
+        <dl class="stats-grid">
+            <div><dt>Success rate</dt><dd>{% if stats.get('runs') %}{{ "%.0f%%"|format(stats.get('success_rate', 0) * 100) }}{% else %}—{% endif %}</dd></div>
+            <div><dt>Runs</dt><dd>{{ stats.get('successes', 0) }}/{{ stats.get('runs', 0) }}</dd></div>
+            <div><dt>Average length</dt><dd>{{ stats.get('avg_length', '—') }}</dd></div>
+            <div><dt>Average steps</dt><dd>{{ stats.get('avg_steps', '—') }}</dd></div>
+            <div><dt>Avg time to max</dt><dd>{% if stats.get('avg_time_to_max_score_s') is not none %}{{ "%.2f"|format(stats.get('avg_time_to_max_score_s')) }}s{% else %}—{% endif %}</dd></div>
+            <div><dt>Avg step</dt><dd>{{ stats.get('avg_step_ms', '—') }} ms</dd></div>
+            <div><dt>Max score</dt><dd>{{ network.max_score }}</dd></div>
+            <div><dt>Eval seed</dt><dd>{{ stats.get('eval_seed', '—') }}</dd></div>
+        </dl>
+        <p class="detail-note">
+            A run succeeds when the snake fills the board. Working means at least
+            90% of the evaluation runs succeeded.
+        </p>
+    </section>
+</div>
+
+<section class="detail-block ui-card">
+    <h2>Architecture</h2>
+    <pre class="code-block">{{ network.architecture | tojson(indent=2) }}</pre>
+</section>
+
+<section class="detail-block ui-card">
+    <h2>Training</h2>
+    <pre class="code-block">{{ network.training | tojson(indent=2) }}</pre>
+    {% if network.notes %}<p class="detail-note">{{ network.notes }}</p>{% endif %}
+</section>
+
+{% if network.source %}
+<section class="detail-block ui-card">
+    <h2>Network source</h2>
+    <pre class="code-block">{{ network.source }}</pre>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script type="application/json" id="network-data">{{ network | tojson }}</script>
+<script src="/static/vendor/onnxruntime/ort.min.js"></script>
+<script type="module" src="/static/js/network.js"></script>
+{% endblock %}

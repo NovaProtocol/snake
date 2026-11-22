@@ -1,0 +1,96 @@
+name: snake
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: snake_main
+    restart: unless-stopped
+    environment:
+      DEPLOYMENT_TYPE: ${DEPLOYMENT_TYPE:?DEPLOYMENT_TYPE is required}
+      NETWORKS_DIR: /data/networks
+    volumes:
+      - networks_data:/data/networks:ro
+    expose:
+      - "7091"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:7091/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 256m
+    networks:
+      - default
+
+  training:
+    build:
+      context: ./training
+      dockerfile: Dockerfile
+    container_name: snake_training
+    restart: unless-stopped
+    environment:
+      TRAINING_PASSWORD: ${TRAINING_PASSWORD:?TRAINING_PASSWORD is required}
+      NETWORKS_DIR: /data/networks
+      NOTEBOOKS_DIR: /data/notebooks
+      MARIMO_PORT: "7092"
+    volumes:
+      - networks_data:/data/networks
+      - notebooks_data:/data/notebooks
+    expose:
+      - "7092"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:7092/training/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    mem_limit: 3g
+    networks:
+      - default
+
+  documentation:
+    build:
+      context: .
+      dockerfile: documentation/Dockerfile
+    container_name: snake_documentation
+    restart: unless-stopped
+    expose:
+      - "8005"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8005/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 256m
+    networks:
+      - default
+
+  caddy:
+    build:
+      context: ./caddy
+      dockerfile: Dockerfile
+    container_name: snake_caddy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7090:7090"
+    depends_on:
+      - app
+      - training
+      - documentation
+    mem_limit: 128m
+    networks:
+      - default
+      - gatekeeper
+
+volumes:
+  networks_data:
+  notebooks_data:
+
+networks:
+  default:
+  gatekeeper:
+    external: true
+    name: gatekeeper

@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+
+{% block title %}comparison — snake{% endblock %}
+
+{% block content %}
+<section class="page-head">
+    <div>
+        <p class="kicker">numbers</p>
+        <h1>Comparison</h1>
+    </div>
+    <p class="lede">
+        Every row is one exported network. The stats come from the 50-run
+        evaluation written next to the model.
+    </p>
+</section>
+
+<div class="table-scroll ui-card">
+    <table class="ui-table compare-table" id="compare-table">
+        <thead>
+            <tr>
+                <th data-sort="name">Network</th>
+                <th data-sort="board">Board</th>
+                <th data-sort="avg-length">Average Length*</th>
+                <th data-sort="success-rate">Success Rate*</th>
+                <th data-sort="avg-steps">Avg Steps</th>
+                <th data-sort="avg-time">Avg Time to Max*</th>
+                <th data-sort="params">Params</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for network in networks %}
+            {% set stats = network.stats %}
+            <tr data-sortable
+                data-name="{{ network.name|lower }}"
+                data-board="{{ network.board.width * network.board.height }}"
+                data-avg-length="{{ stats.get('avg_length', 0) }}"
+                data-success-rate="{{ stats.get('success_rate', 0) }}"
+                data-avg-steps="{{ stats.get('avg_steps', 0) }}"
+                data-avg-time="{{ stats.get('avg_time_to_max_score_s') or 0 }}"
+                data-params="{{ network.architecture.get('parameters', 0) }}">
+                <td><a href="/info/{{ network.id }}">{{ network.name }}</a></td>
+                <td class="num">{{ network.board.width }}×{{ network.board.height }}</td>
+                <td class="num">
+                    {% if stats.get('avg_length') is not none %}{{ "%.1f"|format(stats.get('avg_length')) }}{% else %}—{% endif %}
+                </td>
+                <td class="num">
+                    {% if stats.get('runs') %}{{ "%.0f%%"|format(stats.get('success_rate', 0) * 100) }}{% else %}—{% endif %}
+                </td>
+                <td class="num">
+                    {% if stats.get('avg_steps') is not none %}{{ "%.0f"|format(stats.get('avg_steps')) }}{% else %}—{% endif %}
+                </td>
+                <td class="num">
+                    {% if stats.get('avg_time_to_max_score_s') is not none %}
+                        {{ "%.2f"|format(stats.get('avg_time_to_max_score_s')) }}s
+                    {% else %}
+                        —
+                    {% endif %}
+                </td>
+                <td class="num">{{ network.architecture.get('parameters', '—') }}</td>
+                <td>
+                    {% if stats.get('runs') %}
+                        {% if stats.get('working') %}
+                            <span class="ui-badge ui-badge--success">working</span>
+                        {% else %}
+                            <span class="ui-badge ui-badge--warn">in progress</span>
+                        {% endif %}
+                    {% else %}
+                        <span class="ui-badge">unevaluated</span>
+                    {% endif %}
+                </td>
+            </tr>
+            {% else %}
+            <tr>
+                <td colspan="8" class="empty-cell">No networks yet.</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div class="footnotes">
+    <p>
+        * <strong>Average Length</strong> is the snake's final length before the
+        game ends, averaged over the 50 exported evaluation runs. The maximum is
+        the board area.
+    </p>
+    <p>
+        * <strong>Success Rate</strong> counts a run that reaches the full board
+        without hitting a wall, its own body, or the step cap.
+    </p>
+    <p>
+        * <strong>Avg Time to Max</strong> is the mean model decision time for
+        the runs that filled the board. A working network fills the board on at
+        least 90% of its 50 runs.
+    </p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="/static/js/comparison.js"></script>
+{% endblock %}

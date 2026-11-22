@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}inference — snake{% endblock %}
+
+{% block content %}
+<section class="page-head">
+    <div>
+        <p class="kicker">arena</p>
+        <h1>Inference</h1>
+    </div>
+    <p class="lede">
+        Each board is one network. Run them one at a time, or run all visible
+        networks together — every board advances on the same tick.
+    </p>
+</section>
+
+<section class="controls ui-card" aria-label="Run controls">
+    <label class="ui-field control">
+        <span class="ui-field__label">Seed</span>
+        <input class="ui-input" id="seed" type="number" step="1" value="1337">
+    </label>
+    <label class="ui-field control control--wide">
+        <span class="ui-field__label">Tick rate <output id="speed-value">10</output> / s</span>
+        <input id="speed" type="range" min="1" max="60" value="10">
+    </label>
+    <label class="check">
+        <input id="working-only" type="checkbox">
+        <span>Working only</span>
+    </label>
+    <div class="control-actions">
+        <button class="ui-btn ui-btn--primary" id="run-all" type="button">Run all</button>
+        <button class="ui-btn ui-btn--ghost" id="stop-all" type="button">Stop</button>
+    </div>
+    <p class="run-status" id="run-status" data-role="run-status">idle</p>
+</section>
+
+<div id="empty-state" class="empty-state ui-card" {% if count %}hidden{% endif %}>
+    <h2>No neural networks have been trained yet.</h2>
+    <p>The arena will fill up as networks are added.</p>
+</div>
+
+<section id="networks" class="network-grid" data-api="/api/networks" aria-label="Networks"></section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/vendor/onnxruntime/ort.min.js"></script>
+<script type="module" src="/static/js/inference.js"></script>
+{% endblock %}
