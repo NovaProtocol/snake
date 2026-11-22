@@ -312,3 +312,115 @@ def test_training_board_matches_the_compiled_artifact(data_dir):
     session = ort.InferenceSession(version.onnx_path)
     shape = session.get_inputs()[0].shape
     assert shape[1:] == [20, 20], f"artifact is {shape}, version says 20x20"
+
+
+def test_compile_request_is_picked_up_without_a_training_job(data_dir):
+    """Pressing Compile must do something without starting a run."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from shared.db import session_factory
+    from shared.graph import simple_hidden
+    from shared.models import Model, ModelGraph, ModelVersion, User
+    from trainer.worker import claim_compile
+
+    async def _prepare() -> int:
+        import uuid
+
+        async with session_factory()() as db:
+            suffix = uuid.uuid4().hex[:8]
+            user = await db.get(User, 1)
+            model = Model(owner_id=user.id, name="Comp", slug=f"comp-{suffix}")
+            db.add(model)
+            await db.flush()
+            db.add(
+                ModelGraph(
+                    model_id=model.id,
+                    definition=simple_hidden(10, 10),
+                    graph_hash="hc",
+                    board_w=10,
+                    board_h=10,
+                )
+            )
+            db.add(
+                ModelVersion(
+                    model_id=model.id,
+                    kind="training",
+                    version=1,
+                    graph_hash="hc",
+                    board_w=10,
+                    board_h=10,
+                    status="pending",
+                )
+            )
+            await db.commit()
+            return model.id
+
+    async def _status(model_id: int) -> str:
+        async with session_factory()() as db:
+            row = (
+                await db.execute(
+                    select(ModelVersion).where(
+                        ModelVersion.model_id == model_id,
+                        ModelVersion.kind == "training",
+                    )
+                )
+            ).scalar_one()
+            return row.status
+
+    model_id = asyncio.run(_prepare())
+    # Other tests may leave pending rows; drain until this model is serviced.
+    for _ in range(20):
+        asyncio.run(claim_compile(asyncio.Event()))
+        if asyncio.run(_status(model_id)) != "pending":
+            break
+    assert asyncio.run(_status(model_id)) == "ready"
+
+
+def test_recompile_required_is_not_picked_up_automatically(data_dir):
+    """A stale model must wait for the owner, not be silently rebuilt."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from shared.db import session_factory
+    from shared.models import Model, ModelVersion, User
+    from trainer.worker import claim_compile
+
+    async def _prepare() -> int:
+        import uuid
+
+        async with session_factory()() as db:
+            suffix = uuid.uuid4().hex[:8]
+            user = await db.get(User, 1)
+            model = Model(owner_id=user.id, name="Stale", slug=f"stale-{suffix}")
+            db.add(model)
+            await db.flush()
+            db.add(
+                ModelVersion(
+                    model_id=model.id,
+                    kind="training",
+                    version=1,
+                    status="recompile_required",
+                )
+            )
+            await db.commit()
+            return model.id
+
+    async def _status(model_id: int) -> str:
+        async with session_factory()() as db:
+            row = (
+                await db.execute(
+                    select(ModelVersion).where(
+                        ModelVersion.model_id == model_id,
+                        ModelVersion.kind == "training",
+                    )
+                )
+            ).scalar_one()
+            return row.status
+
+    model_id = asyncio.run(_prepare())
+    for _ in range(5):
+        asyncio.run(claim_compile(asyncio.Event()))
+    assert asyncio.run(_status(model_id)) == "recompile_required"

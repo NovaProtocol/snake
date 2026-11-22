@@ -346,9 +346,43 @@ async def _resolve_opponent(db, job: TrainingJob, model: Model, config: TrainCon
     return greedy_opponent(version.onnx_path, config.width, config.height)
 
 
+async def claim_compile(stop: asyncio.Event) -> bool:
+    """Service a queued compile request.
+
+    The Compile button only marks a version `pending`; without this the request would sit
+    there until someone happened to start a training run.
+    """
+    async with session_factory()() as db:
+        version = (
+            await db.execute(
+                select(ModelVersion)
+                .where(
+                    ModelVersion.kind == "training",
+                    # Only an explicit compile request. `recompile_required` is a
+                    # deliberate signal to the owner, not a queue entry.
+                    ModelVersion.status == "pending",
+                )
+                .order_by(ModelVersion.id)
+            )
+        ).scalars().first()
+        if version is None:
+            return False
+        model = await db.get(Model, version.model_id)
+        if model is None:
+            return False
+        try:
+            await compile_training_version(db, model)
+            log.info("compiled model %s", model.id)
+        except Exception as exc:  # noqa: BLE001 - a bad graph must not kill the worker
+            log.warning("compile failed for model %s: %s", model.id, exc)
+        return True
+
+
 async def claim_loop(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
+            if await claim_compile(stop):
+                continue
             async with session_factory()() as db:
                 job = (
                     await db.execute(
