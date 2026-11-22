@@ -85,3 +85,35 @@ def test_concat_of_a_grid_and_a_vector_explains_itself():
     with pytest.raises(GraphShapeError) as info:
         shape_graph(definition, 20, 20)
     assert "flatten" in info.value.message.lower()
+
+
+def test_editing_a_graph_keeps_the_models_own_board(user, client, admin):
+    """A model keeps its compiled board when its graph is edited.
+
+    The admin board is deliberately moved to a different size first, so a handler that
+    stamped the arena size onto the model would be caught.
+    """
+    created = client.post("/api/models", json={"name": "Keep", "preset": "two_branch"})
+    model_id = created.json()["id"]
+    before = created.json()["training"]["board"]
+    assert before == {"width": 20, "height": 20}
+
+    try:
+        # Admin shrinks the arena; the existing model must not follow.
+        client.patch("/api/admin/settings", json={"board_width": 10, "board_height": 10})
+
+        graph = client.get(f"/api/models/{model_id}/graph").json()["definition"]
+        graph["nodes"].append({"id": "extra", "kind": "relu", "config": {}})
+        graph["edges"] = [
+            e for e in graph["edges"] if not (e["from"] == "head" and e["to"] == "scores")
+        ]
+        graph["edges"] += [
+            {"from": "head", "to": "extra"},
+            {"from": "extra", "to": "scores"},
+        ]
+        client.put(f"/api/models/{model_id}/graph", json={"definition": graph})
+
+        stored = client.get(f"/api/models/{model_id}/graph").json()["board"]
+        assert stored == before, "editing the graph resized the model to the arena"
+    finally:
+        client.patch("/api/admin/settings", json={"board_width": 20, "board_height": 20})

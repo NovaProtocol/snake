@@ -285,8 +285,7 @@ async def put_graph(
     db: AsyncSession = Depends(get_db),
 ):
     model = await load_owned(db, model_id, user)
-    width, height = await _board(db)
-    definition = {**payload.definition, "board_w": width, "board_h": height}
+    admin_width, admin_height = await _board(db)
 
     graph = (
         await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
@@ -294,7 +293,15 @@ async def put_graph(
     if graph is None:
         graph = ModelGraph(model_id=model.id)
         db.add(graph)
+        # A brand-new model is compiled for the arena size in force at creation.
+        width, height = admin_width, admin_height
+    else:
+        # An existing model keeps its own board. Editing the graph must not silently
+        # resize a trained network onto whatever the arena happens to be today — that is
+        # what `recompile_required` exists to signal when the admin does resize.
+        width, height = graph.board_w, graph.board_h
 
+    definition = {**payload.definition, "board_w": width, "board_h": height}
     graph.definition = definition
     graph.board_w = width
     graph.board_h = height
