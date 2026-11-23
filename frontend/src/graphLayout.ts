@@ -23,8 +23,8 @@ export interface Point {
   y: number;
 }
 
-const COLUMN_WIDTH = 240;
-const ROW_HEIGHT = 92;
+const COLUMN_WIDTH = 200;
+const ROW_HEIGHT = 84;
 const MARGIN_X = 40;
 const MARGIN_Y = 40;
 const SWEEPS = 6;

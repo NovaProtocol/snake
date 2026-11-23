@@ -458,6 +458,9 @@ function Builder() {
             onPaneClick={() => setSelected(null)}
             nodeTypes={nodeTypes}
             fitView
+            fitViewOptions={{ padding: 0.15, minZoom: 0.85, maxZoom: 1 }}
+            minZoom={0.4}
+            maxZoom={1.6}
             proOptions={{ hideAttribution: true }}
           >
             <Background variant={BackgroundVariant.Lines} gap={24} color="#161616" />
