@@ -11,6 +11,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
+  useReactFlow,
   useNodesState,
   type Connection,
   type Edge,
@@ -182,6 +183,7 @@ function Builder() {
   const [warnings, setWarnings] = useState<Array<{ node_id: string; message: string }>>([]);
   const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { fitView } = useReactFlow();
 
   useEffect(() => {
     let cancelled = false;
@@ -241,6 +243,17 @@ function Builder() {
   // Shapes follow every edit, not just a save: a beginner should never have to press a
   // button to find out a connection is wrong. The signature guard stops the shape results
   // (which also update nodes) from retriggering validation forever.
+  // The layout lands after mount and the canvas resizes with the window, so the one-shot
+  // fitView React Flow does on mount is always against stale geometry.
+  const nodeCount = nodes.length;
+  useEffect(() => {
+    if (!nodeCount) return;
+    const timer = setTimeout(() => {
+      void fitView({ padding: 0.12, minZoom: 0.25, maxZoom: 1 });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [nodeCount, fitView]);
+
   const lastValidated = useRef<string>("");
   useEffect(() => {
     if (nodes.length === 0) return;
@@ -458,7 +471,7 @@ function Builder() {
             onPaneClick={() => setSelected(null)}
             nodeTypes={nodeTypes}
             fitView
-            fitViewOptions={{ padding: 0.15, minZoom: 0.85, maxZoom: 1 }}
+            fitViewOptions={{ padding: 0.12, minZoom: 0.25, maxZoom: 1 }}
             minZoom={0.4}
             maxZoom={1.6}
             proOptions={{ hideAttribution: true }}
