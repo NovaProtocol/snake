@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db import get_db
@@ -85,12 +85,22 @@ async def leaderboard(
         )
     ).all()
 
+    stale_result = await db.execute(
+        select(func.count(ModelVersion.id))
+        .join(Model, Model.id == ModelVersion.model_id)
+        .where(Model.is_public.is_(True), ModelVersion.kind == "live")
+        .where(ModelVersion.status != "ready")
+    )
+    stale = int(stale_result.scalar() or 0)
+
     entries: list[dict] = []
     available: set[int] = set()
+    unmeasured = 0
     for model, version in rows:
         metrics = dict(version.metrics or {})
         report = metrics.get("evaluation")
         if not isinstance(report, dict):
+            unmeasured += 1
             continue
         dimensions = report.get("board") or {}
         width = int(dimensions.get("width", 0))
@@ -157,6 +167,10 @@ async def leaderboard(
             "board": board,
             # Every size that has a benchmarked model, so the client offers real options.
             "boards": sorted(available),
+            # Why a table can be empty. A board resize invalidates every compiled model,
+            # and an empty page with no reason reads like a bug.
+            "stale": stale,
+            "unmeasured": unmeasured,
         },
     }
 

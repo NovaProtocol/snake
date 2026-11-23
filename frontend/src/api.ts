@@ -228,7 +228,14 @@ export const api = {
     if (board) params.set("board", String(board));
     return request<{
       data: LeaderboardRow[];
-      meta: { count: number; sort: string; board: number | null; boards: number[] };
+      meta: {
+        count: number;
+        sort: string;
+        board: number | null;
+        boards: number[];
+        stale: number;
+        unmeasured: number;
+      };
     }>(`/api/public/leaderboard?${params}`);
   },
 

@@ -40,6 +40,7 @@ export function Leaderboard() {
   const [sizes, setSizes] = useState<number[]>([]);
   const [board, setBoard] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [hidden, setHidden] = useState({ stale: 0, unmeasured: 0 });
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -48,6 +49,7 @@ export function Leaderboard() {
       const result = await api.leaderboard(sort, board ?? undefined);
       setRows(result.data);
       setSizes(result.meta.boards);
+      setHidden({ stale: result.meta.stale, unmeasured: result.meta.unmeasured });
       // There is no "all boards" ranking: pick a real size if none is selected yet.
       if (board === null && result.meta.boards.length) {
         setBoard(result.meta.boards[result.meta.boards.length - 1]);
@@ -125,9 +127,23 @@ export function Leaderboard() {
         <div className="empty">Loading…</div>
       ) : rows.length === 0 ? (
         <div className="empty">
-          {board
-            ? `No benchmarked models on ${board}×${board}. Train one at this size and promote it: promotion runs the benchmark first.`
-            : "No benchmarked models yet. Train one and promote it."}
+          {hidden.stale > 0 ? (
+            <>
+              {hidden.stale} published model{hidden.stale === 1 ? "" : "s"} need
+              recompiling, so they have no valid benchmark and cannot be ranked. The board
+              size changed at some point: open the model, press Compile, then Promote.
+            </>
+          ) : hidden.unmeasured > 0 ? (
+            <>
+              {hidden.unmeasured} model{hidden.unmeasured === 1 ? "" : "s"} are live but were
+              promoted before benchmarking existed, so they have no report. Promote them
+              again to measure.
+            </>
+          ) : board ? (
+            `No benchmarked models on ${board}×${board}. Train one at this size and promote it: promotion runs the benchmark first.`
+          ) : (
+            "No benchmarked models yet. Train one and promote it."
+          )}
         </div>
       ) : (
         <div className="panel scroll" style={{ padding: 0 }}>
