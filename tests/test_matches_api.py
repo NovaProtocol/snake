@@ -109,6 +109,13 @@ def test_tournament_runs_every_pair(user, client, live_model, admin):
     assert detail["entries"]
     assert detail["standings"]
 
+    # The entry must carry the settled aggregate. It was empty while the runner held a
+    # read transaction across the match's own session and recorded the pre-run copy.
+    result = detail["entries"][0]["result"]
+    assert result, "tournament entry recorded no result"
+    assert result.get("winner") in ("a", "b", "draw")
+    assert result.get("ticks", 0) > 0
+
 
 def test_another_user_cannot_start_a_job_on_your_model(user, client, live_model):
     client.post("/api/auth/logout")

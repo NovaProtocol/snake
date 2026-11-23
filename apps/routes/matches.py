@@ -318,39 +318,57 @@ async def create_tournament(
 
 
 async def _run_tournament(tournament_id: int, entries_ids: list[int]) -> None:
+    """Play every pairing in its own session.
+
+    Each `run_match_execution` opens and writes through its own session, so the outer
+    read transaction must be closed first; holding it open across those writes deadlocks
+    SQLite and stalls the tournament at `running` forever.
+    """
     async with session_factory()() as db:
         tournament = await db.get(Tournament, tournament_id)
         if tournament is None:
             return
-        config = tournament.config or {}
-
+        config = dict(tournament.config or {})
+        created_by = tournament.created_by
+        pairs: list[tuple[int, int]] = []
         for entry_id in entries_ids:
             entry = await db.get(TournamentEntry, entry_id)
-            if entry is None:
-                continue
+            if entry is not None:
+                pairs.append((entry.model_a_id, entry.model_b_id))
+
+    for (model_a_id, model_b_id), entry_id in zip(pairs, entries_ids):
+        async with session_factory()() as db:
             match = Match(
                 status="queued",
                 board_w=config["board"]["width"],
                 board_h=config["board"]["height"],
                 decay_every=int(config.get("decay_every", 50)),
                 seed=int(config.get("seed", 1337)),
-                model_a_id=entry.model_a_id,
-                model_b_id=entry.model_b_id,
-                created_by=tournament.created_by,
+                model_a_id=model_a_id,
+                model_b_id=model_b_id,
+                created_by=created_by,
             )
             db.add(match)
             await db.commit()
             await db.refresh(match)
+            match_id = match.id
 
-            await run_match_execution(match.id)
-            fresh = await db.get(Match, match.id)
-            entry.match_id = match.id
-            entry.result = (fresh.aggregate if fresh else {}) or {}
+        await run_match_execution(match_id)
+
+        async with session_factory()() as db:
+            fresh = await db.get(Match, match_id)
+            entry = await db.get(TournamentEntry, entry_id)
+            if entry is not None:
+                entry.match_id = match_id
+                entry.result = dict(fresh.aggregate or {}) if fresh else {}
+                await db.commit()
+
+    async with session_factory()() as db:
+        tournament = await db.get(Tournament, tournament_id)
+        if tournament is not None:
+            tournament.status = "finished"
+            tournament.date_finished = utcnow()
             await db.commit()
-
-        tournament.status = "finished"
-        tournament.date_finished = utcnow()
-        await db.commit()
 
 
 @router.get("/tournaments")
