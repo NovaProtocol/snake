@@ -47,6 +47,7 @@ function frameToArena(frame: Frame, width: number, height: number): ArenaState {
 export function Matches() {
   const [matches, setMatches] = useState<MatchSummary[]>([]);
   const [models, setModels] = useState<Array<{ id: number; name: string }>>([]);
+  const [blocked, setBlocked] = useState(0);
   const [aId, setAId] = useState<number | null>(null);
   const [bId, setBId] = useState<number | null>(null);
   const [seed, setSeed] = useState(1337);
@@ -56,6 +57,7 @@ export function Matches() {
   const [arena, setArena] = useState<ArenaState | null>(null);
   const [round, setRound] = useState(1);
   const [aggregate, setAggregate] = useState<Record<string, unknown> | null>(null);
+  const [matchError, setMatchError] = useState<string | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
 
   const refresh = useCallback(async () => {
@@ -68,13 +70,21 @@ export function Matches() {
 
   useEffect(() => {
     void refresh();
-    api
-      .publicModels()
-      .then((result) => {
-        const list = result.data.map((item) => ({ id: item.id, name: item.name }));
-        setModels(list);
-        if (list[0]) setAId(list[0].id);
-        if (list[1]) setBId(list[1].id);
+    // Only offer models that can actually play the current arena. A model compiled for a
+    // smaller board cannot see a larger one, so listing it guarantees a failed match.
+    Promise.all([api.publicModels(), api.spec()])
+      .then(([result, spec]) => {
+        const playable = result.data
+          .filter(
+            (item) =>
+              item.board.width >= spec.board.width &&
+              item.board.height >= spec.board.height,
+          )
+          .map((item) => ({ id: item.id, name: item.name }));
+        setModels(playable);
+        setBlocked(result.data.length - playable.length);
+        if (playable[0]) setAId(playable[0].id);
+        if (playable[1]) setBId(playable[1].id);
       })
       .catch(() => undefined);
   }, [refresh]);
@@ -102,6 +112,7 @@ export function Matches() {
     setWatching(matchId);
     setArena(null);
     setAggregate(null);
+    setMatchError(null);
     setRound(1);
 
     const detailPromise = api.match(matchId);
@@ -120,6 +131,7 @@ export function Matches() {
         if (frame.round) setRound(frame.round);
         void detailPromise.then((detail) => {
           setArena(frameToArena(frame, detail.board.width, detail.board.height));
+          if (detail.error) setMatchError(detail.error);
         });
       } catch {
         /* ignore a malformed frame */
@@ -188,6 +200,17 @@ export function Matches() {
           <button className="primary" onClick={() => void create()} disabled={!aId || !bId}>
             Run
           </button>
+        {blocked > 0 && (
+          <p className="muted" style={{ fontSize: "0.72rem", marginTop: "0.5rem" }}>
+            {blocked} model{blocked === 1 ? "" : "s"} hidden because it was compiled for a
+            smaller board than this arena. Recompile at the current size to play it here.
+          </p>
+        )}
+        {models.length === 0 && (
+          <p className="muted" style={{ fontSize: "0.72rem", marginTop: "0.5rem" }}>
+            No model can play this arena yet. Train one at this board size and promote it.
+          </p>
+        )}
         </div>
       </section>
 
@@ -214,6 +237,11 @@ export function Matches() {
                   {snake.alive ? "" : ` ${snake.deathReason ?? "out"}`}
                 </span>
               ))}
+            </div>
+          )}
+          {matchError && (
+            <div className="error" style={{ marginTop: "0.75rem" }}>
+              {matchError}
             </div>
           )}
           {aggregate && (

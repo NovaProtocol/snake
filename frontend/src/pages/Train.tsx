@@ -25,6 +25,7 @@ export function Train() {
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<"solo" | "versus">("solo");
   const [opponentKind, setOpponentKind] = useState("self_live");
+  const [opponentModelId, setOpponentModelId] = useState<number | null>(null);
   const [episodes, setEpisodes] = useState(100);
   const [opponents, setOpponents] = useState<Array<{ id: number; name: string }>>([]);
 
@@ -73,6 +74,13 @@ export function Train() {
     if (!["queued", "running", "paused", "stopping"].includes(job.status)) return;
 
     const source = new EventSource(`/api/training/jobs/${job.id}/events`);
+    // A finished job's stream is closed by the server on purpose. EventSource reports any
+    // close as `error`, so a terminal frame has to disarm the error path.
+    let ended = false;
+    source.addEventListener("end", () => {
+      ended = true;
+      source.close();
+    });
     source.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data);
@@ -91,6 +99,7 @@ export function Train() {
           ["finished", "failed", "stopped"].includes(payload.status ?? "") &&
           !payload.history
         ) {
+          ended = true;
           source.close();
           void refresh();
         }
@@ -98,19 +107,26 @@ export function Train() {
         /* ignore a malformed frame */
       }
     };
-    source.onerror = () => source.close();
+    source.onerror = () => {
+      if (!ended) setError("Lost the progress stream. Reload to see the latest state.");
+      source.close();
+    };
     return () => source.close();
   }, [job?.id, job?.status, refresh]);
 
   async function start() {
     setError(null);
+    if (mode === "versus" && opponentKind === "model" && !opponentModelId) {
+      setError("Choose an opponent model first.");
+      return;
+    }
     try {
       const started = await api.startTraining({
         model_id: modelId,
         mode,
         episodes,
         opponent_kind: mode === "versus" ? opponentKind : null,
-        opponent_model_id: null,
+        opponent_model_id: mode === "versus" ? opponentModelId : null,
       });
       setJob((current) =>
         current
@@ -124,7 +140,7 @@ export function Train() {
               episodes_done: 0,
               metrics: {},
               opponent_kind: mode === "versus" ? opponentKind : null,
-              opponent_model_id: null,
+              opponent_model_id: mode === "versus" ? opponentModelId : null,
               error: null,
             } as TrainingJob),
       );
@@ -198,6 +214,11 @@ export function Train() {
       </div>
 
       {error && <div className="error">{error}</div>}
+      {job?.error && (
+        <div className="error">
+          The last run failed: {job.error}
+        </div>
+      )}
 
       <div className="grid grid--two">
         <section className="panel">
@@ -242,11 +263,10 @@ export function Train() {
             <label className="field" style={{ marginBottom: "0.75rem" }}>
               Opponent model
               <select
+                value={opponentModelId ?? ""}
                 onChange={(event) =>
-                  setJob((current) =>
-                    current
-                      ? { ...current, opponent_model_id: Number(event.target.value) }
-                      : current,
+                  setOpponentModelId(
+                    event.target.value ? Number(event.target.value) : null,
                   )
                 }
               >
