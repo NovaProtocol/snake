@@ -20,6 +20,7 @@ DEFAULT_SETTINGS = {
     "decay_every": 50,
     "match_step_cap": 4000,
     "tournament_step_cap": 3000,
+    "train_step_cap": 1500,
 }
 
 

@@ -62,6 +62,9 @@ class Trainer:
         self.optimizer = torch.optim.Adam(
             self.module.parameters(), lr=config.learning_rate
         )
+        # Every episode must see a different food stream, otherwise the policy is being
+        # fitted to one fixed layout and cannot generalise at all.
+        self.episode = 0
 
     def rebuild_optimizer(self) -> None:
         """Recreate the optimizer so restored weights are not paired with stale state."""
@@ -95,16 +98,18 @@ class Trainer:
 
     def run_episode(self, opponent: Callable[[Any, int], tuple[int, int]] | None = None) -> EpisodeStats:
         config = self.config
+        seed = (config.seed + self.episode * 104_729) & 0xFFFFFFFF
+        self.episode += 1
         if config.mode == "versus" and opponent is not None:
             arena = create_versus(
                 config.width,
                 config.height,
-                config.seed,
+                seed,
                 decay_every=config.decay_every,
                 step_cap=config.step_cap,
             )
         else:
-            arena = create_solo(config.width, config.height, config.seed, step_cap=config.step_cap)
+            arena = create_solo(config.width, config.height, seed, step_cap=config.step_cap)
 
         learner = 0
         log_probs: list[torch.Tensor] = []
@@ -121,14 +126,19 @@ class Trainer:
                 stats.died = True
                 break
 
-            scores = list(logits.detach().numpy().ravel())
-            probs = _legal_probs(scores, legal)
+            # Score only the legal moves. The gradient must use this same distribution:
+            # sampling from a masked softmax but differentiating an unmasked one trains
+            # the policy on choices it is never allowed to make.
+            indices = [_order_index(direction) for direction in legal]
+            legal_logits = logits[indices]
+            distribution = torch.softmax(legal_logits, dim=0)
 
+            probs = distribution.detach().numpy().tolist()
             choice = random.choices(range(len(legal)), weights=probs, k=1)[0]
             direction = legal[choice]
 
-            log_prob = torch.log_softmax(logits, dim=0)[_order_index(direction)]
-            entropy = -(torch.softmax(logits, dim=0) * torch.log_softmax(logits, dim=0)).sum()
+            log_prob = torch.log_softmax(legal_logits, dim=0)[choice]
+            entropy = -(distribution * torch.log_softmax(legal_logits, dim=0)).sum()
             log_probs.append(log_prob)
             entropies.append(entropy)
 

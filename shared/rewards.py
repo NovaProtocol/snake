@@ -4,11 +4,15 @@ from dataclasses import dataclass
 
 from shared.models import RewardConfig
 
+# Balance matters more than magnitude here. `space` is paid every tick, so a value near
+# the step penalty turns survival into the dominant strategy: a snake that circles in the
+# open would out-earn one that eats. Food must stay worth far more than a few hundred
+# ticks of coasting, and the step penalty must be a real cost so dawdling loses.
 DEFAULTS = {
     "food": 10.0,
     "death": -10.0,
-    "step": -0.01,
-    "space": 0.1,
+    "step": -0.05,
+    "space": 0.01,
     "win": 50.0,
     "max_steps_without_food": 200,
 }

@@ -30,6 +30,7 @@ class SettingsPatch(BaseModel):
     board_height: int | None = Field(default=None, ge=5, le=50)
     decay_every: int | None = Field(default=None, ge=1, le=2000)
     match_step_cap: int | None = Field(default=None, ge=10, le=100000)
+    train_step_cap: int | None = Field(default=None, ge=50, le=100000)
 
 
 class UserPatch(BaseModel):
@@ -48,6 +49,7 @@ async def get_settings(
         "board": board,
         "decay_every": int(values.get("decay_every", 50)),
         "match_step_cap": int(values.get("match_step_cap", 4000)),
+        "train_step_cap": int(values.get("train_step_cap", 1500)),
         "max_board": BOARD_LIMITS[1],
     }
 
@@ -85,6 +87,13 @@ async def patch_settings(
             db.add(GlobalSetting(key="match_step_cap", value=payload.match_step_cap))
         else:
             row.value = payload.match_step_cap
+
+    if payload.train_step_cap is not None:
+        row = await db.get(GlobalSetting, "train_step_cap")
+        if row is None:
+            db.add(GlobalSetting(key="train_step_cap", value=payload.train_step_cap))
+        else:
+            row.value = payload.train_step_cap
 
     current = (int(board.get("width", 20)), int(board.get("height", 20)))
     invalidated = 0
