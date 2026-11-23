@@ -97,6 +97,12 @@ async def _seed_admin(session, config) -> User:
 
 
 async def _seed_sample_model(session, admin: User) -> None:
+    """Seed one model row. The trainer compiles and trains it on its first pass.
+
+    Creating the row alone is not enough: an uncompiled model has no weights and plays like
+    a newborn. The web image carries no torch, so the seed is left `pending` for the worker
+    rather than built here.
+    """
     found = await session.execute(select(Model).where(Model.slug == "starter-snake"))
     if found.scalars().first() is not None:
         return
@@ -137,4 +143,4 @@ async def _seed_sample_model(session, admin: User) -> None:
             status="pending",
         )
     )
-    log.info("seeded sample model starter-snake")
+    log.info("seeded starter-snake at %sx%s, pending compilation", width, height)

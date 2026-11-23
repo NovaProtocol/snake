@@ -11,7 +11,6 @@ import asyncio
 import logging
 import os
 import signal
-import time
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +38,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s worker %(levelname)s
 log = logging.getLogger("trainer")
 
 POLL_SECONDS = 2.0
+# Weights are written after every episode, because that is a small file and it is what
+# lets a run stop early without losing work. The ONNX export is heavier, so it runs on a
+# slower cadence for the training-view canvas.
 SNAPSHOT_EVERY = 10
 
 
@@ -203,7 +205,6 @@ async def run_job(job_id: int) -> None:
         version = await _training_version(db, model.id)
         previous = dict(version.metrics or {})
         total_before = int(previous.get("total_episodes", 0) or 0)
-        seconds_before = float(previous.get("total_seconds", 0.0) or 0.0)
         runs_before = int(previous.get("total_runs", 0) or 0)
         previous_history = list(previous.get("history") or [])
 
@@ -214,28 +215,48 @@ async def run_job(job_id: int) -> None:
         }
         await db.commit()
 
-        started = time.perf_counter()
         history: list[dict[str, Any]] = []
 
         while job.episodes_done < job.episodes:
-            current = await db.get(TrainingJob, job.id)
+            # Another process sets `stopping`/`paused` on this row, so the session's
+            # cached copy cannot be trusted. An explicit SELECT reloads it; expire_all
+            # would trigger a lazy load that fails outside a greenlet.
+            current = (
+                await db.execute(
+                    select(TrainingJob)
+                    .where(TrainingJob.id == job.id)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
             if current is None or current.status in ("stopping", "stopped"):
                 job.status = "stopped"
                 job.date_finished = utcnow()
                 await db.commit()
+                # Publish what this run produced. A stop is a normal way to end early, and
+                # the episodes already trained must be usable rather than stranded in a
+                # state only the training canvas can read.
+                if job.episodes_done:
+                    await _publish_partial(db, model, trainer, config, config_path, job)
                 return
             while current.status == "paused":
                 await asyncio.sleep(1.0)
-                current = await db.get(TrainingJob, job.id)
+                current = (
+                    await db.execute(
+                        select(TrainingJob)
+                        .where(TrainingJob.id == job.id)
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one_or_none()
                 if current is None or current.status in ("stopping", "stopped"):
                     job.status = "stopped"
                     job.date_finished = utcnow()
                     await db.commit()
+                    if job.episodes_done:
+                        await _publish_partial(db, model, trainer, config, config_path, job)
                     return
 
             stats = trainer.run_episode(opponent)
             job.episodes_done += 1
-            elapsed = time.perf_counter() - started
             history.append(
                 {
                     "episode": job.episodes_done,
@@ -258,12 +279,25 @@ async def run_job(job_id: int) -> None:
                 "avg_reward": round(
                     sum(item["reward"] for item in history) / len(history), 3
                 ),
-                "elapsed_s": round(elapsed, 2),
                 "total_episodes": total_before + job.episodes_done,
-                "total_seconds": round(seconds_before + elapsed, 2),
                 "total_runs": runs_before + 1,
             }
             await db.commit()
+
+            # Persist progress every episode: a run may be stopped at any point and the
+            # work up to that point must survive both a resume and a promotion.
+            try:
+                save_state(
+                    trainer.module,
+                    config_path,
+                    {
+                        "graph_hash": graph_hash(definition),
+                        "episodes_done": job.episodes_done,
+                        "total_episodes": (job.metrics or {}).get("total_episodes", 0),
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("could not checkpoint weights: %s", exc)
 
             if job.episodes_done % SNAPSHOT_EVERY == 0 or job.episodes_done == job.episodes:
                 try:
@@ -310,6 +344,44 @@ async def run_job(job_id: int) -> None:
             job.episodes_done,
             (version.metrics or {}).get("total_episodes", 0),
         )
+
+
+async def _publish_partial(
+    db, model: Model, trainer, config, config_path, job: TrainingJob
+) -> None:
+    """Make a stopped run usable: export the weights it reached.
+
+    Promotion and the training canvas both read the compiled artifact, so a stopped run
+    that only left a checkpoint was invisible until the job was restarted.
+    """
+    from trainer.export import export
+
+    try:
+        export(
+            trainer.module,
+            trainer.ordered_contract,
+            config.width,
+            config.height,
+            config_path,
+        )
+    except Exception:  # noqa: BLE001
+        log.exception("could not export the stopped run")
+        return
+
+    version = await _training_version(db, model.id)
+    version.onnx_path = str(config_path)
+    version.state_path = str(state_path_for(config_path))
+    version.status = "ready"
+    version.board_w = config.width
+    version.board_h = config.height
+    version.metrics = {
+        **(job.metrics or {}),
+        "stopped_early": True,
+        "total_episodes": (job.metrics or {}).get("total_episodes", 0),
+    }
+    version.date_modified = utcnow()
+    await db.commit()
+    log.info("published the stopped run for model %s", model.id)
 
 
 async def _resolve_opponent(db, job: TrainingJob, model: Model, config: TrainConfig):
@@ -403,12 +475,97 @@ async def claim_loop(stop: asyncio.Event) -> None:
             pass
 
 
+async def seed_first_model() -> None:
+    """Give the seeded starter model real weights, once.
+
+    A freshly seeded row has no artifact, so the site ships a model that plays like a
+    newborn until someone trains it. Doing it here means a new deploy already has one
+    working model, and it happens before the claim loop so it is not racing a user job.
+    """
+    async with session_factory()() as db:
+        rows = (
+            await db.execute(
+                select(Model).where(Model.slug == "starter-snake")
+            )
+        ).scalars().all()
+        if not rows:
+            return
+        model = rows[0]
+        owner_id = model.owner_id
+        version = (
+            await db.execute(
+                select(ModelVersion).where(
+                    ModelVersion.model_id == model.id,
+                    ModelVersion.kind == "training",
+                )
+            )
+        ).scalar_one_or_none()
+
+    if version is not None and version.status == "ready":
+        return
+    if version is not None and version.onnx_path:
+        return
+
+    log.info("training the seeded starter model")
+    async with session_factory()() as db:
+        job = TrainingJob(
+            model_id=model.id,
+            owner_id=owner_id,
+            mode="solo",
+            episodes=300,
+            status="queued",
+        )
+        db.add(job)
+        await db.commit()
+        await db.refresh(job)
+        job_id = job.id
+    await run_job(job_id)
+
+    async with session_factory()() as db:
+        version = (
+            await db.execute(
+                select(ModelVersion).where(
+                    ModelVersion.model_id == model.id,
+                    ModelVersion.kind == "training",
+                )
+            )
+        ).scalar_one_or_none()
+        if version is None or not version.onnx_path:
+            return
+        live = (
+            await db.execute(
+                select(ModelVersion).where(
+                    ModelVersion.model_id == model.id,
+                    ModelVersion.kind == "live",
+                )
+            )
+        ).scalar_one_or_none()
+        if live is None:
+            live = ModelVersion(model_id=model.id, kind="live", version=version.version)
+            db.add(live)
+        live.version = version.version
+        live.graph_hash = version.graph_hash
+        live.board_w = version.board_w
+        live.board_h = version.board_h
+        live.onnx_path = version.onnx_path
+        live.state_path = version.state_path
+        live.status = "ready"
+        live.metrics = dict(version.metrics or {})
+        live.promoted_at = utcnow()
+        await db.commit()
+    log.info("starter model trained and published")
+
+
 async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     log.info("training worker up")
+    try:
+        await seed_first_model()
+    except Exception:  # noqa: BLE001 - seeding must not stop the worker
+        log.exception("could not train the seeded model")
     await claim_loop(stop)
     log.info("training worker stopped")
 

@@ -75,24 +75,27 @@ class Trainer:
     # -- inference -----------------------------------------------------
 
     def scores(self, tensors: dict[str, np.ndarray]) -> torch.Tensor:
+        # Feed every wired node in declaration order; a graph using only some of the four
+        # contract inputs must not be asked for the rest.
         args = [torch.from_numpy(tensors[node_id]) for node_id in self.ordered_ids]
         return self.module(*args)
 
     def inputs(self, arena, index: int) -> dict[str, np.ndarray]:
-        built = build_inputs(arena, index)
-        return {
-            node_id: np.asarray(values, dtype=np.float32).reshape(shape)
-            for node_id, (values, shape) in (
-                (self._node_for(name), payload)
-                for name, payload in built.items()
-            )
-        }
+        """Feeds for the nodes this graph actually wires.
 
-    def _node_for(self, contract_name: str) -> str:
-        for node_id, name in self.module.input_nodes.items():
-            if name == contract_name:
-                return node_id
-        raise KeyError(contract_name)
+        A graph may use any subset of the contract inputs, so only the wired ones are
+        built. Requiring all four made a graph that reads only `extras` impossible to
+        train even though it compiles and runs.
+        """
+        built = build_inputs(arena, index, self.config.width, self.config.height)
+        wired = {name: node_id for node_id, name in self.module.input_nodes.items()}
+        return {
+            node_id: np.asarray(built[name][0], dtype=np.float32).reshape(
+                built[name][1]
+            )
+            for name, node_id in wired.items()
+            if name in built
+        }
 
     # -- one episode ---------------------------------------------------
 

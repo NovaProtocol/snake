@@ -225,7 +225,10 @@ def test_training_totals_accumulate_across_runs(data_dir):
     second = asyncio.run(_metrics(model_id))
     assert second["total_episodes"] == 5
     assert second["total_runs"] == 2
-    assert second["total_seconds"] >= first["total_seconds"]
+    # Episodes only: wall-clock is deliberately not tracked, so two machines that ran the
+    # same episodes are equal.
+    assert "total_seconds" not in second
+    assert "elapsed_s" not in second
 
     lifetime = [item["lifetime_episode"] for item in second["history"]]
     assert lifetime == [1, 2, 3, 4, 5]
@@ -424,3 +427,91 @@ def test_recompile_required_is_not_picked_up_automatically(data_dir):
     for _ in range(5):
         asyncio.run(claim_compile(asyncio.Event()))
     assert asyncio.run(_status(model_id)) == "recompile_required"
+
+
+def test_stopping_early_publishes_what_was_trained(data_dir):
+    """Stop must end the run and leave the work promotable, not stranded."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from shared.db import session_factory
+    from shared.graph import simple_hidden
+    from shared.models import GlobalSetting, Model, ModelGraph, ModelVersion, TrainingJob, User
+    from trainer.worker import run_job
+
+    async def _prepare() -> tuple[int, int]:
+        import uuid
+
+        async with session_factory()() as db:
+            suffix = uuid.uuid4().hex[:8]
+            user = await db.get(User, 1)
+            model = Model(owner_id=user.id, name="Stop", slug=f"stop-{suffix}")
+            db.add(model)
+            await db.flush()
+            db.add(
+                ModelGraph(
+                    model_id=model.id,
+                    definition=simple_hidden(10, 10),
+                    graph_hash="hs",
+                    board_w=10,
+                    board_h=10,
+                )
+            )
+            db.add(
+                ModelVersion(
+                    model_id=model.id,
+                    kind="training",
+                    version=1,
+                    graph_hash="hs",
+                    board_w=10,
+                    board_h=10,
+                    status="pending",
+                )
+            )
+            board = await db.get(GlobalSetting, "board")
+            board.value = {"width": 10, "height": 10}
+            job = TrainingJob(
+                model_id=model.id, owner_id=1, mode="solo", episodes=400, status="queued"
+            )
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            return job.id, model.id
+
+    job_id, model_id = asyncio.run(_prepare())
+
+    async def _run() -> tuple[int, str]:
+        async def stopper():
+            await asyncio.sleep(2.5)
+            async with session_factory()() as db:
+                row = await db.get(TrainingJob, job_id)
+                row.status = "stopping"
+                await db.commit()
+
+        task = asyncio.create_task(stopper())
+        await run_job(job_id)
+        await task
+
+        async with session_factory()() as db:
+            job = await db.get(TrainingJob, job_id)
+            version = (
+                await db.execute(
+                    select(ModelVersion).where(
+                        ModelVersion.model_id == model_id,
+                        ModelVersion.kind == "training",
+                    )
+                )
+            ).scalar_one()
+            return job.episodes_done, version.status, dict(version.metrics or {}), bool(
+                version.onnx_path
+            ), job.status
+
+    episodes, status, metrics, artifact, job_status = asyncio.run(_run())
+
+    assert job_status == "stopped"
+    assert episodes < 400, "the stop request did not end the run"
+    assert episodes > 0
+    assert status == "ready", "a stopped run left nothing promotable"
+    assert artifact
+    assert metrics.get("stopped_early") is True

@@ -10,17 +10,6 @@ function number(value: unknown, digits = 1): string {
   return typeof value === "number" ? value.toFixed(digits) : "—";
 }
 
-function formatSeconds(value: unknown): string {
-  const seconds = typeof value === "number" ? value : 0;
-  if (seconds <= 0) return "—";
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60);
-  if (minutes < 60) return `${minutes}m ${rest}s`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h ${minutes % 60}m`;
-}
-
 function formatWeights(value: unknown): string {
   if (!value || typeof value !== "object") return "not saved yet";
   const report = value as { restored?: number; resized?: number; missing?: number };
@@ -207,10 +196,6 @@ export function ModelDetail() {
                       </span>
                     )}
                   </td>
-                </tr>
-                <tr>
-                  <th>Time trained</th>
-                  <td className="num">{formatSeconds(training.metrics?.total_seconds)}</td>
                 </tr>
                 <tr>
                   <th>Weights</th>

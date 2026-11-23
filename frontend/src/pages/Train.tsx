@@ -6,15 +6,6 @@ import { createSolo } from "../game/spawn";
 import { loadSession, runLockstep } from "../game/ort";
 import type { ArenaState } from "../game/engine";
 
-function formatDuration(value: unknown): string {
-  const seconds = typeof value === "number" ? value : 0;
-  if (seconds <= 0) return "—";
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${Math.round(seconds % 60)}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
 export function Train() {
   const { id } = useParams();
   const modelId = Number(id);
@@ -320,10 +311,6 @@ export function Train() {
                 <span>
                   lifetime{" "}
                   <strong>{String(job.metrics?.total_episodes ?? job.episodes_done)}</strong>
-                </span>
-                <span>
-                  trained{" "}
-                  <strong>{formatDuration(job.metrics?.total_seconds)}</strong>
                 </span>
                 {typeof job.metrics?.avg_length === "number" && (
                   <span>
