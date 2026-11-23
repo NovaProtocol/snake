@@ -493,24 +493,29 @@ canvas.legend {
 }
 
 /* Connection handles are the only way to wire a graph, so they have to be easy to hit.
-   The library's default is 6px and our node padding shrank it further. */
-.graph-node .react-flow__handle {
-  width: 12px;
-  height: 12px;
+   The library sets 6px with min-width/min-height, so all four must be overridden at a
+   specificity that beats `.react-flow__handle`. */
+.react-flow .graph-node .react-flow__handle {
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  min-height: 14px;
   border: 2px solid var(--accent);
   background: #000;
   border-radius: 0;
+  z-index: 5;
 }
 
-.graph-node .react-flow__handle:hover,
-.graph-node .react-flow__handle.connectingfrom {
+.react-flow .graph-node .react-flow__handle:hover,
+.react-flow .graph-node .react-flow__handle.connectingfrom,
+.react-flow .graph-node .react-flow__handle.connectingto {
   background: var(--accent);
 }
 
-.graph-node .react-flow__handle-left {
-  left: -7px;
+.react-flow .graph-node .react-flow__handle-left {
+  left: -8px;
 }
 
-.graph-node .react-flow__handle-right {
-  right: -7px;
+.react-flow .graph-node .react-flow__handle-right {
+  right: -8px;
 }
