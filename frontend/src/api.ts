@@ -56,12 +56,24 @@ export interface MatchSummary {
   error: string | null;
 }
 
+export interface Timing {
+  samples: number;
+  median_ms: number | null;
+  p95_ms: number | null;
+  min_ms: number | null;
+  ticks_per_second: number | null;
+}
+
 export interface Evaluation {
   mode: "solo" | "versus";
   runs: number;
   board: { width: number; height: number };
   success_rate?: number;
   successes?: number;
+  timeouts?: number;
+  avg_actions?: number;
+  best_actions?: number;
+  avg_actions_per_cell?: number;
   avg_length?: number;
   best_length?: number;
   avg_food?: number;
@@ -74,6 +86,25 @@ export interface Evaluation {
   win_rate?: number;
   avg_score?: number;
   avg_opponent_score?: number;
+  timing?: Timing;
+}
+
+export interface LeaderboardRow {
+  model_id: number;
+  name: string;
+  slug: string;
+  version: number;
+  board: { width: number; height: number };
+  promoted_at: string | null;
+  mode: string;
+  success_rate: number | null;
+  avg_actions: number | null;
+  best_actions: number | null;
+  avg_length: number | null;
+  fill_pct: number | null;
+  win_rate: number | null;
+  median_ms: number | null;
+  ticks_per_second: number | null;
 }
 
 export interface Rewards {
@@ -184,14 +215,20 @@ export const api = {
   evaluate: (
     id: number,
     kind: "training" | "live",
-    runs = 10,
     opponentModelId?: number | null,
   ) => {
-    const params = new URLSearchParams({ kind, runs: String(runs) });
+    const params = new URLSearchParams({ kind });
     if (opponentModelId) params.set("opponent_model_id", String(opponentModelId));
     return request<Evaluation>(`/api/models/${id}/evaluate?${params}`, {
       method: "POST",
     });
+  },
+  leaderboard: (sort = "actions", board?: number) => {
+    const params = new URLSearchParams({ sort });
+    if (board) params.set("board", String(board));
+    return request<{ data: LeaderboardRow[]; meta: { count: number; sort: string } }>(
+      `/api/public/leaderboard?${params}`,
+    );
   },
 
   // training

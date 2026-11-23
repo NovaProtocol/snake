@@ -63,6 +63,93 @@ async def public_models(db: AsyncSession = Depends(get_db)):
     return {"data": items}
 
 
+@router.get("/leaderboard")
+async def leaderboard(
+    board: int | None = None,
+    sort: str = "actions",
+    db: AsyncSession = Depends(get_db),
+):
+    """Rank public live models by a stored benchmark.
+
+    Ranking only ever uses a benchmark that was run on the same fixed seed set, so the
+    comparison is honest. A model promoted before benchmarking existed has no report and is
+    left out rather than sorted as zero.
+    """
+    rows = (
+        await db.execute(
+            select(Model, ModelVersion)
+            .join(ModelVersion, ModelVersion.model_id == Model.id)
+            .where(Model.is_public.is_(True), ModelVersion.kind == "live")
+            .where(ModelVersion.status == "ready")
+        )
+    ).all()
+
+    entries: list[dict] = []
+    for model, version in rows:
+        metrics = dict(version.metrics or {})
+        report = metrics.get("evaluation")
+        if not isinstance(report, dict):
+            continue
+        dimensions = report.get("board") or {}
+        if board and int(dimensions.get("width", 0)) != board:
+            continue
+        if dimensions.get("width") != dimensions.get("height"):
+            continue
+        timing = report.get("timing") or {}
+        entries.append(
+            {
+                "model_id": model.id,
+                "name": model.name,
+                "slug": model.slug,
+                "version": version.version,
+                "board": dimensions,
+                "promoted_at": version.promoted_at.isoformat()
+                if version.promoted_at
+                else None,
+                "mode": report.get("mode"),
+                "success_rate": report.get("success_rate"),
+                "avg_actions": report.get("avg_actions"),
+                "best_actions": report.get("best_actions"),
+                "avg_length": report.get("avg_length"),
+                "fill_pct": report.get("fill_pct"),
+                "win_rate": report.get("win_rate"),
+                "median_ms": timing.get("median_ms"),
+                "ticks_per_second": timing.get("ticks_per_second"),
+            }
+        )
+
+    orders = {
+        # Fewer actions to finish is better, and only meaningful if it actually finished.
+        "actions": lambda item: (
+            -(item["success_rate"] or 0),
+            item["avg_actions"] if item["avg_actions"] is not None else float("inf"),
+        ),
+        "success": lambda item: (
+            -(item["success_rate"] or 0),
+            item["avg_actions"] if item["avg_actions"] is not None else float("inf"),
+        ),
+        "speed": lambda item: (
+            item["median_ms"] if item["median_ms"] is not None else float("inf"),
+        ),
+        "ticks": lambda item: (
+            -(item["ticks_per_second"] or 0),
+        ),
+        "versus": lambda item: (
+            -(item["win_rate"] or 0),
+        ),
+        "length": lambda item: (
+            -(item["avg_length"] or 0),
+        ),
+    }
+    key = orders.get(sort, orders["actions"])
+    entries.sort(key=key)
+
+    return {
+        "data": entries,
+        "meta": {"count": len(entries), "sort": sort if sort in orders else "actions"},
+    }
+
+
 @router.get("/models/{model_id}/model.onnx")
 async def public_model_bytes(model_id: int, db: AsyncSession = Depends(get_db)):
     from fastapi import HTTPException

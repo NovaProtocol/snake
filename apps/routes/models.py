@@ -429,19 +429,20 @@ async def request_compile(
 async def evaluate_model(
     model_id: int,
     kind: str = "training",
-    runs: int = 10,
     opponent_model_id: int | None = None,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Benchmark one artifact and store the result on its version.
 
-    Sync work in a thread: 10 solo episodes take about half a second, and the async
-    policy used for live matches would cost roughly 20 s for the same games.
+    The seed set is fixed rather than caller-supplied, so every model is measured on the
+    same 20 games and the leaderboard compares like with like. Work runs in a thread: the
+    async policy used for live matches costs about 2 s per episode, this path 0.15 ms per
+    tick.
     """
     import asyncio
 
-    from shared.bench.evaluate import evaluate_solo, evaluate_versus
+    from shared.bench.evaluate import EVAL_RUNS, evaluate_solo, evaluate_versus
 
     model = await load_owned(db, model_id, user)
     if kind not in ("training", "live"):
@@ -454,7 +455,7 @@ async def evaluate_model(
             detail=f"The {kind} model is not compiled yet",
         )
 
-    runs = max(1, min(int(runs), 50))
+    runs = EVAL_RUNS
     width, height = version.board_w, version.board_h
 
     opponent_path = None
@@ -519,16 +520,36 @@ async def promote(
             detail="The training state has not been compiled yet",
         )
 
+    # Promotion runs the full solo session first, so the public version is never updated
+    # without a fresh benchmark. This blocks the request for a few seconds on purpose.
+    import asyncio
+
+    from shared.bench.evaluate import evaluate_solo
+
+    try:
+        report = await asyncio.to_thread(
+            evaluate_solo,
+            training.onnx_path,
+            training.board_w,
+            training.board_h,
+        )
+    except Exception as exc:  # noqa: BLE001 - a broken artifact must not go live
+        raise HTTPException(
+            status_code=422, detail=f"could not benchmark the training state: {exc}"
+        ) from exc
+
     live = await _version(db, model.id, "live")
     # The training state is always the newest work, so the live slot mirrors its version
-    # rather than inventing a higher number.
+    # rather than inventing a new number.
     live.version = training.version
     live.graph_hash = training.graph_hash
     live.board_w = training.board_w
     live.board_h = training.board_h
     live.status = "ready"
     live.error = None
-    live.metrics = dict(training.metrics or {})
+    metrics = dict(training.metrics or {})
+    metrics["evaluation"] = report
+    live.metrics = metrics
     live.promoted_at = utcnow()
 
     if training.onnx_path:
@@ -546,7 +567,7 @@ async def promote(
             live.state_path = str(copied)
 
     await db.commit()
-    return {"ok": True, "version": live.version}
+    return {"ok": True, "version": live.version, "evaluation": report}
 
 
 async def _version(db: AsyncSession, model_id: int, kind: str) -> ModelVersion:

@@ -8,6 +8,7 @@ import { GraphBuilder } from "./pages/GraphBuilder";
 import { Train } from "./pages/Train";
 import { Play } from "./pages/Play";
 import { Matches } from "./pages/Matches";
+import { Leaderboard } from "./pages/Leaderboard";
 import { Admin } from "./pages/Admin";
 
 export function App() {
@@ -25,6 +26,7 @@ export function App() {
           </NavLink>
           <NavLink to="/play">Play</NavLink>
           <NavLink to="/matches">Matches</NavLink>
+          <NavLink to="/leaderboard">Leaderboard</NavLink>
           {user && <NavLink to="/models">Models</NavLink>}
           {user?.role === "admin" && <NavLink to="/admin">Admin</NavLink>}
         </nav>
@@ -57,6 +59,7 @@ export function App() {
           <Route path="/models/:id/train" element={<Train />} />
           <Route path="/play" element={<Play />} />
           <Route path="/matches" element={<Matches />} />
+          <Route path="/leaderboard" element={<Leaderboard />} />
           <Route path="/admin" element={<Admin />} />
           <Route
             path="*"

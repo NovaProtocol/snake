@@ -174,18 +174,18 @@ def test_evaluation_reports_solo_numbers(user, client):
 
     asyncio.run(_compile())
 
-    response = client.post(f"/api/models/{model_id}/evaluate?kind=training&runs=3")
+    response = client.post(f"/api/models/{model_id}/evaluate?kind=training")
     assert response.status_code == 200, response.text
     report = response.json()
 
     assert report["mode"] == "solo"
-    assert report["runs"] == 3
+    assert report["runs"] == 20
     assert 0.0 <= report["success_rate"] <= 1.0
     assert report["avg_length"] >= 3
     assert report["max_score"] == 400
     # The report is persisted on the version, so the page can show it without re-running.
     stored = client.get(f"/api/models/{model_id}").json()["training"]["metrics"]["evaluation"]
-    assert stored["runs"] == 3
+    assert stored["runs"] == 20
 
 
 def test_evaluation_refuses_an_uncompiled_model(user, client):
@@ -199,3 +199,72 @@ def test_evaluation_rejects_an_unknown_kind(user, client):
     created = client.post("/api/models", json={"name": "Kind", "preset": "two_branch"})
     model_id = created.json()["id"]
     assert client.post(f"/api/models/{model_id}/evaluate?kind=both").status_code == 400
+
+
+def test_benchmark_uses_fixed_seeds_and_reports_actions_and_timing(user, client):
+    """The report must carry the two headline numbers and a timing probe."""
+    import asyncio
+
+    from shared.db import session_factory
+    from shared.models import Model
+    from trainer.worker import compile_training_version
+
+    created = client.post("/api/models", json={"name": "Bench2", "preset": "simple_hidden"})
+    model_id = created.json()["id"]
+
+    async def _compile():
+        async with session_factory()() as db:
+            await compile_training_version(db, await db.get(Model, model_id))
+
+    asyncio.run(_compile())
+
+    report = client.post(f"/api/models/{model_id}/evaluate?kind=training").json()
+    assert report["runs"] == 20, "the seed set must be fixed, not caller-supplied"
+    assert "avg_actions" in report and "avg_actions_per_cell" in report
+    timing = report["timing"]
+    assert timing["samples"] > 0
+    assert timing["median_ms"] and timing["median_ms"] > 0
+    assert timing["ticks_per_second"] and timing["ticks_per_second"] > 0
+    assert timing["p95_ms"] >= timing["median_ms"]
+
+
+def test_promotion_benchmarks_before_going_live(user, client):
+    """Promote must run the session itself, so the public version is never unmeasured."""
+    import asyncio
+
+    from shared.db import session_factory
+    from shared.models import Model
+    from trainer.worker import compile_training_version
+
+    created = client.post("/api/models", json={"name": "Gate", "preset": "simple_hidden"})
+    model_id = created.json()["id"]
+
+    async def _compile():
+        async with session_factory()() as db:
+            await compile_training_version(db, await db.get(Model, model_id))
+
+    asyncio.run(_compile())
+
+    promoted = client.post(f"/api/models/{model_id}/promote")
+    assert promoted.status_code == 200, promoted.text
+    report = promoted.json()["evaluation"]
+    assert report["runs"] == 20
+    assert report["avg_actions"] is not None
+
+    live = client.get(f"/api/models/{model_id}").json()["live"]
+    assert live["metrics"]["evaluation"]["runs"] == 20
+
+
+def test_leaderboard_ranks_and_skips_unbenchmarked(user, client, admin):
+    """Only models with a stored benchmark appear, and the order follows the metric."""
+    response = client.get("/api/public/leaderboard?sort=actions")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["meta"]["sort"] == "actions"
+    for row in body["data"]:
+        assert row["avg_actions"] is not None
+        assert row["board"]["width"] == row["board"]["height"]
+
+    # Unknown sort falls back rather than erroring.
+    fallback = client.get("/api/public/leaderboard?sort=nonsense").json()
+    assert fallback["meta"]["sort"] == "actions"

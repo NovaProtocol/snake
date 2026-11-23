@@ -43,7 +43,6 @@ export function ModelDetail() {
   const [evaluating, setEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const [evalKind, setEvalKind] = useState<"training" | "live">("training");
-  const [evalRuns, setEvalRuns] = useState(10);
 
   const refresh = useCallback(async () => {
     try {
@@ -66,7 +65,7 @@ export function ModelDetail() {
     setError(null);
     setNotice(null);
     try {
-      const report = await api.evaluate(modelId, evalKind, evalRuns);
+      const report = await api.evaluate(modelId, evalKind);
       setEvaluation(report);
       await refresh();
     } catch (caught) {
@@ -234,7 +233,8 @@ export function ModelDetail() {
           <div>
             <h2>Benchmark</h2>
             <p className="muted" style={{ fontSize: "0.75rem", margin: 0 }}>
-              Plays the model for real and reports how it does. Nothing is trained here.
+              Plays the model on 20 fixed seeds and reports how it does. Nothing is trained
+              here, and the seed set is the same for every model so the numbers compare.
             </p>
           </div>
           <div className="row">
@@ -249,16 +249,6 @@ export function ModelDetail() {
                 <option value="training">Training state</option>
                 <option value="live">Live model</option>
               </select>
-            </label>
-            <label className="field" style={{ width: 100 }}>
-              Games
-              <input
-                type="number"
-                min={1}
-                max={50}
-                value={evalRuns}
-                onChange={(event) => setEvalRuns(Number(event.target.value))}
-              />
             </label>
             <button className="primary" onClick={() => void runEvaluation()} disabled={evaluating}>
               {evaluating ? "Running…" : evaluation ? "Recalculate" : "Run benchmark"}
@@ -276,38 +266,51 @@ export function ModelDetail() {
             {evaluation.mode === "solo" ? (
               <>
                 <div className="stat">
+                  <div className="stat__label">Average actions</div>
+                  <div className="stat__value">{number(evaluation.avg_actions, 0)}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    best {evaluation.best_actions ?? 0} of {evaluation.runs} seeds
+                  </div>
+                </div>
+                <div className="stat">
                   <div className="stat__label">Success rate</div>
                   <div className="stat__value">{percent(evaluation.success_rate)}</div>
                   <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    {evaluation.successes ?? 0} of {evaluation.runs} filled the board
+                    {evaluation.successes ?? 0} filled, {evaluation.timeouts ?? 0} timed out
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat__label">Tick time</div>
+                  <div className="stat__value">
+                    {evaluation.timing?.median_ms != null
+                      ? `${evaluation.timing.median_ms.toFixed(3)} ms`
+                      : "—"}
+                  </div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    p95 {evaluation.timing?.p95_ms?.toFixed(3) ?? "—"} ms
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat__label">Ticks / second</div>
+                  <div className="stat__value">
+                    {evaluation.timing?.ticks_per_second?.toLocaleString() ?? "—"}
+                  </div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    single pass, no game loop
                   </div>
                 </div>
                 <div className="stat">
                   <div className="stat__label">Average length</div>
                   <div className="stat__value">{number(evaluation.avg_length)}</div>
                   <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    best {evaluation.best_length ?? 0} of {evaluation.max_score ?? 0}
+                    {percent(evaluation.fill_pct)} of the board filled
                   </div>
                 </div>
                 <div className="stat">
-                  <div className="stat__label">Board filled</div>
-                  <div className="stat__value">{percent(evaluation.fill_pct)}</div>
+                  <div className="stat__label">Actions per cell</div>
+                  <div className="stat__value">{number(evaluation.avg_actions_per_cell, 2)}</div>
                   <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    average over {evaluation.runs} games
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Average food</div>
-                  <div className="stat__value">{number(evaluation.avg_food)}</div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    per game
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Average survival</div>
-                  <div className="stat__value">{Math.round(evaluation.avg_ticks ?? 0)}</div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    ticks before the game ends
+                    board-size independent
                   </div>
                 </div>
               </>
@@ -328,10 +331,14 @@ export function ModelDetail() {
                   </div>
                 </div>
                 <div className="stat">
-                  <div className="stat__label">Games</div>
-                  <div className="stat__value">{evaluation.runs}</div>
+                  <div className="stat__label">Tick time</div>
+                  <div className="stat__value">
+                    {evaluation.timing?.median_ms != null
+                      ? `${evaluation.timing.median_ms.toFixed(3)} ms`
+                      : "—"}
+                  </div>
                   <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    two rounds each
+                    {evaluation.timing?.ticks_per_second?.toLocaleString() ?? "—"} ticks/s
                   </div>
                 </div>
               </>
