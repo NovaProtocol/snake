@@ -119,6 +119,64 @@ def default_graph(width: int = 20, height: int = 20) -> dict[str, Any]:
     }
 
 
+def training_preset(width: int = 20, height: int = 20) -> dict[str, Any]:
+    """A deliberately generous graph to start training from.
+
+    The default preset pools the boards to sixteen numbers before its first Dense, so a
+    wall four cells away and one eight cells away look identical by the time it matters.
+    This keeps two conv layers over the full grid and mixes GELU with ReLU so the branches
+    differ. It still ends in a global average pool, because flattening 3x20x20 into a Dense
+    gives that layer 12,800 weights per row and overfits what a few hundred episodes can
+    supply; the pool is the honest trade for this much data.
+    """
+    return {
+        "version": 1,
+        "board_w": width,
+        "board_h": height,
+        "nodes": [
+            {"id": "self", "kind": "input", "input": BOARD_SELF},
+            {"id": "enemy", "kind": "input", "input": BOARD_ENEMY},
+            {"id": "food", "kind": "input", "input": BOARD_FOOD},
+            {"id": "extras", "kind": "input", "input": EXTRAS},
+            {"id": "stack", "kind": "concat", "config": {"axis": 0}},
+            {"id": "conv1", "kind": "conv2d", "config": {"filters": 32, "kernel": 3, "padding": 1, "stride": 1}},
+            {"id": "act1", "kind": "gelu", "config": {}},
+            {"id": "conv2", "kind": "conv2d", "config": {"filters": 32, "kernel": 3, "padding": 1, "stride": 1}},
+            {"id": "act2", "kind": "relu", "config": {}},
+            {"id": "pool", "kind": "global_avg_pool", "config": {}},
+            {"id": "board_dense", "kind": "linear", "config": {"units": 128}},
+            {"id": "board_act", "kind": "gelu", "config": {}},
+            {"id": "extras_dense", "kind": "linear", "config": {"units": 64}},
+            {"id": "extras_act", "kind": "relu", "config": {}},
+            {"id": "merge", "kind": "concat", "config": {"axis": -1}},
+            {"id": "hidden", "kind": "linear", "config": {"units": 128}},
+            {"id": "hidden_act", "kind": "tanh", "config": {}},
+            {"id": "head", "kind": "linear", "config": {"units": 4}},
+            {"id": "scores", "kind": "output", "config": {}},
+        ],
+        "edges": [
+            {"from": "self", "to": "stack"},
+            {"from": "enemy", "to": "stack"},
+            {"from": "food", "to": "stack"},
+            {"from": "stack", "to": "conv1"},
+            {"from": "conv1", "to": "act1"},
+            {"from": "act1", "to": "conv2"},
+            {"from": "conv2", "to": "act2"},
+            {"from": "act2", "to": "pool"},
+            {"from": "pool", "to": "board_dense"},
+            {"from": "board_dense", "to": "board_act"},
+            {"from": "extras", "to": "extras_dense"},
+            {"from": "extras_dense", "to": "extras_act"},
+            {"from": "board_act", "to": "merge"},
+            {"from": "extras_act", "to": "merge"},
+            {"from": "merge", "to": "hidden"},
+            {"from": "hidden", "to": "hidden_act"},
+            {"from": "hidden_act", "to": "head"},
+            {"from": "head", "to": "scores"},
+        ],
+    }
+
+
 def simple_hidden(width: int = 20, height: int = 20) -> dict[str, Any]:
     """Starter preset: flatten the board stack, concat extras, one hidden layer."""
     return {
@@ -156,6 +214,7 @@ def simple_hidden(width: int = 20, height: int = 20) -> dict[str, Any]:
 PRESETS: dict[str, dict[str, Any]] = {
     "two_branch": default_graph(),
     "simple_hidden": simple_hidden(),
+    "training": training_preset(),
 }
 
 

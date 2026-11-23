@@ -199,6 +199,74 @@ async def list_all_models(
     return {"data": items}
 
 
+@router.post("/reset")
+async def reset_models(
+    keep_seed: bool = True,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete every model and its artifacts, optionally re-seeding one clean entry.
+
+    A reset is what "start over" means: models, graphs, rewards, both version slots, jobs,
+    matches and tournament entries all reference a model, so leaving any of them behind
+    either blocks the delete or strands history. Artifacts on disk go too, since a row that
+    points at an old file is worse than no row.
+    """
+    import asyncio
+    import shutil
+
+    from sqlalchemy import delete as sql_delete
+
+    from shared.models import (
+        Match,
+        Model,
+        ModelGraph,
+        ModelVersion,
+        RewardConfig,
+        Tournament,
+        TournamentEntry,
+        TrainingJob,
+    )
+
+    models = (await db.execute(select(Model))).scalars().all()
+    model_ids = [model.id for model in models]
+
+    # Children first: training_jobs is a real foreign key, the rest are plain integers.
+    await db.execute(sql_delete(TrainingJob))
+    await db.execute(sql_delete(Match))
+    await db.execute(sql_delete(TournamentEntry))
+    await db.execute(sql_delete(Tournament))
+    await db.execute(sql_delete(ModelVersion))
+    await db.execute(sql_delete(ModelGraph))
+    await db.execute(sql_delete(RewardConfig))
+    await db.execute(sql_delete(Model))
+    await db.commit()
+
+    # Artifacts live outside the database. A failed delete here must not fail the request:
+    # the rows are already gone, so an orphaned directory is harmless next to a broken API.
+    data_dir = get_config().data_dir / "models"
+    removed = 0
+    if data_dir.is_dir():
+        for model_id in model_ids:
+            directory = data_dir / str(model_id)
+            if directory.is_dir():
+                await asyncio.to_thread(shutil.rmtree, directory, True)
+                removed += 1
+
+    seeded = None
+    if keep_seed:
+        from apps.bootstrap import seed_one_model
+
+        seeded = await seed_one_model(db)
+
+    return {
+        "ok": True,
+        "deleted_models": len(model_ids),
+        "deleted_directories": removed,
+        "seeded": seeded,
+    }
+
+
 @router.get("/status")
 async def status(
     admin: User = Depends(require_admin), db: AsyncSession = Depends(get_db)

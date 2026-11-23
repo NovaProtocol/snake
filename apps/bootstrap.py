@@ -144,3 +144,62 @@ async def _seed_sample_model(session, admin: User) -> None:
         )
     )
     log.info("seeded starter-snake at %sx%s, pending compilation", width, height)
+
+
+async def seed_one_model(session) -> dict | None:
+    """Create a single clean model on the training preset and return its identity.
+
+    Used by the admin reset so "start over" leaves exactly one entry, already configured
+    with sensible rewards, ready for the owner to train.
+    """
+    admin = (
+        await session.execute(select(User).where(User.role == "admin"))
+    ).scalars().first()
+    if admin is None:
+        return None
+
+    settings = await session.get(GlobalSetting, "board")
+    board = (settings.value if settings else DEFAULT_SETTINGS["board"]) or {}
+    width = int(board.get("width", 20))
+    height = int(board.get("height", 20))
+
+    from shared.graph import PRESETS
+
+    definition = {**PRESETS["training"], "board_w": width, "board_h": height}
+    model = Model(owner_id=admin.id, name="Champion", slug="champion", is_public=True)
+    session.add(model)
+    await session.flush()
+    session.add(
+        ModelGraph(
+            model_id=model.id,
+            definition=definition,
+            graph_hash=graph_hash(definition),
+            board_w=width,
+            board_h=height,
+        )
+    )
+    # Defaults that reward eating and punish dawdling, matching the rebalanced schema.
+    session.add(
+        RewardConfig(
+            model_id=model.id,
+            food=10.0,
+            death=-10.0,
+            step=-0.05,
+            space=0.01,
+            win=50.0,
+            max_steps_without_food=200,
+        )
+    )
+    session.add(
+        ModelVersion(
+            model_id=model.id,
+            kind="training",
+            version=1,
+            graph_hash=graph_hash(definition),
+            board_w=width,
+            board_h=height,
+            status="pending",
+        )
+    )
+    await session.commit()
+    return {"id": model.id, "slug": model.slug, "board": {"width": width, "height": height}}

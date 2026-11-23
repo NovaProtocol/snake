@@ -273,3 +273,34 @@ def test_delete_model_with_training_history(user, client):
             return await db.get(TrainingJob, job_id) is None
 
     assert asyncio.run(_gone()), "training job was orphaned instead of deleted"
+
+
+def test_admin_reset_leaves_one_clean_model(admin, client):
+    """Reset is the "start over" button: everything goes, one trained-ready entry stays."""
+    before = client.get("/api/models").json()["data"]
+    assert len(before) >= 1
+
+    response = client.post("/api/admin/reset?keep_seed=true")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["deleted_models"] == len(before)
+
+    after = client.get("/api/models").json()["data"]
+    assert len(after) == 1
+    seeded = after[0]
+    assert seeded["slug"] == "champion"
+    assert seeded["training"]["status"] == "pending"
+
+    graph = client.get(f"/api/models/{seeded['id']}/graph").json()["definition"]
+    kinds = {node["kind"] for node in graph["nodes"]}
+    assert "conv2d" in kinds, "the seeded graph should be the training preset"
+    assert len(graph["nodes"]) >= 15
+
+    rewards = client.get(f"/api/models/{seeded['id']}/rewards").json()
+    # Rebalanced defaults: food must dominate a tick of survival.
+    assert rewards["food"] == 10.0
+    assert rewards["step"] < 0
+
+
+def test_reset_is_admin_only(user, client):
+    assert client.post("/api/admin/reset?keep_seed=false").status_code == 403
