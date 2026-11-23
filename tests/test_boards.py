@@ -117,3 +117,41 @@ def test_editing_a_graph_keeps_the_models_own_board(user, client, admin):
         assert stored == before, "editing the graph resized the model to the arena"
     finally:
         client.patch("/api/admin/settings", json={"board_width": 20, "board_height": 20})
+
+
+def test_partial_shapes_survive_a_dangling_node():
+    """One unwired node must not blank the whole canvas."""
+    import json
+
+    from shared.graph import default_graph
+    from shared.graph.shapes import shape_graph_partial
+
+    good = default_graph()
+    shapes, failure = shape_graph_partial(good, 20, 20)
+    assert failure is None
+    assert len(shapes) == len(good["nodes"])
+
+    with_dangling = json.loads(json.dumps(good))
+    with_dangling["nodes"].append({"id": "dropped", "kind": "relu", "config": {}})
+    shapes, failure = shape_graph_partial(with_dangling, 20, 20)
+
+    assert failure is not None
+    assert failure.node_id == "dropped"
+    # Every node that was fine before is still shaped.
+    for node in good["nodes"]:
+        assert node["id"] in shapes, node["id"]
+
+
+def test_partial_shapes_report_a_bad_terminal_node():
+    import json
+
+    from shared.graph import default_graph
+    from shared.graph.shapes import shape_graph_partial
+
+    bad = json.loads(json.dumps(default_graph()))
+    for node in bad["nodes"]:
+        if node["id"] == "head":
+            node["config"]["units"] = 7
+    shapes, failure = shape_graph_partial(bad, 20, 20)
+    assert failure is not None
+    assert failure.node_id == "scores"

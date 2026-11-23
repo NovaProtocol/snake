@@ -303,3 +303,116 @@ def graph_warnings(definition: dict[str, Any]) -> list[dict[str, str]]:
             )
 
     return warnings
+
+
+def _ancestors(definition: dict[str, Any], target: str) -> set[str]:
+    """Every node `target` depends on, including itself."""
+    wanted: set[str] = set()
+    stack = [target]
+    while stack:
+        current = stack.pop()
+        if current in wanted:
+            continue
+        wanted.add(current)
+        for edge in definition.get("edges", []):
+            if edge.get("to") == current:
+                stack.append(edge.get("from"))
+    return wanted
+
+
+def _shape_local(
+    definition: dict[str, Any], width: int, height: int
+) -> dict[str, Shape]:
+    """Shape a subgraph that need not contain an output node.
+
+    `shape_graph` validates the whole contract, which is right for a compile but wrong for
+    a preview: a single ancestor chain has no output by definition.
+    """
+    nodes = {node["id"]: node for node in definition.get("nodes", [])}
+    incoming: dict[str, list[tuple[str, int]]] = {node_id: [] for node_id in nodes}
+    for edge in definition.get("edges", []):
+        if edge.get("from") in nodes and edge.get("to") in nodes:
+            incoming[edge["to"]].append((edge["from"], int(edge.get("slot", 0) or 0)))
+
+    seeds = input_shapes(width, height)
+    shapes: dict[str, Shape] = {}
+
+    def resolve(node_id: str, stack: tuple[str, ...]) -> Shape:
+        if node_id in shapes:
+            return shapes[node_id]
+        if node_id in stack:
+            raise GraphShapeError(node_id, "the graph contains a cycle")
+        node = nodes[node_id]
+        kind = node.get("kind")
+        if kind == "input":
+            name = node.get("input")
+            if name not in seeds:
+                raise GraphShapeError(node_id, f"unknown input {name!r}")
+            shapes[node_id] = seeds[name]
+            return shapes[node_id]
+        parents = sorted(incoming[node_id], key=lambda item: item[1])
+        if not parents:
+            raise GraphShapeError(node_id, "no input connected")
+        args = [resolve(parent, stack + (node_id,)) for parent, _ in parents]
+        shapes[node_id] = _apply(kind, node.get("config") or {}, args, node_id)
+        return shapes[node_id]
+
+    for node_id in nodes:
+        resolve(node_id, ())
+    return shapes
+
+
+def shape_graph_partial(
+    definition: dict[str, Any], width: int, height: int
+) -> tuple[dict[str, Shape], GraphShapeError | None]:
+    """Shape every node that can be shaped, and report the first failure.
+
+    A freshly dropped node is unwired by definition, so failing the whole walk would clear
+    every badge on the canvas and hide the shapes that are still valid. Each node is shaped
+    against its own ancestors, so one disconnected branch costs only its own badges.
+    """
+    nodes = {node["id"]: node for node in definition.get("nodes", [])}
+    resolved: dict[str, Shape] = {}
+
+    if not nodes:
+        return resolved, GraphShapeError(None, "the graph has no nodes")
+    if not any(node.get("kind") == "output" for node in nodes.values()):
+        return resolved, GraphShapeError(None, "the graph has no output node")
+
+    failure: GraphShapeError | None = None
+    edges = definition.get("edges", [])
+
+    for node_id in nodes:
+        ancestor_ids = _ancestors(definition, node_id)
+        subgraph = {
+            "version": definition.get("version", 1),
+            "nodes": [nodes[i] for i in ancestor_ids if i in nodes],
+            "edges": [
+                edge
+                for edge in edges
+                if edge.get("from") in ancestor_ids and edge.get("to") in ancestor_ids
+            ],
+        }
+        try:
+            shapes = _shape_local(subgraph, width, height)
+        except GraphShapeError as exc:
+            # Keep the first failure that names a real node, so the badge lands on the
+            # node that actually caused it.
+            if failure is None and exc.node_id is not None:
+                failure = exc
+            continue
+        if node_id in shapes:
+            resolved[node_id] = shapes[node_id]
+            # The output has a shape contract of its own: four scores. Per-node shaping
+            # would otherwise accept a seven-unit Dense feeding it.
+            if nodes[node_id].get("kind") == "output":
+                shape = shapes[node_id]
+                if shape.rank != 1 or shape.dims[0] != 4:
+                    if failure is None:
+                        failure = GraphShapeError(
+                            node_id,
+                            "output must be 4 scores [up, down, left, right], "
+                            f"got {shape.describe()}",
+                        )
+
+    return resolved, failure

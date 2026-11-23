@@ -491,3 +491,26 @@ canvas.legend {
   margin: 0 0 0.35rem;
   color: var(--muted);
 }
+
+/* Connection handles are the only way to wire a graph, so they have to be easy to hit.
+   The library's default is 6px and our node padding shrank it further. */
+.graph-node .react-flow__handle {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--accent);
+  background: #000;
+  border-radius: 0;
+}
+
+.graph-node .react-flow__handle:hover,
+.graph-node .react-flow__handle.connectingfrom {
+  background: var(--accent);
+}
+
+.graph-node .react-flow__handle-left {
+  left: -7px;
+}
+
+.graph-node .react-flow__handle-right {
+  right: -7px;
+}

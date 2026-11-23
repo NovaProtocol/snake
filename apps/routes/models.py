@@ -19,7 +19,7 @@ from shared.graph import (
     tensor_spec,
 )
 from shared.artifacts import state_path_for
-from shared.graph.shapes import graph_warnings
+from shared.graph.shapes import graph_warnings, shape_graph_partial
 from shared.models import (
     GlobalSetting,
     Model,
@@ -331,13 +331,12 @@ async def validate_graph(
     """
     await load_owned(db, model_id, user)
     width, height = await _board(db)
-    try:
-        shapes = shape_graph(payload.definition, width, height)
-    except GraphShapeError as exc:
-        return {"ok": False, "error": exc.as_dict(), "shapes": {}, "warnings": []}
+    # Partial results on purpose: a node that was just dropped is unwired, and blanking
+    # every badge would hide the shapes that are still correct.
+    shapes, failure = shape_graph_partial(payload.definition, width, height)
     return {
-        "ok": True,
-        "error": None,
+        "ok": failure is None,
+        "error": failure.as_dict() if failure else None,
         "shapes": {node_id: shape.describe() for node_id, shape in shapes.items()},
         "warnings": graph_warnings(payload.definition),
     }
