@@ -48,6 +48,10 @@ class TrainConfig:
     learning_rate: float = 1e-3
     gamma: float = 0.99
     entropy_beta: float = 0.01
+    # Called with the arena after every resolved tick. The worker batches these into a
+    # live stream, so a watcher sees each move as it is played rather than a snapshot
+    # every ten episodes.
+    on_frame: object | None = None
 
 
 class Trainer:
@@ -157,6 +161,9 @@ class Trainer:
             opponent_alive = len(arena.snakes) > 1 and arena.snakes[1].alive
 
             resolve_tick(arena, directions)
+
+            if config.on_frame is not None:
+                config.on_frame(arena, config)
 
             snake = arena.snakes[learner]
             ate = snake.food_eaten > before_food

@@ -515,3 +515,70 @@ def test_stopping_early_publishes_what_was_trained(data_dir):
     assert status == "ready", "a stopped run left nothing promotable"
     assert artifact
     assert metrics.get("stopped_early") is True
+
+
+def test_every_tick_is_emitted_for_the_live_view(data_dir):
+    """The canvas needs a frame per move, not one per episode."""
+    import asyncio
+
+    from shared.db import session_factory
+    from shared.graph import simple_hidden
+    from shared.models import GlobalSetting, Model, ModelGraph, ModelVersion, TrainingJob, User
+    from trainer.worker import FrameEmitter, run_job
+
+    collected: list[dict] = []
+
+    def _capture(self) -> None:
+        collected.extend(self.pending)
+        self.pending = []
+
+    FrameEmitter.flush = _capture
+
+    async def _prepare() -> int:
+        import uuid
+
+        async with session_factory()() as db:
+            suffix = uuid.uuid4().hex[:8]
+            user = await db.get(User, 1)
+            model = Model(owner_id=user.id, name="Live", slug=f"live-{suffix}")
+            db.add(model)
+            await db.flush()
+            db.add(
+                ModelGraph(
+                    model_id=model.id,
+                    definition=simple_hidden(10, 10),
+                    graph_hash="hl",
+                    board_w=10,
+                    board_h=10,
+                )
+            )
+            db.add(
+                ModelVersion(
+                    model_id=model.id,
+                    kind="training",
+                    version=1,
+                    graph_hash="hl",
+                    board_w=10,
+                    board_h=10,
+                    status="pending",
+                )
+            )
+            board = await db.get(GlobalSetting, "board")
+            board.value = {"width": 10, "height": 10}
+            job = TrainingJob(
+                model_id=model.id, owner_id=1, mode="solo", episodes=1, status="queued"
+            )
+            db.add(job)
+            await db.commit()
+            await db.refresh(job)
+            return job.id
+
+    job_id = asyncio.run(_prepare())
+    asyncio.run(run_job(job_id))
+
+    assert collected, "no frames reached the live view"
+    ticks = [frame["tick"] for frame in collected]
+    # One frame per resolved tick, in order, no gaps.
+    assert ticks == list(range(1, len(ticks) + 1)), "frames are missing or out of order"
+    assert all(set(frame) >= {"tick", "food", "snakes", "done"} for frame in collected)
+    assert collected[0]["snakes"], "a frame carried no snakes"

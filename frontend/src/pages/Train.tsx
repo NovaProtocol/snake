@@ -2,9 +2,42 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, type ModelSummary, type Rewards, type TrainingJob } from "../api";
 import { Board } from "../components/Board";
-import { createSolo } from "../game/spawn";
-import { loadSession, runLockstep } from "../game/ort";
 import type { ArenaState } from "../game/engine";
+
+function frameToArena(frame: {
+  tick: number;
+  food: [number, number] | null;
+  snakes: Array<{
+    cells: [number, number][];
+    length: number;
+    score: number;
+    alive: boolean;
+    food_eaten: number;
+    death_reason: string | null;
+  }>;
+}, board: { width: number; height: number }): ArenaState {
+  return {
+    width: board.width,
+    height: board.height,
+    seed: 0,
+    decayEvery: 0,
+    stepCap: 0,
+    food: frame.food,
+    ticks: frame.tick,
+    done: false,
+    result: null,
+    rngState: 0,
+    snakes: frame.snakes.map((snake) => ({
+      cells: snake.cells,
+      direction: [1, 0],
+      foodEaten: snake.food_eaten,
+      score: snake.score,
+      alive: snake.alive,
+      eliminated: snake.death_reason === "decay",
+      deathReason: snake.death_reason,
+    })),
+  };
+}
 
 export function Train() {
   const { id } = useParams();
@@ -22,7 +55,7 @@ export function Train() {
 
   const [watching, setWatching] = useState(false);
   const [arena, setArena] = useState<ArenaState | null>(null);
-  const stopRef = useRef(false);
+  const watcher = useRef<EventSource | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -40,6 +73,8 @@ export function Train() {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
   }, [modelId]);
+
+  useEffect(() => () => watcher.current?.close(), []);
 
   useEffect(() => {
     void refresh();
@@ -160,33 +195,48 @@ export function Train() {
     }
   }
 
-  /** Run the current training state in the browser, without visiting the arena page. */
-  async function watchTrainingState() {
+  /** Stream the run's own frames into the canvas, one per move.
+
+   The snapshot endpoint only had a file every ten episodes, so the canvas was usually
+   empty or stale. The trainer now posts every tick, and this follows that stream at the
+   speed the model produces it. There is no artificial delay: what you see is the run.
+   */
+  function watchTrainingState() {
     if (!job) return;
+    if (watcher.current) watcher.current.close();
     setWatching(true);
-    stopRef.current = false;
-    try {
-      const spec = await api.spec();
-      const session = await loadSession(`/api/training/jobs/${job.id}/snapshot.onnx`);
-      const arenaState = createSolo(spec.board.width, spec.board.height, 1337, 2000);
-      setArena({ ...arenaState });
-      await runLockstep(
-        session,
-        null,
-        arenaState,
-        {
-          paceMs: 60,
-          shouldStop: () => stopRef.current,
-          onTick: () => setArena({ ...arenaState, snakes: [...arenaState.snakes] }),
-        },
-        { a: board },
-      );
-      setArena({ ...arenaState });
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
+    setError(null);
+
+    let seen = 0;
+    const source = new EventSource(`/api/training/jobs/${job.id}/live`);
+    watcher.current = source;
+
+    source.onmessage = (event) => {
+      try {
+        const frame = JSON.parse(event.data);
+        seen += 1;
+        setArena(frameToArena(frame, board));
+      } catch {
+        /* ignore a malformed frame */
+      }
+    };
+    source.addEventListener("end", () => {
+      source.close();
+      watcher.current = null;
       setWatching(false);
-    }
+    });
+    source.onerror = () => {
+      // A finished run closes the stream on purpose; only an unexpected close is an error.
+      source.close();
+      watcher.current = null;
+      setWatching(false);
+    };
+  }
+
+  function stopWatching() {
+    if (watcher.current) watcher.current.close();
+    watcher.current = null;
+    setWatching(false);
   }
 
   const board = model?.training?.board ?? { width: 20, height: 20 };
@@ -341,8 +391,8 @@ export function Train() {
         <section className="panel">
           <h2>Watch the training state</h2>
           <p className="muted" style={{ fontSize: "0.75rem" }}>
-            Runs the current working state in your browser at{" "}
-            {board.width}×{board.height}. No trip to the arena page.
+            Live view of the run at {board.width}×{board.height}. Frames arrive as the
+            model produces them, so this is the real pace, not a replay.
           </p>
           <Board arena={arena} size={360} label="training state" />
           <div className="row" style={{ marginTop: "0.5rem" }}>
@@ -354,9 +404,7 @@ export function Train() {
               {watching ? "Running…" : "Run"}
             </button>
             <button
-              onClick={() => {
-                stopRef.current = true;
-              }}
+              onClick={stopWatching}
               disabled={!watching}
             >
               Stop

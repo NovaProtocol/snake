@@ -51,6 +51,8 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-snake}
       DATA_DIR: /data
       OMP_NUM_THREADS: "2"
+      # Where the web process listens, for live training frames.
+      INTERNAL_URL: http://snake_main:7091
     volumes:
       - models_data:/data/models
     depends_on:

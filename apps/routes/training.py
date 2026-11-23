@@ -26,6 +26,10 @@ from shared.models import (
 router = APIRouter(prefix="/api/training", tags=["training"])
 
 PROGRESS: dict[int, list[dict[str, Any]]] = {}
+# Live game frames per job, written by the trainer. This process is the only one a browser
+# can reach, so the trainer posts here and the canvas streams from it.
+FRAMES: dict[int, list[dict[str, Any]]] = {}
+FRAMES_MAX = 4000
 
 
 class JobCreate(BaseModel):
@@ -200,6 +204,59 @@ async def job_events(job_id: int, request: Request):
             if idle > 1200:
                 break
             await asyncio.sleep(0.5)
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+@router.post("/jobs/{job_id}/frames")
+async def accept_frames(job_id: int, payload: dict, request: Request):
+    """Internal: the trainer posts batches of live ticks here.
+
+    Not part of the public API and never called by a browser. Kept unauthenticated because
+    the trainer is an internal service on the compose network; the alternative is a shared
+    secret for a payload that only ever moves snake cells between two containers.
+    """
+    incoming = payload.get("frames") or []
+    if not isinstance(incoming, list):
+        return {"ok": False}
+    buffer = FRAMES.setdefault(job_id, [])
+    buffer.extend(incoming)
+    if len(buffer) > FRAMES_MAX:
+        del buffer[: len(buffer) - FRAMES_MAX]
+    return {"ok": True, "frames": len(buffer)}
+
+
+@router.get("/jobs/{job_id}/live")
+async def job_live(job_id: int, request: Request, since: int = 0):
+    """SSE stream of live game frames, in the order the model produced them.
+
+    `since` is the index already seen, so a reconnect resumes instead of replaying. The
+    stream closes when the job stops producing new frames and the job is finished.
+    """
+    from fastapi.responses import StreamingResponse
+
+    async def generate():
+        index = max(0, since)
+        idle = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            buffer = FRAMES.get(job_id, [])
+            while index < len(buffer):
+                yield f"data: {json.dumps(buffer[index])}\n\n"
+                index += 1
+                idle = 0
+
+            if index >= len(buffer):
+                async with session_factory()() as db:
+                    row = await db.get(TrainingJob, job_id)
+                if row is not None and row.status in ("finished", "failed", "stopped"):
+                    yield "event: end\ndata: {}\n\n"
+                    break
+            idle += 1
+            if idle > 2400:
+                break
+            await asyncio.sleep(0.05)
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 

@@ -8,6 +8,9 @@ stop requests reach a running job.
 from __future__ import annotations
 
 import asyncio
+import json
+import time
+import urllib.request
 import logging
 import os
 import signal
@@ -37,7 +40,15 @@ from trainer.runner import TrainConfig, Trainer, greedy_opponent
 logging.basicConfig(level=logging.INFO, format="%(asctime)s worker %(levelname)s %(message)s")
 log = logging.getLogger("trainer")
 
+# Where the web process lives on the compose network.
+INTERNAL_URL = os.environ.get("INTERNAL_URL", "http://snake_main:7091")
+
 POLL_SECONDS = 2.0
+# Frames are posted to the web process in small batches: it owns the SSE stream, and this
+# container has no way to reach the browser. Batching keeps one HTTP call per handful of
+# ticks instead of one per move.
+FRAME_BATCH = 12
+FRAME_POST_SECONDS = 0.25
 # Weights are written after every episode, because that is a small file and it is what
 # lets a run stop early without losing work. The ONNX export is heavier, so it runs on a
 # slower cadence for the training-view canvas.
@@ -180,6 +191,8 @@ async def run_job(job_id: int) -> None:
             return
 
         config, definition = await _load_config(db, job, model)
+        emitter = FrameEmitter(job.id)
+        config.on_frame = emitter.offer
         trainer = Trainer(definition, config)
 
         opponent = None
@@ -235,6 +248,7 @@ async def run_job(job_id: int) -> None:
                 # Publish what this run produced. A stop is a normal way to end early, and
                 # the episodes already trained must be usable rather than stranded in a
                 # state only the training canvas can read.
+                emitter.flush()
                 if job.episodes_done:
                     await _publish_partial(db, model, trainer, config, config_path, job)
                 return
@@ -251,6 +265,7 @@ async def run_job(job_id: int) -> None:
                     job.status = "stopped"
                     job.date_finished = utcnow()
                     await db.commit()
+                    emitter.flush()
                     if job.episodes_done:
                         await _publish_partial(db, model, trainer, config, config_path, job)
                     return
@@ -335,6 +350,7 @@ async def run_job(job_id: int) -> None:
         version.date_modified = utcnow()
         version.version += 1
 
+        emitter.flush()
         job.status = "finished"
         job.date_finished = utcnow()
         await db.commit()
@@ -344,6 +360,63 @@ async def run_job(job_id: int) -> None:
             job.episodes_done,
             (version.metrics or {}).get("total_episodes", 0),
         )
+
+
+class FrameEmitter:
+    """Forwards live ticks to the web process, which serves them to the browser.
+
+    The trainer is its own container and cannot push to a browser, so frames are batched
+    and posted to an internal endpoint. Anything that goes wrong here is logged and
+    dropped: a watcher is a convenience, and it must never slow or fail a run.
+    """
+
+    def __init__(self, job_id: int) -> None:
+        self.job_id = job_id
+        self.pending: list[dict] = []
+        self.last_post = 0.0
+
+    def offer(self, arena, config) -> None:
+        self.pending.append(_frame(arena))
+        now = time.monotonic()
+        if len(self.pending) >= FRAME_BATCH or now - self.last_post >= FRAME_POST_SECONDS:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self.pending:
+            return
+        batch, self.pending = self.pending, []
+        self.last_post = time.monotonic()
+        try:
+            body = json.dumps({"job_id": self.job_id, "frames": batch}).encode()
+            request = urllib.request.Request(
+                f"{INTERNAL_URL}/api/training/jobs/{self.job_id}/frames",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(request, timeout=2).read()
+        except Exception:  # noqa: BLE001 - a watcher must never break a run
+            pass
+
+
+def _frame(arena) -> dict:
+    return {
+        "tick": arena.ticks,
+        "food": list(arena.food) if arena.food else None,
+        "done": arena.done,
+        "result": arena.result,
+        "snakes": [
+            {
+                "cells": [list(cell) for cell in snake.cells],
+                "length": snake.length,
+                "score": round(snake.score, 2),
+                "alive": snake.alive,
+                "food_eaten": snake.food_eaten,
+                "death_reason": snake.death_reason,
+            }
+            for snake in arena.snakes
+        ],
+    }
 
 
 async def _publish_partial(
