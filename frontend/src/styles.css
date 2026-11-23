@@ -374,6 +374,10 @@ th.num {
   border: 2px solid var(--line-strong);
   background: #080808;
   min-height: 480px;
+  /* React Flow positions nodes in a transformed layer that is not clipped, so without
+     this the graph paints over the palette and the inspector. */
+  overflow: hidden;
+  position: relative;
 }
 
 .graph-node {
