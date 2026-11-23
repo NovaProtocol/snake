@@ -425,6 +425,67 @@ async def request_compile(
     return {"ok": True, "status": version.status}
 
 
+@router.post("/{model_id}/evaluate")
+async def evaluate_model(
+    model_id: int,
+    kind: str = "training",
+    runs: int = 10,
+    opponent_model_id: int | None = None,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Benchmark one artifact and store the result on its version.
+
+    Sync work in a thread: 10 solo episodes take about half a second, and the async
+    policy used for live matches would cost roughly 20 s for the same games.
+    """
+    import asyncio
+
+    from shared.bench.evaluate import evaluate_solo, evaluate_versus
+
+    model = await load_owned(db, model_id, user)
+    if kind not in ("training", "live"):
+        raise HTTPException(status_code=400, detail="kind must be 'training' or 'live'")
+
+    version = await _version(db, model.id, kind)
+    if version.status != "ready" or not version.onnx_path:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The {kind} model is not compiled yet",
+        )
+
+    runs = max(1, min(int(runs), 50))
+    width, height = version.board_w, version.board_h
+
+    opponent_path = None
+    if opponent_model_id:
+        other = await _version(db, opponent_model_id, "live")
+        if other.status == "ready" and other.onnx_path:
+            opponent_path = other.onnx_path
+
+    def _run() -> dict:
+        if opponent_path:
+            return evaluate_versus(
+                version.onnx_path,
+                opponent_path,
+                width,
+                height,
+                runs=runs,
+            )
+        return evaluate_solo(version.onnx_path, width, height, runs=runs)
+
+    try:
+        report = await asyncio.to_thread(_run)
+    except Exception as exc:  # noqa: BLE001 - a bad artifact must not 500
+        raise HTTPException(status_code=422, detail=f"evaluation failed: {exc}") from exc
+
+    metrics = dict(version.metrics or {})
+    metrics["evaluation"] = report
+    version.metrics = metrics
+    await db.commit()
+    return report
+
+
 @router.get("/{model_id}/versions")
 async def list_versions(
     model_id: int,

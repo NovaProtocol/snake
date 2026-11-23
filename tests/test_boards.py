@@ -155,3 +155,47 @@ def test_partial_shapes_report_a_bad_terminal_node():
     shapes, failure = shape_graph_partial(bad, 20, 20)
     assert failure is not None
     assert failure.node_id == "scores"
+
+
+def test_evaluation_reports_solo_numbers(user, client):
+    """Benchmarking a compiled model returns usable metrics and stores them."""
+    import asyncio
+
+    from shared.db import session_factory
+    from shared.models import Model
+    from trainer.worker import compile_training_version
+
+    created = client.post("/api/models", json={"name": "Bench", "preset": "simple_hidden"})
+    model_id = created.json()["id"]
+
+    async def _compile():
+        async with session_factory()() as db:
+            await compile_training_version(db, await db.get(Model, model_id))
+
+    asyncio.run(_compile())
+
+    response = client.post(f"/api/models/{model_id}/evaluate?kind=training&runs=3")
+    assert response.status_code == 200, response.text
+    report = response.json()
+
+    assert report["mode"] == "solo"
+    assert report["runs"] == 3
+    assert 0.0 <= report["success_rate"] <= 1.0
+    assert report["avg_length"] >= 3
+    assert report["max_score"] == 400
+    # The report is persisted on the version, so the page can show it without re-running.
+    stored = client.get(f"/api/models/{model_id}").json()["training"]["metrics"]["evaluation"]
+    assert stored["runs"] == 3
+
+
+def test_evaluation_refuses_an_uncompiled_model(user, client):
+    created = client.post("/api/models", json={"name": "NoCompile", "preset": "two_branch"})
+    model_id = created.json()["id"]
+    response = client.post(f"/api/models/{model_id}/evaluate?kind=training")
+    assert response.status_code == 409
+
+
+def test_evaluation_rejects_an_unknown_kind(user, client):
+    created = client.post("/api/models", json={"name": "Kind", "preset": "two_branch"})
+    model_id = created.json()["id"]
+    assert client.post(f"/api/models/{model_id}/evaluate?kind=both").status_code == 400

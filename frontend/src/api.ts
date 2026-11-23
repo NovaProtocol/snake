@@ -56,6 +56,26 @@ export interface MatchSummary {
   error: string | null;
 }
 
+export interface Evaluation {
+  mode: "solo" | "versus";
+  runs: number;
+  board: { width: number; height: number };
+  success_rate?: number;
+  successes?: number;
+  avg_length?: number;
+  best_length?: number;
+  avg_food?: number;
+  avg_ticks?: number;
+  fill_pct?: number;
+  max_score?: number;
+  wins?: number;
+  losses?: number;
+  draws?: number;
+  win_rate?: number;
+  avg_score?: number;
+  avg_opponent_score?: number;
+}
+
 export interface Rewards {
   food: number;
   death: number;
@@ -161,6 +181,18 @@ export const api = {
       body: JSON.stringify(rewards),
     }),
   tensorSpec: (id: number) => request<TensorSpec>(`/api/models/${id}/tensor-spec`),
+  evaluate: (
+    id: number,
+    kind: "training" | "live",
+    runs = 10,
+    opponentModelId?: number | null,
+  ) => {
+    const params = new URLSearchParams({ kind, runs: String(runs) });
+    if (opponentModelId) params.set("opponent_model_id", String(opponentModelId));
+    return request<Evaluation>(`/api/models/${id}/evaluate?${params}`, {
+      method: "POST",
+    });
+  },
 
   // training
   jobs: () => request<{ data: TrainingJob[] }>("/api/training/jobs"),

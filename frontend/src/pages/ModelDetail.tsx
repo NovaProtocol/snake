@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, type ModelSummary } from "../api";
+import { api, type Evaluation, type ModelSummary } from "../api";
+
+function percent(value: unknown): string {
+  return typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
+}
+
+function number(value: unknown, digits = 1): string {
+  return typeof value === "number" ? value.toFixed(digits) : "—";
+}
 
 function formatSeconds(value: unknown): string {
   const seconds = typeof value === "number" ? value : 0;
@@ -32,10 +40,18 @@ export function ModelDetail() {
   const [model, setModel] = useState<ModelSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [evaluating, setEvaluating] = useState(false);
+  const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
+  const [evalKind, setEvalKind] = useState<"training" | "live">("training");
+  const [evalRuns, setEvalRuns] = useState(10);
 
   const refresh = useCallback(async () => {
     try {
-      setModel(await api.model(modelId));
+      const summary = await api.model(modelId);
+      setModel(summary);
+      const stored = (summary.training?.metrics as { evaluation?: Evaluation })
+        ?.evaluation;
+      if (stored) setEvaluation(stored);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -44,6 +60,21 @@ export function ModelDetail() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  async function runEvaluation() {
+    setEvaluating(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const report = await api.evaluate(modelId, evalKind, evalRuns);
+      setEvaluation(report);
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setEvaluating(false);
+    }
+  }
 
   async function promote() {
     setError(null);
@@ -197,6 +228,117 @@ export function ModelDetail() {
           )}
         </section>
       </div>
+
+      <section className="panel">
+        <div className="row row--between" style={{ marginBottom: "0.75rem" }}>
+          <div>
+            <h2>Benchmark</h2>
+            <p className="muted" style={{ fontSize: "0.75rem", margin: 0 }}>
+              Plays the model for real and reports how it does. Nothing is trained here.
+            </p>
+          </div>
+          <div className="row">
+            <label className="field" style={{ width: 130 }}>
+              Model
+              <select
+                value={evalKind}
+                onChange={(event) =>
+                  setEvalKind(event.target.value as "training" | "live")
+                }
+              >
+                <option value="training">Training state</option>
+                <option value="live">Live model</option>
+              </select>
+            </label>
+            <label className="field" style={{ width: 100 }}>
+              Games
+              <input
+                type="number"
+                min={1}
+                max={50}
+                value={evalRuns}
+                onChange={(event) => setEvalRuns(Number(event.target.value))}
+              />
+            </label>
+            <button className="primary" onClick={() => void runEvaluation()} disabled={evaluating}>
+              {evaluating ? "Running…" : evaluation ? "Recalculate" : "Run benchmark"}
+            </button>
+          </div>
+        </div>
+
+        {!evaluation ? (
+          <p className="muted" style={{ fontSize: "0.75rem" }}>
+            No benchmark yet. Run one to see success rate, average length and how often the
+            board gets filled.
+          </p>
+        ) : (
+          <div className="grid grid--three">
+            {evaluation.mode === "solo" ? (
+              <>
+                <div className="stat">
+                  <div className="stat__label">Success rate</div>
+                  <div className="stat__value">{percent(evaluation.success_rate)}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    {evaluation.successes ?? 0} of {evaluation.runs} filled the board
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat__label">Average length</div>
+                  <div className="stat__value">{number(evaluation.avg_length)}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    best {evaluation.best_length ?? 0} of {evaluation.max_score ?? 0}
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat__label">Board filled</div>
+                  <div className="stat__value">{percent(evaluation.fill_pct)}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    average over {evaluation.runs} games
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat__label">Average food</div>
+                  <div className="stat__value">{number(evaluation.avg_food)}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    per game
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat__label">Average survival</div>
+                  <div className="stat__value">{Math.round(evaluation.avg_ticks ?? 0)}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    ticks before the game ends
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="stat">
+                  <div className="stat__label">Win rate</div>
+                  <div className="stat__value">{percent(evaluation.win_rate)}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    {evaluation.wins ?? 0}W {evaluation.losses ?? 0}L {evaluation.draws ?? 0}D
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat__label">Average score</div>
+                  <div className="stat__value">{number(evaluation.avg_score)}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    opponent {number(evaluation.avg_opponent_score)}
+                  </div>
+                </div>
+                <div className="stat">
+                  <div className="stat__label">Games</div>
+                  <div className="stat__value">{evaluation.runs}</div>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>
+                    two rounds each
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </section>
 
       <section className="panel">
         <h2>Actions</h2>
