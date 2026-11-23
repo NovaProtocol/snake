@@ -69,11 +69,12 @@ async def leaderboard(
     sort: str = "actions",
     db: AsyncSession = Depends(get_db),
 ):
-    """Rank public live models by a stored benchmark.
+    """Rank public live models by a stored benchmark, within one board size.
 
-    Ranking only ever uses a benchmark that was run on the same fixed seed set, so the
-    comparison is honest. A model promoted before benchmarking existed has no report and is
-    left out rather than sorted as zero.
+    A board is required for an honest ranking, not optional: tick rate, actions and length
+    all scale with the board, so a mixed table always puts the smallest board first
+    regardless of skill. `board` selects the size; `meta.boards` lists the sizes that have
+    benchmarked models so the client can offer them.
     """
     rows = (
         await db.execute(
@@ -85,15 +86,19 @@ async def leaderboard(
     ).all()
 
     entries: list[dict] = []
+    available: set[int] = set()
     for model, version in rows:
         metrics = dict(version.metrics or {})
         report = metrics.get("evaluation")
         if not isinstance(report, dict):
             continue
         dimensions = report.get("board") or {}
-        if board and int(dimensions.get("width", 0)) != board:
+        width = int(dimensions.get("width", 0))
+        height = int(dimensions.get("height", 0))
+        if width != height:
             continue
-        if dimensions.get("width") != dimensions.get("height"):
+        available.add(width)
+        if board and width != board:
             continue
         timing = report.get("timing") or {}
         entries.append(
@@ -146,7 +151,13 @@ async def leaderboard(
 
     return {
         "data": entries,
-        "meta": {"count": len(entries), "sort": sort if sort in orders else "actions"},
+        "meta": {
+            "count": len(entries),
+            "sort": sort if sort in orders else "actions",
+            "board": board,
+            # Every size that has a benchmarked model, so the client offers real options.
+            "boards": sorted(available),
+        },
     }
 
 

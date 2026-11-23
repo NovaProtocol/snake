@@ -13,6 +13,10 @@ const SORTS: Array<{ id: Sort; label: string; hint: string }> = [
   { id: "success", label: "Most reliable", hint: "highest share of games that fill the board" },
 ];
 
+// Tick rate, actions and length all scale with the board, so a metric that ignores it
+// ranks the smallest board first no matter how well it plays.
+const SCALES_WITH_BOARD: Sort[] = ["actions", "speed", "ticks", "length"];
+
 function value(row: LeaderboardRow, sort: Sort): string {
   switch (sort) {
     case "actions":
@@ -33,25 +37,36 @@ function value(row: LeaderboardRow, sort: Sort): string {
 export function Leaderboard() {
   const [sort, setSort] = useState<Sort>("actions");
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
+  const [sizes, setSizes] = useState<number[]>([]);
+  const [board, setBoard] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const result = await api.leaderboard(sort);
+      const result = await api.leaderboard(sort, board ?? undefined);
       setRows(result.data);
+      setSizes(result.meta.boards);
+      // There is no "all boards" ranking: pick a real size if none is selected yet.
+      if (board === null && result.meta.boards.length) {
+        setBoard(result.meta.boards[result.meta.boards.length - 1]);
+        return;
+      }
       setError(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLoading(false);
     }
-  }, [sort]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sort, board]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const scaleWarning = SCALES_WITH_BOARD.includes(sort);
 
   return (
     <div>
@@ -59,11 +74,29 @@ export function Leaderboard() {
         <div>
           <h1>Leaderboard</h1>
           <p className="muted">
-            Every public live model with a stored benchmark. All numbers come from the same
-            20 fixed seeds, so they compare.
+            Public live models with a stored benchmark, ranked within one board size.
+            Every number comes from the same 20 fixed seeds.
           </p>
         </div>
-        <button onClick={() => void refresh()}>Refresh</button>
+        <div className="row">
+          <label className="field" style={{ width: 150 }}>
+            Board
+            <select
+              value={board ?? ""}
+              onChange={(event) =>
+                setBoard(event.target.value ? Number(event.target.value) : null)
+              }
+            >
+              {sizes.length === 0 && <option value="">none yet</option>}
+              {sizes.map((size) => (
+                <option key={size} value={size}>
+                  {size}×{size}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button onClick={() => void refresh()}>Refresh</button>
+        </div>
       </div>
 
       {error && <div className="error">{error}</div>}
@@ -81,12 +114,20 @@ export function Leaderboard() {
         ))}
       </div>
 
+      {scaleWarning && (
+        <p className="muted" style={{ fontSize: "0.72rem", marginBottom: "0.75rem" }}>
+          This metric scales with the board, so it is only ever compared within one size.
+          {sizes.length > 1 && " Switch board to see a different size."}
+        </p>
+      )}
+
       {loading ? (
         <div className="empty">Loading…</div>
       ) : rows.length === 0 ? (
         <div className="empty">
-          No benchmarked models yet. Train one and promote it: promotion runs the benchmark
-          before the model goes live.
+          {board
+            ? `No benchmarked models on ${board}×${board}. Train one at this size and promote it: promotion runs the benchmark first.`
+            : "No benchmarked models yet. Train one and promote it."}
         </div>
       ) : (
         <div className="panel scroll" style={{ padding: 0 }}>
@@ -95,7 +136,6 @@ export function Leaderboard() {
               <tr>
                 <th className="num">#</th>
                 <th>Model</th>
-                <th>Board</th>
                 <th className="num">{SORTS.find((s) => s.id === sort)?.label}</th>
                 <th className="num">Actions</th>
                 <th className="num">Success</th>
@@ -110,11 +150,8 @@ export function Leaderboard() {
                   <td>
                     <Link to={`/models/${row.model_id}`}>{row.name}</Link>
                     <div className="muted" style={{ fontSize: "0.7rem" }}>
-                      v{row.version}
+                      v{row.version} · {row.board.width}×{row.board.height}
                     </div>
-                  </td>
-                  <td>
-                    {row.board.width}×{row.board.height}
                   </td>
                   <td className="num" style={{ fontWeight: 700 }}>
                     {value(row, sort)}
@@ -139,8 +176,8 @@ export function Leaderboard() {
       )}
 
       <p className="muted" style={{ fontSize: "0.7rem", marginTop: "0.75rem" }}>
-        A model only appears here after promotion, and promotion runs the benchmark itself,
-        so no row can be stale or hand-edited.
+        A model only appears after promotion, and promotion runs the benchmark itself, so no
+        row can be stale or hand-edited.
       </p>
     </div>
   );

@@ -268,3 +268,78 @@ def test_leaderboard_ranks_and_skips_unbenchmarked(user, client, admin):
     # Unknown sort falls back rather than erroring.
     fallback = client.get("/api/public/leaderboard?sort=nonsense").json()
     assert fallback["meta"]["sort"] == "actions"
+
+
+def test_leaderboard_is_scoped_to_one_board(user, client, admin):
+    """A cross-size table is meaningless, so ranking happens within one size.
+
+    Two models are promoted at different sizes first, so the filter is actually exercised:
+    with it removed, the 20x20 query leaks the 8x8 model.
+    """
+    import asyncio
+
+    from shared.db import session_factory
+    from shared.models import Model, ModelVersion, utcnow
+    from trainer.worker import compile_training_version
+
+    async def _promote(size: int, name: str) -> int:
+        from shared.graph import simple_hidden
+
+        async with session_factory()() as db:
+            model = Model(owner_id=1, name=name, slug=f"{name}-{size}".lower())
+            db.add(model)
+            await db.flush()
+            from shared.models import ModelGraph, RewardConfig
+
+            db.add(
+                ModelGraph(
+                    model_id=model.id,
+                    definition=simple_hidden(size, size),
+                    graph_hash=f"h{size}",
+                    board_w=size,
+                    board_h=size,
+                )
+            )
+            db.add(RewardConfig(model_id=model.id))
+            version = ModelVersion(
+                model_id=model.id,
+                kind="training",
+                version=1,
+                graph_hash=f"h{size}",
+                board_w=size,
+                board_h=size,
+                status="pending",
+            )
+            db.add(version)
+            await db.commit()
+            await compile_training_version(db, model)
+            return model.id
+
+    small = asyncio.run(_promote(8, "Small8"))
+    large = asyncio.run(_promote(20, "Big20"))
+
+    for model_id in (small, large):
+        assert client.post(f"/api/models/{model_id}/promote").status_code == 200
+
+    twenty = client.get("/api/public/leaderboard?sort=ticks&board=20").json()
+    ids = {row["model_id"] for row in twenty["data"]}
+    assert large in ids
+    assert small not in ids, "the 8x8 model leaked into the 20x20 board"
+    for row in twenty["data"]:
+        assert row["board"]["width"] == 20
+
+    eight = client.get("/api/public/leaderboard?sort=ticks&board=8").json()
+    assert {row["model_id"] for row in eight["data"]} >= {small}
+
+    # Whatever exists is advertised, so the dropdown can offer real options.
+    assert {8, 20} <= set(eight["meta"]["boards"])
+
+
+def test_leaderboard_lists_the_sizes_that_exist(user, client, admin):
+    body = client.get("/api/public/leaderboard").json()
+    # Whatever has been promoted in this run, the advertised sizes match the rows.
+    seen = {row["board"]["width"] for row in body["data"]}
+    for size in seen:
+        assert size in body["meta"]["boards"]
+    for size in body["meta"]["boards"]:
+        assert size == int(size) and size > 0

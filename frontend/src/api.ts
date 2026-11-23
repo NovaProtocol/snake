@@ -226,9 +226,10 @@ export const api = {
   leaderboard: (sort = "actions", board?: number) => {
     const params = new URLSearchParams({ sort });
     if (board) params.set("board", String(board));
-    return request<{ data: LeaderboardRow[]; meta: { count: number; sort: string } }>(
-      `/api/public/leaderboard?${params}`,
-    );
+    return request<{
+      data: LeaderboardRow[];
+      meta: { count: number; sort: string; board: number | null; boards: number[] };
+    }>(`/api/public/leaderboard?${params}`);
   },
 
   // training
