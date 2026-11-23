@@ -355,12 +355,17 @@ th.num {
   font-size: 0.75rem;
 }
 
+/* A nine-layer graph is about 1800px wide, so the canvas needs every pixel it can get.
+   The shell bleeds past the page's max-width and the side panels stay narrow. */
 .graph-shell {
   display: grid;
-  grid-template-columns: 200px 1fr 260px;
-  gap: 1rem;
-  height: calc(100vh - 220px);
-  min-height: 480px;
+  grid-template-columns: 168px 1fr 240px;
+  gap: 0.75rem;
+  height: calc(100vh - 200px);
+  min-height: 520px;
+  width: calc(100vw - 3rem);
+  max-width: none;
+  margin-left: calc(50% - 50vw + 1.5rem);
 }
 
 @media (max-width: 1000px) {
