@@ -549,11 +549,11 @@ async def claim_loop(stop: asyncio.Event) -> None:
 
 
 async def seed_first_model() -> None:
-    """Give the seeded starter model real weights, once.
+    """Give a freshly seeded starter model real weights, once.
 
-    A freshly seeded row has no artifact, so the site ships a model that plays like a
-    newborn until someone trains it. Doing it here means a new deploy already has one
-    working model, and it happens before the claim loop so it is not racing a user job.
+    Only ever touches a `starter-snake` row that is still pending, and never runs before
+    the claim loop unconditionally: a user's queued run must not wait minutes behind
+    housekeeping. It is bounded and skipped when anyone else is waiting.
     """
     async with session_factory()() as db:
         rows = (
@@ -574,10 +574,21 @@ async def seed_first_model() -> None:
             )
         ).scalar_one_or_none()
 
-    if version is not None and version.status == "ready":
+    if version is None or version.status != "pending" or version.onnx_path:
         return
-    if version is not None and version.onnx_path:
-        return
+
+    # If anybody is waiting, they go first: seeding is housekeeping.
+    async with session_factory()() as db:
+        waiting = (
+            await db.execute(
+                select(TrainingJob).where(
+                    TrainingJob.status.in_(["queued", "running", "paused"])
+                )
+            )
+        ).scalars().first()
+        if waiting is not None:
+            log.info("skipping the seed, a job is already waiting")
+            return
 
     log.info("training the seeded starter model")
     async with session_factory()() as db:
@@ -585,7 +596,7 @@ async def seed_first_model() -> None:
             model_id=model.id,
             owner_id=owner_id,
             mode="solo",
-            episodes=300,
+            episodes=60,
             status="queued",
         )
         db.add(job)

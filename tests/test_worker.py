@@ -582,3 +582,24 @@ def test_every_tick_is_emitted_for_the_live_view(data_dir):
     assert ticks == list(range(1, len(ticks) + 1)), "frames are missing or out of order"
     assert all(set(frame) >= {"tick", "food", "snakes", "done"} for frame in collected)
     assert collected[0]["snakes"], "a frame carried no snakes"
+
+
+def test_trainer_can_post_frames_without_a_session(client):
+    """The trainer is a service, not a user.
+
+    `/jobs/{id}/{action}` is registered as a catch-all, so `/jobs/1/frames` used to be
+    matched by it and demanded a browser cookie. The trainer has none, so every batch was
+    rejected with 401 and the live view stayed empty.
+    """
+    response = client.post(
+        "/api/training/jobs/999999/frames",
+        json={"frames": [{"tick": 1, "food": None, "done": False, "snakes": []}]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+
+
+def test_action_route_does_not_capture_frames(client):
+    """A real action still requires a session, proving the routes are distinct."""
+    assert client.post("/api/training/jobs/1/pause").status_code == 401
+    assert client.post("/api/training/jobs/1/frames", json={"frames": []}).status_code == 200

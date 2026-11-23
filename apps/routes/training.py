@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -137,10 +137,28 @@ async def get_job(
     }
 
 
+@router.post("/jobs/{job_id}/frames")
+async def accept_frames(job_id: int, payload: dict, request: Request):
+    """Internal: the trainer posts batches of live ticks here.
+
+    Not part of the public API and never called by a browser. Kept unauthenticated because
+    the trainer is an internal service on the compose network; the alternative is a shared
+    secret for a payload that only ever moves snake cells between two containers.
+    """
+    incoming = payload.get("frames") or []
+    if not isinstance(incoming, list):
+        return {"ok": False}
+    buffer = FRAMES.setdefault(job_id, [])
+    buffer.extend(incoming)
+    if len(buffer) > FRAMES_MAX:
+        del buffer[: len(buffer) - FRAMES_MAX]
+    return {"ok": True, "frames": len(buffer)}
+
+
 @router.post("/jobs/{job_id}/{action}")
 async def control_job(
     job_id: int,
-    action: str,
+    action: Literal["pause", "resume", "stop"],
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -206,24 +224,6 @@ async def job_events(job_id: int, request: Request):
             await asyncio.sleep(0.5)
 
     return StreamingResponse(generate(), media_type="text/event-stream")
-
-
-@router.post("/jobs/{job_id}/frames")
-async def accept_frames(job_id: int, payload: dict, request: Request):
-    """Internal: the trainer posts batches of live ticks here.
-
-    Not part of the public API and never called by a browser. Kept unauthenticated because
-    the trainer is an internal service on the compose network; the alternative is a shared
-    secret for a payload that only ever moves snake cells between two containers.
-    """
-    incoming = payload.get("frames") or []
-    if not isinstance(incoming, list):
-        return {"ok": False}
-    buffer = FRAMES.setdefault(job_id, [])
-    buffer.extend(incoming)
-    if len(buffer) > FRAMES_MAX:
-        del buffer[: len(buffer) - FRAMES_MAX]
-    return {"ok": True, "frames": len(buffer)}
 
 
 @router.get("/jobs/{job_id}/live")
