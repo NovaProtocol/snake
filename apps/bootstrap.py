@@ -68,10 +68,12 @@ def _existing_columns(connection, table: str) -> set[str]:
 
 # Constraints that were correct when a table held one row per owner and are not any more.
 # `create_all` only creates tables, so an existing database keeps them and new rows fail.
+# Match on the constraint name as well as the column: MySQL reports the name, and the
+# autoindex SQLite creates is named after the columns.
 STALE_UNIQUE: dict[str, tuple[str, ...]] = {
     # A reward program became a library entry: several may point at the same model, and the
     # seeded ones do.
-    "reward_programs": ("model_id",),
+    "reward_programs": ("model_id", "uq_reward_program_model"),
 }
 
 
@@ -84,7 +86,7 @@ async def _drop_stale_constraints(connection: AsyncConnection, tables: list[str]
             if connection.dialect.name == "mysql":
                 existing = await connection.run_sync(_index_names, table)
                 for name in existing:
-                    if any(column in name for column in columns):
+                    if any(needle in name for needle in columns):
                         await connection.execute(
                             text(f"ALTER TABLE {table} DROP INDEX `{name}`")
                         )
@@ -263,18 +265,25 @@ async def _seed_reward_programs(session, admin: User) -> None:
         model = (await session.execute(select(Model).limit(1))).scalar_one_or_none()
         if model is None:
             return
-        session.add(
-            RewardProgramRow(
-                model_id=model.id,
-                owner_id=system.id,
-                name=name,
-                visibility="public",
-                description=description,
-                blocks=blocks,
-                edges=edges,
-            )
-        )
-        added += 1
+        # A leftover unique constraint can still reject a second entry for the same model.
+        # Saving inside a savepoint means that one failure skips this program instead of
+        # taking the whole application down on startup.
+        try:
+            async with session.begin_nested():
+                session.add(
+                    RewardProgramRow(
+                        model_id=model.id,
+                        owner_id=system.id,
+                        name=name,
+                        visibility="public",
+                        description=description,
+                        blocks=blocks,
+                        edges=edges,
+                    )
+                )
+            added += 1
+        except Exception:  # noqa: BLE001 - never block startup over a seed row
+            log.warning("could not install the %s reward program", name)
     if added:
         log.info("installed %d starter reward programs", added)
 
