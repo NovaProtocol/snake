@@ -137,7 +137,9 @@ class RewardProgramRow(Base):
     """
 
     __tablename__ = "reward_programs"
-    __table_args__ = (UniqueConstraint("model_id", name="uq_reward_program_model"),)
+    # No unique constraint on model_id. A program is a library entry that can be owned by
+    # the system or a user and reused by any model, so several may share a model_id (the
+    # seeded ones do).
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     model_id: Mapped[int] = mapped_column(

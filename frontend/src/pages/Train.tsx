@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { api, type ModelSummary, type Rewards } from "../api";
+import { useParams } from "react-router-dom";
+import { api, type ModelSummary } from "../api";
 import { Board } from "../components/Board";
 import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
@@ -21,7 +21,6 @@ export function Train() {
   const modelId = Number(id);
 
   const [model, setModel] = useState<ModelSummary | null>(null);
-  const [rewards, setRewards] = useState<Rewards | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<"solo" | "versus">("solo");
 
@@ -59,21 +58,36 @@ export function Train() {
 
   useEffect(() => {
     void refresh();
-    api
-      .rewards(modelId)
-      .then(setRewards)
-      .catch(() => undefined);
-    // A reward program, when present, takes over from the fixed terms.
+    /* Every reward is a program, so a run needs one even when the model has none of its
+       own. The model's saved program wins; otherwise the system "Default" from the program
+       library is used, so pressing Start always works. */
     fetch(`/api/models/${modelId}/reward-program`)
       .then((response) => (response.ok ? response.json() : null))
-      .then((body) => {
+      .then(async (body) => {
         if (body?.program) {
           program.current = body.program;
           setProgramName(body.program.name ?? "custom");
-        } else {
-          program.current = null;
-          setProgramName(null);
+          return;
         }
+        const response = await fetch("/api/reward-programs/browse?sort=favourites");
+        if (!response.ok) return;
+        const list = await response.json();
+        const fallback =
+          (list.data ?? []).find((item: { name: string }) => item.name === "Default") ??
+          (list.data ?? [])[0];
+        if (!fallback) return;
+        const full = await fetch(`/api/reward-programs/${fallback.id}`);
+        if (!full.ok) return;
+        const loaded = await full.json();
+        program.current = {
+          version: 1,
+          name: loaded.name,
+          visibility: loaded.visibility === "public" ? "public" : "private",
+          description: loaded.description ?? "",
+          blocks: loaded.blocks ?? [],
+          edges: loaded.edges ?? [],
+        };
+        setProgramName(`${loaded.name} (system)`);
       })
       .catch(() => undefined);
   }, [modelId, refresh]);
@@ -275,7 +289,7 @@ export function Train() {
                 title="Choose which program shapes this run"
                 style={{ minWidth: "11rem", textAlign: "left" }}
               >
-                {programName ? `${programName}` : "Built-in terms"}
+                {programName ?? "Choose a program"}
               </button>
             </label>
             <label className="field">
@@ -342,7 +356,7 @@ export function Train() {
                 onClick={() =>
                   setSchedule((current) => [
                     ...current,
-                    { program: null, name: "Built-in terms", episodes: 50 },
+                    { program: null, name: "Choose a program", episodes: 50 },
                   ])
                 }
               >
@@ -475,31 +489,6 @@ export function Train() {
         />
       </section>
 
-      <section className="panel">
-        <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
-          <h2 style={{ margin: 0 }}>Rewards and penalties</h2>
-          <Link to={`/app/models/${modelId}/reward`} className="button small">
-            Build a reward program
-          </Link>
-        </div>
-        {programName ? (
-          <p className="muted" style={{ fontSize: "0.75rem", marginTop: 0 }}>
-            A reward program (<strong>{programName}</strong>) is in use. It replaces the
-            numbers below.
-          </p>
-        ) : null}
-        {!rewards ? (
-          <p className="muted">Loading…</p>
-        ) : (
-          <RewardEditor
-            rewards={rewards}
-            onChange={setRewards}
-            modelId={modelId}
-            onSaved={() => void refresh()}
-          />
-        )}
-      </section>
-
       <ProgramPicker
         open={pickerOpen}
         activeId={null}
@@ -551,7 +540,7 @@ export function Train() {
             } else {
               setSchedule((current) =>
                 current.map((stage, index) =>
-                  index === pickerTarget ? { ...stage, program: null, name: "Built-in terms" } : stage,
+                  index === pickerTarget ? { ...stage, program: null, name: "Choose a program" } : stage,
                 ),
               );
             }
@@ -586,63 +575,6 @@ export function Train() {
           </table>
         </section>
       )}
-    </div>
-  );
-}
-
-function RewardEditor({
-  rewards,
-  onChange,
-  modelId,
-  onSaved,
-}: {
-  rewards: Rewards;
-  onChange: (next: Rewards) => void;
-  modelId: number;
-  onSaved: () => void;
-}) {
-  const [saving, setSaving] = useState(false);
-  const fields: Array<[keyof Rewards, string]> = [
-    ["food", "Food reward"],
-    ["death", "Death penalty"],
-    ["step", "Per-step penalty"],
-    ["space", "Space bonus"],
-    ["tail", "Losing the tail path"],
-    ["win", "Win bonus"],
-  ];
-
-  return (
-    <div>
-      <div className="grid grid--three">
-        {fields.map(([key, label]) => (
-          <label className="field" key={key}>
-            {label}
-            <input
-              type="number"
-              step="any"
-              value={rewards[key]}
-              onChange={(event) => onChange({ ...rewards, [key]: Number(event.target.value) })}
-            />
-          </label>
-        ))}
-      </div>
-      <div className="row" style={{ marginTop: "0.75rem" }}>
-        <button
-          className="primary"
-          disabled={saving}
-          onClick={async () => {
-            setSaving(true);
-            try {
-              await api.saveRewards(modelId, rewards);
-              onSaved();
-            } finally {
-              setSaving(false);
-            }
-          }}
-        >
-          {saving ? "Saving…" : "Save rewards"}
-        </button>
-      </div>
     </div>
   );
 }

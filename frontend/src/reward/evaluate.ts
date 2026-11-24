@@ -31,6 +31,12 @@ export interface EvalContext {
   /** Which snake the program is evaluated for. */
   index: number;
   ticksSinceFood: number;
+  /** True on the tick the snake took food. Lets a program pay for eating. */
+  ate?: boolean;
+  /** True on the tick the snake died. */
+  died?: boolean;
+  /** True when the snake fills the board. */
+  won?: boolean;
 }
 
 /** The cell behind the head, which is where the head was one tick ago. */
@@ -194,6 +200,9 @@ function readField(context: EvalContext, subject: string, field: string): Value 
 
   if (subject === "game") {
     switch (field) {
+      case "ate": return context.ate ?? false;
+      case "died": return context.died ?? false;
+      case "won": return context.won ?? false;
       case "ticksSinceFood": return context.ticksSinceFood;
       case "reachable": return reachableFrom(arena, index);
       case "reachableRatio": return reachableFrom(arena, index) / cells(arena);

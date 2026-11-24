@@ -11,7 +11,17 @@ from shared.auth import hash_password
 from shared.config import get_config
 from shared.db import engine, session_factory
 from shared.graph import default_graph, graph_hash
-from shared.models import Base, GlobalSetting, Model, ModelGraph, ModelVersion, RewardConfig, User
+from apps.starter_programs import STARTER_PROGRAMS
+from shared.models import (
+    Base,
+    GlobalSetting,
+    Model,
+    ModelGraph,
+    ModelVersion,
+    RewardConfig,
+    RewardProgramRow,
+    User,
+)
 
 log = logging.getLogger("snake.bootstrap")
 
@@ -49,10 +59,70 @@ async def migrate() -> None:
             log.info("added tables: %s", ", ".join(sorted(missing)))
 
         await _add_missing_columns(connection, sorted(set(Base.metadata.tables) & set(names)))
+        await _drop_stale_constraints(connection, sorted(set(Base.metadata.tables) & set(names)))
 
 
 def _existing_columns(connection, table: str) -> set[str]:
     return {column["name"] for column in inspect(connection).get_columns(table)}
+
+
+# Constraints that were correct when a table held one row per owner and are not any more.
+# `create_all` only creates tables, so an existing database keeps them and new rows fail.
+STALE_UNIQUE: dict[str, tuple[str, ...]] = {
+    # A reward program became a library entry: several may point at the same model, and the
+    # seeded ones do.
+    "reward_programs": ("model_id",),
+}
+
+
+async def _drop_stale_constraints(connection: AsyncConnection, tables: list[str]) -> None:
+    """Drop unique constraints that no longer match what the code expects."""
+    for table, columns in STALE_UNIQUE.items():
+        if table not in tables:
+            continue
+        try:
+            if connection.dialect.name == "mysql":
+                existing = await connection.run_sync(_index_names, table)
+                for name in existing:
+                    if any(column in name for column in columns):
+                        await connection.execute(
+                            text(f"ALTER TABLE {table} DROP INDEX `{name}`")
+                        )
+                        log.info("dropped stale index %s.%s", table, name)
+            else:
+                # SQLite cannot drop a table constraint, so rebuild it: rename, recreate
+                # from the model, copy the rows, drop the old one. Only reached on a local
+                # database; MySQL takes the ALTER above.
+                await _rebuild_without_constraint(connection, table, columns)
+        except Exception:  # noqa: BLE001 - a failed cleanup must not stop startup
+            log.exception("could not drop the stale constraint on %s", table)
+
+
+async def _rebuild_without_constraint(
+    connection: AsyncConnection, table: str, columns: tuple[str, ...]
+) -> None:
+    indexes = await connection.run_sync(_index_names, table)
+    stale = [name for name in indexes if any(column in name for column in columns)]
+    if not stale:
+        return
+
+    model_table = Base.metadata.tables[table]
+    column_list = ", ".join(f'"{column.name}"' for column in model_table.columns)
+    old = f"{table}__old"
+
+    await connection.execute(text(f'ALTER TABLE {table} RENAME TO "{old}"'))
+    await connection.run_sync(
+        lambda sync: Base.metadata.tables[table].create(sync, checkfirst=False)
+    )
+    await connection.execute(
+        text(f'INSERT INTO {table} ({column_list}) SELECT {column_list} FROM "{old}"')
+    )
+    await connection.execute(text(f'DROP TABLE "{old}"'))
+    log.info("rebuilt %s without the stale constraint on %s", table, ", ".join(columns))
+
+
+def _index_names(connection, table: str) -> list[str]:
+    return [index["name"] for index in inspect(connection).get_indexes(table)]
 
 
 async def _add_missing_columns(connection: AsyncConnection, tables: list[str]) -> None:
@@ -98,6 +168,7 @@ async def seed() -> None:
         await _seed_settings(session)
         admin = await _seed_admin(session, config)
         await _seed_sample_model(session, admin)
+        await _seed_reward_programs(session, admin)
         await session.commit()
 
 
@@ -139,6 +210,73 @@ async def _seed_admin(session, config) -> User:
         admin.password_hash = hash_password(password)
         log.info("reconciled admin password from environment")
     return admin
+
+
+SYSTEM_USERNAME = "system"
+
+
+async def _system_user(session) -> User:
+    """The owner of the shipped programs.
+
+    They need an owner row like any other program, but "admin" is whoever happens to hold
+    the role today. A dedicated account keeps them unowned by a person and uneditable by
+    accident.
+    """
+    user = (
+        await session.execute(select(User).where(User.username == SYSTEM_USERNAME))
+    ).scalar_one_or_none()
+    if user is not None:
+        return user
+
+    user = User(
+        username=SYSTEM_USERNAME,
+        password_hash=hash_password(__import__("secrets").token_hex(32)),
+        role="user",
+        is_active=False,
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def _seed_reward_programs(session, admin: User) -> None:
+    """Install the starter programs, once.
+
+    There is no separate "built-in" reward any more: the numeric terms the trainer used to
+    hard-code are now rows here like any other program, owned by the system account and
+    public, so every reward that exists can be inspected, copied and voted on.
+    """
+    system = await _system_user(session)
+
+    by_name = {
+        row.name: row
+        for row in (await session.execute(select(RewardProgramRow))).scalars().all()
+    }
+
+    added = 0
+    for name, description, blocks, edges in STARTER_PROGRAMS:
+        if name in by_name:
+            continue
+        # A starter program has no model of its own; it is a library entry. Zero is not a
+        # valid foreign key, so it attaches to the seeded sample model but is owned by the
+        # system account and listed for everyone.
+        model = (await session.execute(select(Model).limit(1))).scalar_one_or_none()
+        if model is None:
+            return
+        session.add(
+            RewardProgramRow(
+                model_id=model.id,
+                owner_id=system.id,
+                name=name,
+                visibility="public",
+                description=description,
+                blocks=blocks,
+                edges=edges,
+            )
+        )
+        added += 1
+    if added:
+        log.info("installed %d starter reward programs", added)
 
 
 async def _seed_sample_model(session, admin: User) -> None:

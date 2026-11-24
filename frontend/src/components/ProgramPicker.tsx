@@ -132,9 +132,6 @@ export function ProgramPicker({ open, onClose, onPick, activeId }: Props) {
               </option>
             ))}
           </select>
-          <button onClick={() => onPick(null)} title="Use the built-in reward terms">
-            Built-in
-          </button>
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", minHeight: 0 }}>

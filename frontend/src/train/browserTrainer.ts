@@ -35,24 +35,6 @@ import { evaluate as evaluateProgram } from "../reward/evaluate.ts";
 
 const { numpy: np, nn, grad, jit } = jax;
 
-export interface Rewards {
-  food: number;
-  death: number;
-  step: number;
-  space: number;
-  win: number;
-  tail: number;
-}
-
-export const DEFAULT_REWARDS: Rewards = {
-  food: 10.0,
-  death: -10.0,
-  step: -0.05,
-  space: 0.01,
-  win: 50.0,
-  tail: -0.5,
-};
-
 export interface EpisodeStats {
   ticks: number;
   food: number;
@@ -66,7 +48,6 @@ export interface TrainOptions {
   graph: GraphDef;
   width: number;
   height: number;
-  rewards?: Rewards;
   learningRate?: number;
   seed?: number;
   /** EMA rate for the reward baseline. Higher tracks recent play more closely. */
@@ -105,33 +86,6 @@ function flattenNested(value: any, out: Float32Array): Float32Array {
 }
 
 /** Head-to-tail reachability, mirroring `arena.tail_reachable`. */
-function tailReachable(arena: ArenaState, index: number): boolean {
-  const snake = arena.snakes[index];
-  if (snake.cells.length < 2) return true;
-  const [hx, hy] = snake.cells[0];
-  const tail = snake.cells[snake.cells.length - 1];
-
-  const blocked = new Set<string>();
-  snake.cells.slice(1, -1).forEach(([x, y]) => blocked.add(`${x},${y}`));
-
-  const seen = new Set<string>([`${hx},${hy}`]);
-  const stack: Array<[number, number]> = [[hx, hy]];
-  while (stack.length) {
-    const [x, y] = stack.pop()!;
-    if (x === tail[0] && y === tail[1]) return true;
-    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]] as const) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= arena.width || ny >= arena.height) continue;
-      const key = `${nx},${ny}`;
-      if (seen.has(key) || blocked.has(key)) continue;
-      seen.add(key);
-      stack.push([nx, ny]);
-    }
-  }
-  return false;
-}
-
 /** Cells reachable from the head, mirroring `arena.reachable_cells`. */
 function reachableCells(arena: ArenaState, index: number): number {
   const snake = arena.snakes[index];
@@ -167,7 +121,6 @@ export class BrowserTrainer {
   private step = 0;
   private width: number;
   private height: number;
-  private rewards: Rewards;
   private lr: number;
   private seed: number;
   private episode = 0;
@@ -194,7 +147,6 @@ export class BrowserTrainer {
     this.graph = options.graph;
     this.width = options.width;
     this.height = options.height;
-    this.rewards = options.rewards ?? DEFAULT_REWARDS;
     this.lr = options.learningRate ?? 1e-3;
     this.seed = options.seed ?? 42;
     this.baselineRate = options.baselineRate ?? 0.2;
@@ -454,23 +406,22 @@ export class BrowserTrainer {
       const died = beforeAlive && !snake.alive;
       const won = snake.cells.length >= cells(arena);
 
-      let reward: number;
-      if (activeProgram) {
-        // The owner's program decides the reward. `ticksSinceFood` is derived, not stored,
-        // so it stays correct across a reset.
-        reward = evaluateProgram(activeProgram, {
-          arena,
-          index: 0,
-          ticksSinceFood: sinceFood,
-        }).reward;
-      } else {
-        reward = this.rewards.step;
-        if (ate) reward += this.rewards.food;
-        if (died) reward += this.rewards.death;
-        if (won) reward += this.rewards.win;
-        reward += this.rewards.space * (reachableCells(arena, 0) / cells(arena));
-        if (snake.alive && !tailReachable(arena, 0)) reward += this.rewards.tail;
+      // Every reward comes from a program. The per-tick events are passed in so a program
+      // can express "pay for eating" and "punish dying" without the trainer special-casing
+      // them.
+      if (!activeProgram) {
+        throw new Error(
+          "no reward program selected: choose one from the program library before training",
+        );
       }
+      const reward = evaluateProgram(activeProgram, {
+        arena,
+        index: 0,
+        ticksSinceFood: sinceFood,
+        ate,
+        died,
+        won,
+      }).reward;
       rewards.push(reward);
 
       // One gradient step per tick: the log-probability of the move actually taken, scaled

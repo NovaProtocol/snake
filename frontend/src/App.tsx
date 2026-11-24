@@ -6,6 +6,7 @@ import { Models } from "./pages/Models";
 import { ModelDetail } from "./pages/ModelDetail";
 import { GraphBuilder } from "./pages/GraphBuilder";
 import { RewardBuilder } from "./pages/RewardBuilder";
+import { RewardPrograms } from "./pages/RewardPrograms";
 import { Train } from "./pages/Train";
 import { Play } from "./pages/Play";
 import { Matches } from "./pages/Matches";
@@ -29,6 +30,7 @@ export function App() {
           <NavLink to="/matches">Matches</NavLink>
           <NavLink to="/leaderboard">Leaderboard</NavLink>
           {user && <NavLink to="/models">Models</NavLink>}
+          {user && <NavLink to="/reward-programs">Reward programs</NavLink>}
           {user?.role === "admin" && <NavLink to="/admin">Admin</NavLink>}
         </nav>
         <div className="spacer" />
@@ -61,6 +63,7 @@ export function App() {
           <Route path="/models/:id/reward" element={<RewardBuilder />} />
           {/* A program is addressable on its own so it can be shared and inspected. */}
           <Route path="/reward-program/:id" element={<RewardBuilder />} />
+          <Route path="/reward-programs" element={<RewardPrograms />} />
           <Route path="/play" element={<Play />} />
           <Route path="/matches" element={<Matches />} />
           <Route path="/leaderboard" element={<Leaderboard />} />

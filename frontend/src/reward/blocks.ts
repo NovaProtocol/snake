@@ -64,6 +64,9 @@ export const BOARD_FIELDS = [
 ];
 
 export const GAME_FIELDS = [
+  { key: "ate", label: "Ate this tick", type: "bool" as ValueType, help: "True on the tick the snake took food. Use it to pay for eating." },
+  { key: "died", label: "Died this tick", type: "bool" as ValueType, help: "True on the tick the snake died." },
+  { key: "won", label: "Filled the board", type: "bool" as ValueType, help: "True when the snake occupies every cell." },
   { key: "ticksSinceFood", label: "Ticks since food", type: "number" as ValueType, help: "How long since the snake last ate." },
   { key: "reachable", label: "Reachable cells", type: "number" as ValueType, help: "Cells the head can still flood-fill to." },
   { key: "reachableRatio", label: "Reachable fraction", type: "number" as ValueType, help: "Reachable cells divided by the board size, between 0 and 1." },
@@ -486,28 +489,74 @@ export function defaultProgram(): RewardProgram {
   return {
     version: 1,
     name: "Default",
-    visibility: "private",
+    visibility: "public",
     description:
-      "Rewards progress toward food, punishes death, and charges a small amount per tick so circling costs something.",
+      "Pays for eating, charges a small amount per tick so circling costs something, punishes death, " +
+      "and pays a little for keeping reachable space and an open tail path.",
     blocks: [
-      { id: "me", kind: "read", config: { subject: "mine" }, fields: ["head", "alive"], x: 40, y: 80 },
-      { id: "food", kind: "read", config: { subject: "board" }, fields: ["food"], x: 40, y: 260 },
-      { id: "dist", kind: "distance", config: { metric: "manhattan" }, x: 300, y: 160 },
-      { id: "eaten", kind: "read", config: { subject: "mine" }, fields: ["foodEaten"], x: 40, y: 400 },
-      { id: "scale", kind: "constant", config: { value: 1.0 }, x: 300, y: 400 },
-      { id: "foodReward", kind: "multiply", config: {}, x: 520, y: 400 },
-      { id: "tickCost", kind: "constant", config: { value: -0.01 }, x: 300, y: 520 },
-      { id: "sum", kind: "add", config: {}, x: 760, y: 300 },
-      { id: "out", kind: "reward", config: {}, x: 980, y: 300 },
+      // Ate this tick -> +1
+      { id: "ate", kind: "read", config: { subject: "game" }, fields: ["ate"], x: 40, y: 70 },
+      { id: "ateVal", kind: "constant", config: { value: 1.0 }, x: 40, y: 170 },
+      { id: "atePay", kind: "if", config: {}, x: 300, y: 110 },
+      { id: "ateElse", kind: "constant", config: { value: 0.0 }, x: 40, y: 260 },
+
+      // Died this tick -> -1
+      { id: "died", kind: "read", config: { subject: "game" }, fields: ["died"], x: 40, y: 350 },
+      { id: "deathVal", kind: "constant", config: { value: -1.0 }, x: 40, y: 450 },
+      { id: "deathPay", kind: "if", config: {}, x: 300, y: 390 },
+      { id: "deathElse", kind: "constant", config: { value: 0.0 }, x: 40, y: 540 },
+
+      // Clamped to keep the term from dominating the sum.
+      { id: "ateTerm", kind: "clamp", config: { min: -1, max: 1 }, x: 560, y: 110 },
+      { id: "deathTerm", kind: "clamp", config: { min: -1, max: 1 }, x: 560, y: 390 },
+
+      // Keeping the board open is worth a little.
+      { id: "space", kind: "read", config: { subject: "game" }, fields: ["reachableRatio"], x: 40, y: 630 },
+      { id: "spaceWeight", kind: "constant", config: { value: 0.01 }, x: 40, y: 730 },
+      { id: "spacePay", kind: "multiply", config: {}, x: 300, y: 660 },
+
+      // Losing the tail path means the snake has started sealing itself in.
+      { id: "tail", kind: "read", config: { subject: "game" }, fields: ["tailReachable"], x: 40, y: 810 },
+      { id: "tailNot", kind: "not", config: {}, x: 300, y: 820 },
+      { id: "tailVal", kind: "constant", config: { value: -0.2 }, x: 300, y: 920 },
+      { id: "tailElse", kind: "constant", config: { value: 0.0 }, x: 300, y: 1010 },
+      { id: "tailPay", kind: "if", config: {}, x: 560, y: 860 },
+
+      // Per-tick cost so coasting is never free.
+      { id: "tick", kind: "constant", config: { value: -0.05 }, x: 300, y: 1120 },
+
+      // Sum everything, then keep the total inside the usual range.
+      { id: "sum", kind: "add", config: {}, x: 820, y: 560 },
+      { id: "final", kind: "clamp", config: { min: -1, max: 1 }, x: 1040, y: 560 },
+      { id: "out", kind: "reward", config: {}, x: 1260, y: 560 },
     ],
     edges: [
-      { from: "me", fromPort: "head", to: "dist", toPort: "a" },
-      { from: "food", fromPort: "food", to: "dist", toPort: "b" },
-      { from: "eaten", fromPort: "foodEaten", to: "foodReward", toPort: "in0" },
-      { from: "scale", fromPort: "value", to: "foodReward", toPort: "in1" },
-      { from: "foodReward", fromPort: "value", to: "sum", toPort: "in0" },
-      { from: "tickCost", fromPort: "value", to: "sum", toPort: "in1" },
-      { from: "sum", fromPort: "value", to: "out", toPort: "value" },
+      { from: "ate", fromPort: "ate", to: "atePay", toPort: "condition" },
+      { from: "ateVal", fromPort: "value", to: "atePay", toPort: "then" },
+      { from: "ateElse", fromPort: "value", to: "atePay", toPort: "else" },
+      { from: "atePay", fromPort: "value", to: "ateTerm", toPort: "a" },
+
+      { from: "died", fromPort: "died", to: "deathPay", toPort: "condition" },
+      { from: "deathVal", fromPort: "value", to: "deathPay", toPort: "then" },
+      { from: "deathElse", fromPort: "value", to: "deathPay", toPort: "else" },
+      { from: "deathPay", fromPort: "value", to: "deathTerm", toPort: "a" },
+
+      { from: "space", fromPort: "reachableRatio", to: "spacePay", toPort: "in0" },
+      { from: "spaceWeight", fromPort: "value", to: "spacePay", toPort: "in1" },
+
+      { from: "tail", fromPort: "tailReachable", to: "tailNot", toPort: "a" },
+      { from: "tailNot", fromPort: "value", to: "tailPay", toPort: "condition" },
+      { from: "tailVal", fromPort: "value", to: "tailPay", toPort: "then" },
+      { from: "tailElse", fromPort: "value", to: "tailPay", toPort: "else" },
+
+      { from: "ateTerm", fromPort: "value", to: "sum", toPort: "in0" },
+      { from: "deathTerm", fromPort: "value", to: "sum", toPort: "in1" },
+      { from: "spacePay", fromPort: "value", to: "sum", toPort: "in2" },
+      { from: "tailPay", fromPort: "value", to: "sum", toPort: "in3" },
+      { from: "tick", fromPort: "value", to: "sum", toPort: "in4" },
+
+      { from: "sum", fromPort: "value", to: "final", toPort: "a" },
+      { from: "final", fromPort: "value", to: "out", toPort: "value" },
     ],
   };
 }
@@ -517,7 +566,7 @@ export function earlyGameProgram(): RewardProgram {
   return {
     version: 1,
     name: "Early game",
-    visibility: "private",
+    visibility: "public",
     description:
       "Rewards every step that brings the head closer to the food than it was last tick, so the snake learns to approach before it learns to survive.",
     blocks: [
