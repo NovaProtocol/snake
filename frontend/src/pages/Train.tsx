@@ -4,7 +4,6 @@ import { api, type ModelSummary, type Rewards } from "../api";
 import { Board } from "../components/Board";
 import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
-import { Recorder } from "../train/recorder.ts";
 import { BrowserTrainer } from "../train/browserTrainer";
 import { fetchWeights, uploadWeights } from "../train/weights";
 import type { ArenaState } from "../game/engine";
@@ -35,7 +34,6 @@ export function Train() {
 
   const [arena, setArena] = useState<ArenaState | null>(null);
   const [recording, setRecording] = useState<import("../train/recorder.ts").Recording | null>(null);
-  const recorder = useRef<Recorder | null>(null);
 
   const trainer = useRef<BrowserTrainer | null>(null);
   const stopped = useRef(true);
@@ -91,7 +89,6 @@ export function Train() {
       stopped.current = false;
       setRunning(true);
       setRecording(null);
-      recorder.current = null;
       setStatus(
         saved
           ? `continuing from ${saved.episodes} saved episode(s)`
@@ -115,10 +112,10 @@ export function Train() {
           },
         ]);
 
-        // One recording per session, seeded from the arena the first episode started on.
-        if (!recorder.current && instance.lastArena) {
-          recorder.current = new Recorder(instance.lastArena);
-          setRecording({ ...recorder.current.data });
+        // Keep the newest episode's recording, so the timeline always shows a run that
+        // actually happened rather than an empty one seeded after the fact.
+        if (instance.lastRecording) {
+          setRecording(instance.lastRecording);
         }
 
         series.record({
@@ -317,10 +314,7 @@ export function Train() {
         <Timeline
           recording={recording}
           title={mode === "solo" ? "Episode timeline (length over time)" : "Episode timeline"}
-          onClear={() => {
-            recorder.current = null;
-            setRecording(null);
-          }}
+          onClear={() => setRecording(null)}
         />
       </section>
 

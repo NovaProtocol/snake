@@ -29,6 +29,7 @@ import {
 } from "../game/engine.ts";
 import { buildInputs } from "../game/observe.ts";
 import { createSolo } from "../game/spawn.ts";
+import { type Recording, Recorder } from "./recorder.ts";
 
 const { numpy: np, nn, grad, jit } = jax;
 
@@ -164,6 +165,8 @@ export class BrowserTrainer {
   private baselineRate: number;
   /** The arena the last episode was played on, so a watcher can draw real moves. */
   lastArena: ArenaState | null = null;
+  /** Moves recorded for the last episode, replayable in the timeline. */
+  lastRecording: Recording | null = null;
   private onFrame?: (arena: ArenaState) => void;
   private gradient: (tree: any, feeds: Record<string, any>, target: any) => any;
 
@@ -268,6 +271,10 @@ export class BrowserTrainer {
     this.lastArena = arena;
     this.episode += 1;
 
+    // Start recording before the first tick. Seeding from the arena afterwards would
+    // capture the final position and lose every move that produced it.
+    const recorder = new Recorder(arena);
+
     const rewards: number[] = [];
     let sinceFood = 0;
     let starved = false;
@@ -304,6 +311,7 @@ export class BrowserTrainer {
       const beforeFood = arena.snakes[0].foodEaten;
       const beforeAlive = arena.snakes[0].alive;
       resolveTick(arena, [legal[pick]]);
+      recorder.push(arena, [legal[pick]]);
       this.onFrame?.(arena);
 
       const snake = arena.snakes[0];
@@ -347,6 +355,7 @@ export class BrowserTrainer {
       }
     }
 
+    this.lastRecording = recorder.data;
     return {
       ticks: arena.ticks,
       food: arena.snakes[0].foodEaten,
