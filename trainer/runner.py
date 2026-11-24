@@ -294,34 +294,4 @@ def _reachable_ratio(arena, index: int) -> float:
     return len(seen) / arena.cells
 
 
-def greedy_opponent(path: str, width: int, height: int):
-    """Frozen ONNX opponent: the opponent's live model, played deterministically."""
-    import onnxruntime as ort
-
-    session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
-    declared = {item.name for item in session.get_inputs()}
-
-    def act(arena, index: int) -> tuple[int, int]:
-        feeds = {}
-        for name, (values, shape) in build_inputs(arena, index).items():
-            key = {
-                "board.self": "self",
-                "board.enemy": "enemy",
-                "board.food": "food",
-                "extras": "extras",
-            }[name]
-            if key not in declared:
-                continue
-            feeds[key] = np.asarray(values, dtype=np.float32).reshape(shape)
-        raw = session.run(["scores"], feeds)[0]
-        legal = arena.legal_directions(index)
-        if not legal:
-            return arena.snakes[index].direction
-        from shared.engine.observe import choose_direction
-
-        return choose_direction(arena, index, list(np.ravel(raw)))
-
-    return act
-
-
-__all__ = ["EpisodeStats", "TrainConfig", "Trainer", "greedy_opponent"]
+__all__ = ["EpisodeStats", "TrainConfig", "Trainer"]
