@@ -426,7 +426,7 @@ export function Train() {
                 ["step", "Per-step penalty"],
                 ["space", "Space bonus"],
                 ["win", "Win bonus"],
-                ["max_steps_without_food", "Max steps without food"],
+                ["tail", "Losing the tail path"],
               ] as Array<[keyof Rewards, string]>
             ).map(([key, label]) => (
               <label className="field" key={key}>

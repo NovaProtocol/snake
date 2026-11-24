@@ -27,6 +27,7 @@ from trainer.to_torch import GraphModule, build
 @dataclass
 class EpisodeStats:
     ticks: int = 0
+    starved: bool = False
     length: int = 0
     food: int = 0
     won: bool = False
@@ -43,7 +44,11 @@ class TrainConfig:
     mode: str = "solo"
     rewards: Rewards = field(default_factory=Rewards)
     decay_every: int = 50
-    step_cap: int = 2000
+    step_cap: int = 0
+    # Solo ends an episode when the snake goes `free_cells` ticks without food. A fixed cap
+    # teaches "get big fast, then flail"; this scales the allowance to the room actually
+    # left, so a nearly-full snake has to keep working and a small one is not punished.
+    use_free_space_budget: bool = True
     seed: int = 42
     learning_rate: float = 1e-3
     gamma: float = 0.99
@@ -123,6 +128,7 @@ class Trainer:
         entropies: list[torch.Tensor] = []
         rewards: list[float] = []
         stats = EpisodeStats()
+        since_food = 0
 
         while not arena.done:
             node_inputs = self.inputs(arena, learner)
@@ -186,10 +192,23 @@ class Trainer:
                     died=died,
                     won=won,
                     reachable_ratio=_reachable_ratio(arena, learner),
+                    tail_open=arena.tail_reachable(learner) if snake.alive else True,
                 )
             rewards.append(reward)
             if died:
                 stats.died = True
+
+            # Solo budget: end the episode once the snake has spent more ticks than it has
+            # free cells left without eating. The allowance shrinks as the board fills, so
+            # a snake that traps itself in a pocket has almost no time before it ends.
+            if config.use_free_space_budget and arena.snakes[learner].alive:
+                since_food = 0 if ate else since_food + 1
+                room = arena.reachable_cells(learner)
+                if since_food > room:
+                    arena.done = True
+                    arena.result = "stalled"
+                    stats.starved = True
+                    break
             _ = before_length
 
         stats.ticks = arena.ticks

@@ -92,7 +92,8 @@ class RewardConfig(Base):
     step: Mapped[float] = mapped_column(default=-0.01)
     space: Mapped[float] = mapped_column(default=0.1)
     win: Mapped[float] = mapped_column(default=50.0)
-    max_steps_without_food: Mapped[int] = mapped_column(Integer, default=200)
+    tail: Mapped[float] = mapped_column(default=-0.5)
+    max_steps_without_food: Mapped[int] = mapped_column(Integer, default=0)
     date_modified: Mapped[dt.datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow
     )

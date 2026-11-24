@@ -343,3 +343,74 @@ def test_leaderboard_lists_the_sizes_that_exist(user, client, admin):
         assert size in body["meta"]["boards"]
     for size in body["meta"]["boards"]:
         assert size == int(size) and size > 0
+
+
+def test_reachable_cells_detects_a_boxed_head():
+    """A head with no exit has almost no room; an open board is nearly full."""
+    from shared.engine.spawn import create_solo
+
+    open_arena = create_solo(20, 20, 7, step_cap=10)
+    # The head sits at (10,10); nothing surrounds it.
+    assert open_arena.reachable_cells(0) >= 397
+
+    boxed = create_solo(20, 20, 7, step_cap=10)
+    boxed.snakes[0].cells = [
+        (5, 5),                                           # head
+        (4, 4), (5, 4), (6, 4), (6, 5), (6, 6), (5, 6), (4, 6), (4, 5),  # ring
+        (3, 5), (3, 4), (3, 3),                           # tail trails away
+    ]
+    assert boxed.reachable_cells(0) == 1
+    assert boxed.legal_directions(0) == []
+
+
+def test_tail_reachable_is_false_when_sealed():
+    """Losing the tail path is the enclosure warning the reward charges for."""
+    from shared.engine.spawn import create_solo
+
+    straight = create_solo(20, 20, 7, step_cap=10)
+    straight.snakes[0].cells = [(2, 2), (3, 2), (4, 2), (5, 2), (6, 2)]
+    assert straight.tail_reachable(0) is True
+
+    sealed = create_solo(20, 20, 7, step_cap=10)
+    sealed.snakes[0].cells = [
+        (5, 5),
+        (4, 4), (5, 4), (6, 4), (6, 5), (6, 6), (5, 6), (4, 6), (4, 5),
+        (3, 5), (3, 4), (3, 3),
+    ]
+    assert sealed.tail_reachable(0) is False
+
+
+def test_tail_cost_is_charged_when_the_path_closes():
+    from shared.rewards import Rewards, step_reward
+
+    rewards = Rewards()
+    open_tick = step_reward(
+        rewards, ate=False, died=False, won=False, reachable_ratio=0.9, tail_open=True
+    )
+    closed_tick = step_reward(
+        rewards, ate=False, died=False, won=False, reachable_ratio=0.9, tail_open=False
+    )
+    assert closed_tick < open_tick
+    assert open_tick - closed_tick == abs(rewards.tail)
+    assert rewards.tail < 0
+
+
+def test_free_space_budget_ends_a_stalled_episode():
+    """The budget is free cells, not a fixed cap, so it shrinks as the board fills."""
+    from trainer.runner import TrainConfig, Trainer
+    from shared.graph import PRESETS
+    from shared.rewards import Rewards
+
+    config = TrainConfig(
+        width=12, height=12, episodes=1, seed=5, step_cap=10**9,
+        rewards=Rewards(), use_free_space_budget=True,
+    )
+    trainer = Trainer({**PRESETS["training"], "board_w": 12, "board_h": 12}, config)
+    stats = trainer.run_episode()
+
+    # The allowance is free cells since the last meal, so an episode cannot exceed
+    # (meals + 1) x board area. It must stay far below a fixed 1,500-tick cap.
+    ceiling = (stats.food + 1) * 12 * 12 + 2
+    assert stats.ticks <= ceiling, f"ran {stats.ticks} ticks, ceiling {ceiling}"
+    assert stats.ticks < 1500
+    assert stats.starved or stats.died or stats.won

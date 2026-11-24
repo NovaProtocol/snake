@@ -52,7 +52,8 @@ class RewardsPut(BaseModel):
     step: float = -0.01
     space: float = 0.1
     win: float = 50.0
-    max_steps_without_food: int = Field(default=200, ge=10, le=5000)
+    tail: float = -0.5
+    max_steps_without_food: int = Field(default=0, ge=0, le=5000)
 
 
 def _slug(name: str) -> str:
@@ -371,6 +372,7 @@ async def get_rewards(
         "step": row.step,
         "space": row.space,
         "win": row.win,
+        "tail": row.tail,
         "max_steps_without_food": row.max_steps_without_food,
     }
 

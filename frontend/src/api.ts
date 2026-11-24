@@ -113,6 +113,7 @@ export interface Rewards {
   step: number;
   space: number;
   win: number;
+  tail: number;
   max_steps_without_food: number;
 }
 

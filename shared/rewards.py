@@ -14,7 +14,12 @@ DEFAULTS = {
     "step": -0.05,
     "space": 0.01,
     "win": 50.0,
-    "max_steps_without_food": 200,
+    # Charged every tick the head can no longer reach its own tail. Losing the tail path
+    # is the enclosure signal: the snake has started building a cavity it cannot escape.
+    "tail": -0.5,
+    # Retained for versus, where a hard food deadline keeps matches finite. Solo uses the
+    # free-space budget instead, which scales with how much room is actually left.
+    "max_steps_without_food": 0,
 }
 
 
@@ -25,6 +30,7 @@ class Rewards:
     step: float = DEFAULTS["step"]
     space: float = DEFAULTS["space"]
     win: float = DEFAULTS["win"]
+    tail: float = DEFAULTS["tail"]
     max_steps_without_food: int = DEFAULTS["max_steps_without_food"]
 
     @classmethod
@@ -47,6 +53,7 @@ class Rewards:
             "step": self.step,
             "space": self.space,
             "win": self.win,
+            "tail": self.tail,
             "max_steps_without_food": self.max_steps_without_food,
         }
 
@@ -58,8 +65,15 @@ def step_reward(
     died: bool,
     won: bool,
     reachable_ratio: float,
+    tail_open: bool = True,
 ) -> float:
-    """Solo reward: sparse events plus a small dense term for keeping space open."""
+    """Solo reward: sparse events plus dense terms for keeping the board open.
+
+    `tail_open` is whether the head can still reach the snake's own tail. Charging for a
+    closed tail is what pushes the policy out of cavities: it is the same idea as the
+    flood-fill rule a hand-written safe snake uses, expressed as a reward instead of a
+    filter, so the learner can trade it against food when it genuinely must.
+    """
     total = rewards.step
     if ate:
         total += rewards.food
@@ -68,6 +82,8 @@ def step_reward(
     if won:
         total += rewards.win
     total += rewards.space * reachable_ratio
+    if not tail_open:
+        total += rewards.tail
     return total
 
 

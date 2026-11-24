@@ -142,6 +142,70 @@ class Arena:
                 legal.append(direction)
         return legal
 
+    # -- topology ------------------------------------------------------
+    #
+    # Both engines need these: the reward and the step budget depend on how much room a
+    # snake has left and whether it can still reach its own tail.
+
+    def _walls(self, index: int, extra_blocked=()) -> set[tuple[int, int]]:
+        """Cells this snake cannot enter. Its own tail is excluded because it vacates."""
+        snake = self.snakes[index]
+        blocked: set[tuple[int, int]] = set()
+        for other_index, other in enumerate(self.snakes):
+            if not other.alive:
+                continue
+            if other_index == index:
+                blocked.update(other.cells[:-1] if len(other.cells) > 1 else other.cells)
+            else:
+                blocked.update(other.cells)
+        blocked.update(extra_blocked)
+        return blocked
+
+    def reachable_cells(self, index: int, start: tuple[int, int] | None = None) -> int:
+        """Free cells this snake can still move through from `start`."""
+        origin = start or self.snakes[index].head
+        blocked = self._walls(index)
+        blocked.discard(origin)
+        seen = {origin}
+        stack = [origin]
+        while stack:
+            x, y = stack.pop()
+            for dx, dy in DIRECTIONS:
+                cell = (x + dx, y + dy)
+                if cell in seen or cell in blocked or not self.in_bounds(cell):
+                    continue
+                seen.add(cell)
+                stack.append(cell)
+        return len(seen)
+
+    def tail_reachable(self, index: int) -> bool:
+        """Can the head still reach the tail? Losing this is the enclosure warning."""
+        snake = self.snakes[index]
+        if len(snake.cells) < 2:
+            return True
+        target = snake.tail
+        start = snake.head
+        if start == target:
+            return True
+        blocked = self._walls(index)
+        blocked.discard(start)
+        blocked.discard(target)
+        seen = {start}
+        queue = [start]
+        head_index = 0
+        while head_index < len(queue):
+            x, y = queue[head_index]
+            head_index += 1
+            for dx, dy in DIRECTIONS:
+                cell = (x + dx, y + dy)
+                if cell == target:
+                    return True
+                if cell in seen or cell in blocked or not self.in_bounds(cell):
+                    continue
+                seen.add(cell)
+                queue.append(cell)
+        return False
+
     def observation(self, index: int) -> dict:
         """Pre-tick snapshot; never includes another snake's pending direction."""
         me = self.snakes[index]
