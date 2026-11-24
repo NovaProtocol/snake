@@ -164,7 +164,7 @@ export function RewardPrograms() {
               >
                 {program.favourite ? "Favourited" : "Favourite"}
               </button>
-              <Link className="button" to={`/app/reward-program/${program.id}`}>
+              <Link className="button" to={`/reward-program/${program.id}`}>
                 Open
               </Link>
             </div>

@@ -217,7 +217,7 @@ export function ProgramPicker({ open, onClose, onPick, activeId }: Props) {
                   <button className="primary" onClick={() => onPick(preview)}>
                     Use this program
                   </button>
-                  <Link className="button" to={`/app/reward-program/${preview.id}`}>
+                  <Link className="button" to={`/reward-program/${preview.id}`}>
                     Inspect
                   </Link>
                 </div>

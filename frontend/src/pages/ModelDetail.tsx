@@ -346,6 +346,9 @@ export function ModelDetail() {
           <Link to={`/models/${modelId}/graph`}>
             <button>Edit the graph</button>
           </Link>
+          <Link to={`/models/${modelId}/reward`}>
+            <button>Reward program</button>
+          </Link>
         </div>
       </section>
     </div>
