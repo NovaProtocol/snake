@@ -177,13 +177,6 @@ export function pathDistance(
   return null;
 }
 
-/** Manhattan distance from a cell to the food, or 0 when the board has none. */
-function foodDistance(context: EvalContext, from: Position): number {
-  const food = context.arena.food;
-  if (!food || from.x < 0 || from.y < 0) return 0;
-  return Math.abs(food[0] - from.x) + Math.abs(food[1] - from.y);
-}
-
 function readField(context: EvalContext, subject: string, field: string): Value {
   const { arena, index } = context;
   const snake = arena.snakes[index];
@@ -211,29 +204,6 @@ function readField(context: EvalContext, subject: string, field: string): Value 
       case "died": return context.died ?? false;
       case "won": return context.won ?? false;
       case "ticksSinceFood": return context.ticksSinceFood;
-      case "distanceToFood": {
-        const head = arena.snakes[index].cells[0];
-        return foodDistance(context, { x: head[0], y: head[1] });
-      }
-      case "previousDistanceToFood": {
-        // Derived from the neck, so nothing has to be stored across ticks.
-        const here = neckOf(arena, index);
-        return foodDistance(context, here);
-      }
-      case "closingSteps": {
-        const head = arena.snakes[index].cells[0];
-        const now = foodDistance(context, { x: head[0], y: head[1] });
-        const before = foodDistance(context, neckOf(arena, index));
-        // A length-1 snake has no previous cell: neckOf falls back to the head, so this is
-        // zero rather than a false signal.
-        return before - now;
-      }
-      case "closingOnFood": {
-        const head = arena.snakes[index].cells[0];
-        const now = foodDistance(context, { x: head[0], y: head[1] });
-        const before = foodDistance(context, neckOf(arena, index));
-        return before > now;
-      }
       case "reachable": return reachableFrom(arena, index);
       case "reachableRatio": return reachableFrom(arena, index) / cells(arena);
       case "tailReachable": return tailReachable(arena, index);
