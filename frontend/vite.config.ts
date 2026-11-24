@@ -37,6 +37,8 @@ export default defineConfig({
         manualChunks: {
           vendor: ["react", "react-dom", "react-router-dom"],
           flow: ["@xyflow/react"],
+          // Reached only through a dynamic import, so this stays out of the entry bundle.
+          jax: ["@jax-js/jax"],
         },
       },
     },

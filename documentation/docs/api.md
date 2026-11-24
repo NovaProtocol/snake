@@ -23,6 +23,8 @@ All JSON. Session auth uses an `HttpOnly` cookie (`snake_token`, `SameSite=Lax`)
 | GET | `/api/models/{id}/tensor-spec` | shapes and orders for the current board |
 | GET/PUT | `/api/models/{id}/rewards` | food, death, step, space, win, max_steps_without_food |
 | POST | `/api/models/{id}/compile` | queue a compile |
+| GET | `/api/models/{id}/training-weights` | current training weights as JSON, for client training |
+| POST | `/api/models/{id}/weights` | accept browser-trained weights; merges into saved state and queues a compile |
 | POST | `/api/models/{id}/promote` | training → live, bumps the version |
 | GET | `/api/models/{id}/versions` | |
 

@@ -65,11 +65,26 @@ def export(
 
 
 def save_state(module: GraphModule, artifact: Path, metadata: dict[str, Any] | None = None) -> Path:
-    """Persist weights beside the artifact so a later run can continue from them."""
+    """Persist weights beside the artifact so a later run can continue from them.
+
+    Existing metadata is merged rather than replaced: a compile re-saves the weights it has
+    just restored, and dropping the previous meta would erase where they came from (for
+    example, that a client trained them and for how many episodes).
+    """
     target = state_path_for(artifact)
     target.parent.mkdir(parents=True, exist_ok=True)
+
+    previous: dict[str, Any] = {}
+    if target.is_file():
+        try:
+            payload = torch.load(target, map_location="cpu", weights_only=False)
+            if isinstance(payload, dict) and isinstance(payload.get("meta"), dict):
+                previous = payload["meta"]
+        except (OSError, RuntimeError, ValueError):
+            previous = {}
+
     torch.save(
-        {"state_dict": module.state_dict(), "meta": metadata or {}},
+        {"state_dict": module.state_dict(), "meta": {**previous, **(metadata or {})}},
         target,
     )
     return target

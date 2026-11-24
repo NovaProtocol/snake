@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.inference_server import _SESSIONS
 from shared.auth import require_admin
-from shared.config import get_config
+from shared.config import Settings, get_config
 from shared.db import get_db
 from shared.models import (
     GlobalSetting,
@@ -22,12 +22,15 @@ from shared.models import Match
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
-BOARD_LIMITS = (5, 50)
+# The schema defaults, read without instantiating Settings: importing this module must not
+# require the database password to be present.
+BOARD_LIMITS = (Settings.model_fields["MIN_BOARD"].default, Settings.model_fields["MAX_BOARD"].default)
+MAX_SIDE = BOARD_LIMITS[1]
 
 
 class SettingsPatch(BaseModel):
-    board_width: int | None = Field(default=None, ge=5, le=50)
-    board_height: int | None = Field(default=None, ge=5, le=50)
+    board_width: int | None = Field(default=None, ge=5, le=MAX_SIDE)
+    board_height: int | None = Field(default=None, ge=5, le=MAX_SIDE)
     decay_every: int | None = Field(default=None, ge=1, le=2000)
     match_step_cap: int | None = Field(default=None, ge=10, le=100000)
     train_step_cap: int | None = Field(default=None, ge=50, le=100000)

@@ -106,8 +106,20 @@ reading the owner's reward settings:
 | `win` | bonus for filling the board |
 | `max_steps_without_food` | episode cap without progress |
 
-The training page also runs the current training state in your browser, so you can watch
-it without leaving the page.
+### Training in the browser
+
+The training page also trains on your own machine. The browser downloads the model's
+current weights, runs REINFORCE there on jax-js, and uploads the result; the server never
+executes the optimization loop. That keeps server load flat as users are added, at the cost
+of trusting the client with the arithmetic.
+
+The upload lands in the same `.state.pt` the server-side trainer writes, so there is still
+one artifact, one compile step, and one promotion gate. Uploading is merged into the stored
+state rather than replacing it, and the graph hash is checked, so weights trained against a
+different graph are refused.
+
+`jax-js` is loaded on demand — its chunk is fetched only when someone starts training, so
+it costs nothing on any other page.
 
 ## Account types
 

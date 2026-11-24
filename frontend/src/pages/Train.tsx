@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, type ModelSummary, type Rewards, type TrainingJob } from "../api";
 import { Board } from "../components/Board";
+import { ClientTraining } from "../components/ClientTraining";
 import type { ArenaState } from "../game/engine";
 
 function frameToArena(frame: {
@@ -477,6 +478,8 @@ export function Train() {
           </table>
         </section>
       )}
+
+      <ClientTraining modelId={modelId} onFinished={() => void refresh()} />
     </div>
   );
 }

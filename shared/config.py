@@ -34,7 +34,8 @@ class Settings(BaseSettings):
     ADMIN_PASS: str | None = None
 
     DATA_DIR: str = str(PROJECT_ROOT / "data")
-    MAX_BOARD: int = 50
+    # 30 is the ceiling the client can train in a browser; see agent_stuff plans.
+    MAX_BOARD: int = 30
     MIN_BOARD: int = 5
     DEFAULT_BOARD: int = 20
 

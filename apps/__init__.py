@@ -7,7 +7,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from apps.bootstrap import seed
 from apps.config import PROJECT_ROOT, get_config
-from apps.routes import admin, auth, matches, models, public, training
+from apps.routes import admin, auth, matches, models, public, training, weights
 
 _STATIC_DIR = PROJECT_ROOT / "static"
 
@@ -37,6 +37,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(models.router)
+    app.include_router(weights.router)
     app.include_router(training.router)
     app.include_router(matches.router)
     app.include_router(admin.router)
