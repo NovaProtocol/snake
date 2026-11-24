@@ -68,6 +68,30 @@ export const GAME_FIELDS = [
   { key: "died", label: "Died this tick", type: "bool" as ValueType, help: "True on the tick the snake died." },
   { key: "won", label: "Filled the board", type: "bool" as ValueType, help: "True when the snake occupies every cell." },
   { key: "ticksSinceFood", label: "Ticks since food", type: "number" as ValueType, help: "How long since the snake last ate." },
+  {
+    key: "distanceToFood",
+    label: "Distance to food",
+    type: "number" as ValueType,
+    help: "Manhattan distance from the head to the food. Zero after eating, 0 when there is no food.",
+  },
+  {
+    key: "previousDistanceToFood",
+    label: "Previous distance to food",
+    type: "number" as ValueType,
+    help: "The same distance measured from the cell behind the head: where the snake was last tick. Read it against the current distance to see the direction of travel.",
+  },
+  {
+    key: "closingOnFood",
+    label: "Moving toward food",
+    type: "bool" as ValueType,
+    help: "True when this move closed the gap to the food. This is the early-game signal: reward direction rather than proximity.",
+  },
+  {
+    key: "closingSteps",
+    label: "Steps closer to food",
+    type: "number" as ValueType,
+    help: "How much closer this move got, in cells. Positive when approaching, negative when moving away, zero when unchanged. On a length-1 snake there is no previous cell, so this reads zero.",
+  },
   { key: "reachable", label: "Reachable cells", type: "number" as ValueType, help: "Cells the head can still flood-fill to." },
   { key: "reachableRatio", label: "Reachable fraction", type: "number" as ValueType, help: "Reachable cells divided by the board size, between 0 and 1." },
   { key: "tailReachable", label: "Can reach tail", type: "bool" as ValueType, help: "False once the snake has sealed itself into a pocket it cannot escape." },
@@ -568,39 +592,34 @@ export function earlyGameProgram(): RewardProgram {
     name: "Early game",
     visibility: "public",
     description:
-      "Pays one point per step that brings the head closer to the food than the cell it just " +
-      "left, and one point for taking food. Approach is measured against the previous cell, " +
-      "so the snake is rewarded for direction rather than for already being near.",
+      "Pays one point for every step that closes the gap to the food, and one point for taking " +
+      "food. Approach is built into the game fields, so this needs no distance blocks: the " +
+      "snake is rewarded for direction rather than for already being near.",
     blocks: [
-      { id: "me", kind: "read", config: { subject: "mine" }, fields: ["head", "neck", "alive"], x: 40, y: 80 },
-      { id: "food", kind: "read", config: { subject: "board" }, fields: ["food"], x: 40, y: 300 },
-      { id: "now", kind: "distance", config: { metric: "manhattan" }, x: 320, y: 100 },
-      { id: "before", kind: "distance", config: { metric: "manhattan" }, x: 320, y: 300 },
-      { id: "closer", kind: "subtract", config: {}, x: 560, y: 200 },
-      { id: "weight", kind: "constant", config: { value: 1.0 }, x: 320, y: 460 },
-      { id: "approach", kind: "multiply", config: {}, x: 780, y: 200 },
-      { id: "ate", kind: "read", config: { subject: "game" }, fields: ["ate"], x: 40, y: 520 },
-      { id: "foodValue", kind: "constant", config: { value: 1.0 }, x: 320, y: 620 },
-      { id: "nothing", kind: "constant", config: { value: 0.0 }, x: 320, y: 720 },
-      { id: "eatReward", kind: "if", config: {}, x: 560, y: 560 },
-      { id: "sum", kind: "add", config: {}, x: 1000, y: 380 },
-      { id: "out", kind: "reward", config: {}, x: 1220, y: 380 },
+      { id: "game", kind: "read", config: { subject: "game" }, fields: ["closingSteps", "ate"], x: 60, y: 90 },
+
+      // Approach: the steps closer, straight from the field.
+      { id: "approach", kind: "clamp", config: { min: -2, max: 2 }, x: 380, y: 90 },
+
+      // Eating: a flat point, only on the tick food was taken.
+      { id: "one", kind: "constant", config: { value: 1.0 }, x: 380, y: 300 },
+      { id: "zero", kind: "constant", config: { value: 0.0 }, x: 380, y: 400 },
+      { id: "eatPay", kind: "if", config: {}, x: 640, y: 250 },
+
+      // Sum, then keep the total inside the usual range.
+      { id: "sum", kind: "add", config: {}, x: 900, y: 180 },
+      { id: "final", kind: "clamp", config: { min: -2, max: 3 }, x: 1120, y: 180 },
+      { id: "out", kind: "reward", config: {}, x: 1340, y: 180 },
     ],
     edges: [
-      { from: "me", fromPort: "head", to: "now", toPort: "a" },
-      { from: "food", fromPort: "food", to: "now", toPort: "b" },
-      { from: "me", fromPort: "neck", to: "before", toPort: "a" },
-      { from: "food", fromPort: "food", to: "before", toPort: "b" },
-      { from: "before", fromPort: "value", to: "closer", toPort: "a" },
-      { from: "now", fromPort: "value", to: "closer", toPort: "b" },
-      { from: "closer", fromPort: "value", to: "approach", toPort: "in0" },
-      { from: "weight", fromPort: "value", to: "approach", toPort: "in1" },
-      { from: "ate", fromPort: "ate", to: "eatReward", toPort: "condition" },
-      { from: "foodValue", fromPort: "value", to: "eatReward", toPort: "then" },
-      { from: "nothing", fromPort: "value", to: "eatReward", toPort: "else" },
+      { from: "game", fromPort: "closingSteps", to: "approach", toPort: "a" },
+      { from: "game", fromPort: "ate", to: "eatPay", toPort: "condition" },
+      { from: "one", fromPort: "value", to: "eatPay", toPort: "then" },
+      { from: "zero", fromPort: "value", to: "eatPay", toPort: "else" },
       { from: "approach", fromPort: "value", to: "sum", toPort: "in0" },
-      { from: "eatReward", fromPort: "value", to: "sum", toPort: "in1" },
-      { from: "sum", fromPort: "value", to: "out", toPort: "value" },
+      { from: "eatPay", fromPort: "value", to: "sum", toPort: "in1" },
+      { from: "sum", fromPort: "value", to: "final", toPort: "a" },
+      { from: "final", fromPort: "value", to: "out", toPort: "value" },
     ],
   };
 }

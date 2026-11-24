@@ -257,7 +257,18 @@ async def _seed_reward_programs(session, admin: User) -> None:
 
     added = 0
     for name, description, blocks, edges in STARTER_PROGRAMS:
-        if name in by_name:
+        existing = by_name.get(name)
+        if existing is not None:
+            # Only the system's own copy is refreshed. If a shipped program turns out to be
+            # wrong (one did: it paid cumulative food instead of the per-tick event), the
+            # fix has to reach databases that already have the old row.
+            if existing.owner_id == system.id and (
+                existing.blocks != blocks or existing.edges != edges
+            ):
+                existing.blocks = blocks
+                existing.edges = edges
+                existing.description = description
+                log.info("updated the %s starter program", name)
             continue
         # A starter program has no model of its own; it is a library entry. Zero is not a
         # valid foreign key, so it attaches to the seeded sample model but is owned by the
