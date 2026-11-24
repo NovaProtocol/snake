@@ -107,6 +107,32 @@ live model, or a random one, reading the owner's reward settings:
 | `win` | bonus for filling the board |
 | `max_steps_without_food` | episode cap without progress |
 
+### Reward programs
+
+The fixed reward terms can be replaced with a **typed block graph** that computes the
+training reward. Each model can have its own, saved as private (only the owner sees it) or
+public (anyone can read it).
+
+Ports carry a type — number, position, true/false, or a list of areas — so a position
+cannot be wired into a multiplier and silently read as zero. Sources read the snake (length,
+head, tail, neck, food eaten, score, alive), the board (food position, size, tick, open
+areas) and the game (ticks since food, reachable cells, whether the tail is still reachable).
+Operators cover arithmetic, comparison, boolean logic, if/then/else, distance (Euclidean or
+Manhattan, and only the chosen one is computed), path finding, and counting open areas.
+Exactly one Reward block is allowed, and it is what the model is trained against.
+
+`neck` and "last move" are derived from the body — the cell behind the head — so nothing
+needs saving and it stays correct across a reset. A length-1 snake has no second cell, and
+that case falls back to the head rather than reading out of bounds.
+
+The editor shows the range your program actually produces on a live arena, and says that a
+reward is normally between -1 and 1. Nothing is capped: a program that returns 1000 still
+trains, it just drowns out every other term.
+
+Two presets ship: **Default** (progress toward food, plus a small per-tick cost) and
+**Early game** (pays for closing the distance to the food, measured against the previous
+cell, which teaches approach before survival).
+
 ### One runtime: jax-js
 
 Everything the browser does with a model runs on **jax-js**: training, arena play, matches

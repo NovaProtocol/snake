@@ -5,6 +5,7 @@ import { Login } from "./pages/Login";
 import { Models } from "./pages/Models";
 import { ModelDetail } from "./pages/ModelDetail";
 import { GraphBuilder } from "./pages/GraphBuilder";
+import { RewardBuilder } from "./pages/RewardBuilder";
 import { Train } from "./pages/Train";
 import { Play } from "./pages/Play";
 import { Matches } from "./pages/Matches";
@@ -57,6 +58,7 @@ export function App() {
           <Route path="/models/:id" element={<ModelDetail />} />
           <Route path="/models/:id/graph" element={<GraphBuilder />} />
           <Route path="/models/:id/train" element={<Train />} />
+          <Route path="/models/:id/reward" element={<RewardBuilder />} />
           <Route path="/play" element={<Play />} />
           <Route path="/matches" element={<Matches />} />
           <Route path="/leaderboard" element={<Leaderboard />} />

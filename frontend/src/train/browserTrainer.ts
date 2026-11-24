@@ -30,6 +30,8 @@ import {
 import { buildInputs } from "../game/observe.ts";
 import { createSolo } from "../game/spawn.ts";
 import { type Recording, Recorder } from "./recorder.ts";
+import { type RewardProgram, validateProgram } from "../reward/blocks.ts";
+import { evaluate as evaluateProgram } from "../reward/evaluate.ts";
 
 const { numpy: np, nn, grad, jit } = jax;
 
@@ -75,6 +77,11 @@ export interface TrainOptions {
   shouldStop?: () => boolean;
   /** Starting weights, e.g. from a downloaded checkpoint. */
   initial?: WeightTensor[];
+  /**
+   * A reward program. When present it replaces the built-in reward terms, so the owner can
+   * shape behaviour without editing the trainer.
+   */
+  program?: RewardProgram;
 }
 
 function flattenNested(value: any, out: Float32Array): Float32Array {
@@ -172,6 +179,7 @@ export class BrowserTrainer {
   ticksRun = 0;
   private rateStartedAt = performance.now();
   private onFrame?: (arena: ArenaState) => void;
+  private program?: RewardProgram;
   private gradient: (tree: any, feeds: Record<string, any>, target: any) => any;
 
   constructor(options: TrainOptions) {
@@ -183,6 +191,13 @@ export class BrowserTrainer {
     this.seed = options.seed ?? 42;
     this.baselineRate = options.baselineRate ?? 0.2;
     this.onFrame = options.onFrame;
+    if (options.program) {
+      const fatal = validateProgram(options.program).filter((issue) => issue.fatal);
+      if (fatal.length) {
+        throw new Error(`reward program: ${fatal[0].message}`);
+      }
+      this.program = options.program;
+    }
 
     this.shapes = shapeGraph(this.graph, this.width, this.height);
     this.specs = parameterSpecs(this.graph, this.shapes);
@@ -402,12 +417,23 @@ export class BrowserTrainer {
       const died = beforeAlive && !snake.alive;
       const won = snake.cells.length >= cells(arena);
 
-      let reward = this.rewards.step;
-      if (ate) reward += this.rewards.food;
-      if (died) reward += this.rewards.death;
-      if (won) reward += this.rewards.win;
-      reward += this.rewards.space * (reachableCells(arena, 0) / cells(arena));
-      if (snake.alive && !tailReachable(arena, 0)) reward += this.rewards.tail;
+      let reward: number;
+      if (this.program) {
+        // The owner's program decides the reward. `ticksSinceFood` is derived, not stored,
+        // so it stays correct across a reset.
+        reward = evaluateProgram(this.program, {
+          arena,
+          index: 0,
+          ticksSinceFood: sinceFood,
+        }).reward;
+      } else {
+        reward = this.rewards.step;
+        if (ate) reward += this.rewards.food;
+        if (died) reward += this.rewards.death;
+        if (won) reward += this.rewards.win;
+        reward += this.rewards.space * (reachableCells(arena, 0) / cells(arena));
+        if (snake.alive && !tailReachable(arena, 0)) reward += this.rewards.tail;
+      }
       rewards.push(reward);
 
       // One gradient step per tick: the log-probability of the move actually taken, scaled

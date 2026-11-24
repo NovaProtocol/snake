@@ -128,6 +128,35 @@ class ModelVersion(Base):
     model: Mapped[Model] = relationship(back_populates="versions")
 
 
+class RewardProgramRow(Base):
+    """A reward program: the block graph that produces the training reward.
+
+    Stored as JSON because the shape is defined by the client's block catalogue, and the
+    server only needs to store and hand it back. Two columns rather than one blob so a
+    program can be listed and copied without parsing.
+    """
+
+    __tablename__ = "reward_programs"
+    __table_args__ = (UniqueConstraint("model_id", name="uq_reward_program_model"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    owner_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(96), default="Untitled")
+    visibility: Mapped[str] = mapped_column(String(16), default="private")
+    description: Mapped[str] = mapped_column(Text, default="")
+    blocks: Mapped[list] = mapped_column(JSON, default=list)
+    edges: Mapped[list] = mapped_column(JSON, default=list)
+    date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+    date_modified: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+
 class TrainingJob(Base):
     __tablename__ = "training_jobs"
 

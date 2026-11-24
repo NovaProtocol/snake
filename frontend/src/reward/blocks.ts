@@ -1,0 +1,561 @@
+/* The block catalogue for reward programs.
+
+   A reward program is a small typed dataflow graph: blocks read the game, compute values,
+   and one terminal block produces the reward. The types exist so a beginner cannot wire a
+   position into a multiplier and get a silent zero.
+
+   Everything here is shared by the editor (to build the palette and validate wiring), the
+   evaluator (to compute), and the server (to check a saved program before training on it). */
+
+export type ValueType = "number" | "position" | "bool" | "areaList";
+
+export interface PortSpec {
+  name: string;
+  type: ValueType;
+  /** Optional ports may be left unconnected. */
+  optional?: boolean;
+  /** How the port reads in the inspector. */
+  label?: string;
+}
+
+export type BlockCategory = "source" | "math" | "logic" | "geometry" | "board" | "output";
+
+export interface BlockSpec {
+  kind: string;
+  label: string;
+  category: BlockCategory;
+  description: string;
+  inputs: PortSpec[];
+  outputs: PortSpec[];
+  /** Setting the user can change, surfaced in the inspector. */
+  settings?: Array<{
+    key: string;
+    label: string;
+    type: "select" | "number" | "text";
+    options?: Array<{ value: string; label: string }>;
+    default: string | number;
+    help?: string;
+  }>;
+  /** True when the user can add more inputs by wiring more edges (AND, OR, ...). */
+  variadic?: boolean;
+  /** Only one of these may exist in a program. */
+  terminal?: boolean;
+}
+
+/* Values a source can expose. Split by subject so the inspector can group them. */
+export const SNAKE_FIELDS = [
+  { key: "length", label: "Length", type: "number" as ValueType, help: "How many cells the snake occupies." },
+  { key: "head", label: "Head", type: "position" as ValueType, help: "Its current head cell." },
+  { key: "tail", label: "Tail", type: "position" as ValueType, help: "Its last cell. On a length-1 snake the tail is the head." },
+  { key: "neck", label: "Neck", type: "position" as ValueType, help: "The cell behind the head, which is where it was last tick. On a length-1 snake this falls back to the head." },
+  { key: "lastMove", label: "Last move", type: "position" as ValueType, help: "Same cell as Neck: the position the head occupied on the previous tick." },
+  { key: "foodEaten", label: "Food eaten", type: "number" as ValueType },
+  { key: "score", label: "Score", type: "number" as ValueType },
+  { key: "alive", label: "Alive", type: "bool" as ValueType },
+];
+
+export const BOARD_FIELDS = [
+  { key: "food", label: "Food position", type: "position" as ValueType, help: "Where the food is. A position with no food on the board reads as (-1, -1)." },
+  { key: "width", label: "Width", type: "number" as ValueType },
+  { key: "height", label: "Height", type: "number" as ValueType },
+  { key: "cells", label: "Total cells", type: "number" as ValueType },
+  { key: "ticks", label: "Tick", type: "number" as ValueType, help: "Ticks elapsed this episode." },
+  { key: "areas", label: "Open areas", type: "areaList" as ValueType, help: "Regions of empty space, found by flood fill from the head. One region is normal; two or more means the snake has cut the board in half." },
+];
+
+export const GAME_FIELDS = [
+  { key: "ticksSinceFood", label: "Ticks since food", type: "number" as ValueType, help: "How long since the snake last ate." },
+  { key: "reachable", label: "Reachable cells", type: "number" as ValueType, help: "Cells the head can still flood-fill to." },
+  { key: "reachableRatio", label: "Reachable fraction", type: "number" as ValueType, help: "Reachable cells divided by the board size, between 0 and 1." },
+  { key: "tailReachable", label: "Can reach tail", type: "bool" as ValueType, help: "False once the snake has sealed itself into a pocket it cannot escape." },
+];
+
+export const SUBJECTS = [
+  { key: "mine", label: "My snake", fields: SNAKE_FIELDS },
+  { key: "enemy", label: "Enemy snake", fields: SNAKE_FIELDS },
+  { key: "board", label: "Board", fields: BOARD_FIELDS },
+  { key: "game", label: "Game", fields: GAME_FIELDS },
+] as const;
+
+export type Subject = (typeof SUBJECTS)[number]["key"];
+
+export const BLOCKS: BlockSpec[] = [
+  /* ---- sources ---- */
+  {
+    kind: "read",
+    label: "Read",
+    category: "source",
+    description:
+      "Read a value from the game. Pick the subject, then tick the fields you want; each one becomes an output.",
+    inputs: [],
+    outputs: [],
+    settings: [
+      {
+        key: "subject",
+        label: "Subject",
+        type: "select",
+        options: SUBJECTS.map((s) => ({ value: s.key, label: s.label })),
+        default: "mine",
+      },
+    ],
+  },
+  {
+    kind: "constant",
+    label: "Constant",
+    category: "source",
+    description: "A fixed number you supply.",
+    inputs: [],
+    outputs: [{ name: "value", type: "number" }],
+    settings: [
+      { key: "value", label: "Value", type: "number", default: 0 },
+    ],
+  },
+  {
+    kind: "position",
+    label: "Position",
+    category: "source",
+    description: "A fixed board cell, as x and y.",
+    inputs: [],
+    outputs: [{ name: "value", type: "position" }],
+    settings: [
+      { key: "x", label: "x", type: "number", default: 0 },
+      { key: "y", label: "y", type: "number", default: 0 },
+    ],
+  },
+
+  /* ---- math ---- */
+  {
+    kind: "add",
+    label: "Add",
+    category: "math",
+    description: "Sum of every number wired in. With one input it passes the value through.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+    variadic: true,
+  },
+  {
+    kind: "subtract",
+    label: "Subtract",
+    category: "math",
+    description: "First number minus the second.",
+    inputs: [
+      { name: "a", type: "number" },
+      { name: "b", type: "number" },
+    ],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "multiply",
+    label: "Multiply",
+    category: "math",
+    description: "Product of every number wired in. Useful for scaling a signal by a weight.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+    variadic: true,
+  },
+  {
+    kind: "divide",
+    label: "Divide",
+    category: "math",
+    description: "First number divided by the second. Division by zero yields zero rather than infinity.",
+    inputs: [
+      { name: "a", type: "number" },
+      { name: "b", type: "number" },
+    ],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "abs",
+    label: "Absolute",
+    category: "math",
+    description: "Drops the sign.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "clamp",
+    label: "Clamp",
+    category: "math",
+    description: "Keeps a number inside a range. Handy for stopping one term from dominating.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+    settings: [
+      { key: "min", label: "Minimum", type: "number", default: -1 },
+      { key: "max", label: "Maximum", type: "number", default: 1 },
+    ],
+  },
+
+  /* ---- comparison ---- */
+  {
+    kind: "compare",
+    label: "Compare",
+    category: "logic",
+    description: "Compare two numbers. Choose the comparison in the settings.",
+    inputs: [
+      { name: "a", type: "number" },
+      { name: "b", type: "number" },
+    ],
+    outputs: [{ name: "value", type: "bool" }],
+    settings: [
+      {
+        key: "op",
+        label: "Comparison",
+        type: "select",
+        options: [
+          { value: "lt", label: "less than" },
+          { value: "lte", label: "less than or equal" },
+          { value: "gt", label: "greater than" },
+          { value: "gte", label: "greater than or equal" },
+          { value: "eq", label: "equal" },
+          { value: "neq", label: "not equal" },
+        ],
+        default: "gt",
+      },
+    ],
+  },
+
+  /* ---- logic ---- */
+  {
+    kind: "and",
+    label: "AND",
+    category: "logic",
+    description: "True only when every input is true. Wire more inputs to add more conditions.",
+    inputs: [{ name: "a", type: "bool" }],
+    outputs: [{ name: "value", type: "bool" }],
+    variadic: true,
+  },
+  {
+    kind: "or",
+    label: "OR",
+    category: "logic",
+    description: "True when any input is true. Wire more inputs to add more conditions.",
+    inputs: [{ name: "a", type: "bool" }],
+    outputs: [{ name: "value", type: "bool" }],
+    variadic: true,
+  },
+  {
+    kind: "not",
+    label: "NOT",
+    category: "logic",
+    description: "Inverts a true or false.",
+    inputs: [{ name: "a", type: "bool" }],
+    outputs: [{ name: "value", type: "bool" }],
+  },
+  {
+    kind: "if",
+    label: "If / Then / Else",
+    category: "logic",
+    description:
+      "When the condition is true the result is the `then` value, otherwise the `else` value.",
+    inputs: [
+      { name: "condition", type: "bool" },
+      { name: "then", type: "number" },
+      { name: "else", type: "number", optional: true },
+    ],
+    outputs: [{ name: "value", type: "number" }],
+  },
+
+  /* ---- geometry ---- */
+  {
+    kind: "distance",
+    label: "Distance",
+    category: "geometry",
+    description:
+      "How far apart two cells are. Choose Euclidean (straight line) or Manhattan (grid steps); only the one you choose is computed.",
+    inputs: [
+      { name: "a", type: "position" },
+      { name: "b", type: "position" },
+    ],
+    outputs: [{ name: "value", type: "number" }],
+    settings: [
+      {
+        key: "metric",
+        label: "Metric",
+        type: "select",
+        options: [
+          { value: "manhattan", label: "Manhattan (grid steps)" },
+          { value: "euclidean", label: "Euclidean (straight line)" },
+        ],
+        default: "manhattan",
+      },
+    ],
+  },
+  {
+    kind: "path",
+    label: "Path",
+    category: "geometry",
+    description:
+      "Follows the board from one cell to another. `distance` is the number of steps along the shortest open path; `reachable` says whether a path exists at all.",
+    inputs: [
+      { name: "from", type: "position" },
+      { name: "to", type: "position" },
+    ],
+    outputs: [
+      { name: "distance", type: "number" },
+      { name: "reachable", type: "bool" },
+    ],
+  },
+
+  /* ---- board ---- */
+  {
+    kind: "countAreas",
+    label: "Count open areas",
+    category: "board",
+    description:
+      "Counts the separate regions of empty space. The snake's head is always inside one of them, so more than one means the board has been cut off.",
+    inputs: [{ name: "areas", type: "areaList" }],
+    outputs: [{ name: "count", type: "number" }],
+  },
+
+  /* ---- output ---- */
+  {
+    kind: "reward",
+    label: "Reward",
+    category: "output",
+    description:
+      "The number the model is trained against. Positive rewards the move, negative punishes it. Exactly one is allowed.",
+    inputs: [{ name: "value", type: "number" }],
+    outputs: [],
+    terminal: true,
+  },
+];
+
+export const BLOCK_BY_KIND = new Map(BLOCKS.map((block) => [block.kind, block]));
+
+/** Fields available for the subject a `read` block is set to. */
+export function fieldsFor(subject: string) {
+  return SUBJECTS.find((item) => item.key === subject)?.fields ?? [];
+}
+
+export interface BlockInstance {
+  id: string;
+  kind: string;
+  config: Record<string, unknown>;
+  /** Which fields a `read` block exposes: field key -> output name. */
+  fields?: string[];
+  /** Position on the canvas. */
+  x?: number;
+  y?: number;
+}
+
+export interface ProgramEdge {
+  from: string;
+  /** Output port name on the source block. */
+  fromPort: string;
+  to: string;
+  /** Input port name on the target block. */
+  toPort: string;
+}
+
+export interface RewardProgram {
+  version: number;
+  name: string;
+  visibility: "private" | "public";
+  description?: string;
+  blocks: BlockInstance[];
+  edges: ProgramEdge[];
+}
+
+/* ---------------- typing ---------------- */
+
+/** The output ports a block exposes, which depends on its settings. */
+export function outputsOf(block: BlockInstance): PortSpec[] {
+  const spec = BLOCK_BY_KIND.get(block.kind);
+  if (!spec) return [];
+  if (block.kind === "read") {
+    const fields = block.fields ?? [];
+    return fields.map((key) => {
+      const field = fieldsFor(String(block.config.subject ?? "mine")).find(
+        (item) => item.key === key,
+      );
+      return {
+        name: key,
+        type: (field?.type ?? "number") as ValueType,
+        label: field?.label ?? key,
+      };
+    });
+  }
+  return spec.outputs;
+}
+
+/** The input ports a block exposes. Variadic blocks grow with their edges. */
+export function inputsOf(block: BlockInstance, edges: ProgramEdge[]): PortSpec[] {
+  const spec = BLOCK_BY_KIND.get(block.kind);
+  if (!spec) return [];
+  if (!spec.variadic) return spec.inputs;
+
+  const wired = edges.filter((edge) => edge.to === block.id).length;
+  // One spare port so there is always somewhere to connect.
+  const count = Math.max(spec.inputs.length, wired + 1);
+  return Array.from({ length: count }, (_, index) => ({
+    name: `in${index}`,
+    type: spec.inputs[0].type,
+    label: `${index + 1}`,
+  }));
+}
+
+export interface ProgramIssue {
+  blockId: string | null;
+  message: string;
+  fatal: boolean;
+}
+
+/** Check the wiring. Fatal issues stop training; warnings are advice. */
+export function validateProgram(program: RewardProgram): ProgramIssue[] {
+  const issues: ProgramIssue[] = [];
+  const blocks = new Map(program.blocks.map((block) => [block.id, block]));
+
+  const terminals = program.blocks.filter(
+    (block) => BLOCK_BY_KIND.get(block.kind)?.terminal,
+  );
+  if (terminals.length === 0) {
+    issues.push({ blockId: null, message: "Add a Reward block: nothing is being produced.", fatal: true });
+  }
+  if (terminals.length > 1) {
+    issues.push({
+      blockId: terminals[1].id,
+      message: "Only one Reward block is allowed. Remove the extra one.",
+      fatal: true,
+    });
+  }
+
+  for (const edge of program.edges) {
+    const from = blocks.get(edge.from);
+    const to = blocks.get(edge.to);
+    if (!from || !to) {
+      issues.push({ blockId: edge.from, message: "An edge points at a block that no longer exists.", fatal: true });
+      continue;
+    }
+    const out = outputsOf(from).find((port) => port.name === edge.fromPort);
+    const inp = inputsOf(to, program.edges).find((port) => port.name === edge.toPort);
+    if (!out) {
+      issues.push({ blockId: from.id, message: `Output "${edge.fromPort}" is not available on that block.`, fatal: true });
+      continue;
+    }
+    if (!inp) {
+      issues.push({ blockId: to.id, message: `Input "${edge.toPort}" is not available on that block.`, fatal: true });
+      continue;
+    }
+    if (out.type !== inp.type) {
+      issues.push({
+        blockId: to.id,
+        message: `Cannot connect ${out.type} into ${inp.type}.`,
+        fatal: true,
+      });
+    }
+  }
+
+  for (const block of program.blocks) {
+    const spec = BLOCK_BY_KIND.get(block.kind);
+    if (!spec) {
+      issues.push({ blockId: block.id, message: `Unknown block type "${block.kind}".`, fatal: true });
+      continue;
+    }
+    for (const port of inputsOf(block, program.edges)) {
+      if (port.optional) continue;
+      const connected = program.edges.some(
+        (edge) => edge.to === block.id && edge.toPort === port.name,
+      );
+      // A variadic block always shows one spare port so there is somewhere to connect.
+      // That spare is not an error, only the ports actually wired into it matter.
+      if (!connected && spec.variadic && port.name.startsWith("in")) continue;
+      if (!connected) {
+        issues.push({
+          blockId: block.id,
+          message: `${spec.label}: ${port.label ?? port.name} is not connected.`,
+          fatal: true,
+        });
+      }
+    }
+    if (block.kind === "read" && !(block.fields ?? []).length) {
+      issues.push({
+        blockId: block.id,
+        message: "Read: tick at least one field to give it an output.",
+        fatal: true,
+      });
+    }
+  }
+
+  return issues;
+}
+
+/* ---------------- presets ---------------- */
+
+/** A general-purpose program: eat, survive, and do not trap yourself. */
+export function defaultProgram(): RewardProgram {
+  return {
+    version: 1,
+    name: "Default",
+    visibility: "private",
+    description:
+      "Rewards progress toward food, punishes death, and charges a small amount per tick so circling costs something.",
+    blocks: [
+      { id: "me", kind: "read", config: { subject: "mine" }, fields: ["head", "alive"], x: 40, y: 80 },
+      { id: "food", kind: "read", config: { subject: "board" }, fields: ["food"], x: 40, y: 260 },
+      { id: "dist", kind: "distance", config: { metric: "manhattan" }, x: 300, y: 160 },
+      { id: "eaten", kind: "read", config: { subject: "mine" }, fields: ["foodEaten"], x: 40, y: 400 },
+      { id: "scale", kind: "constant", config: { value: 1.0 }, x: 300, y: 400 },
+      { id: "foodReward", kind: "multiply", config: {}, x: 520, y: 400 },
+      { id: "tickCost", kind: "constant", config: { value: -0.01 }, x: 300, y: 520 },
+      { id: "sum", kind: "add", config: {}, x: 760, y: 300 },
+      { id: "out", kind: "reward", config: {}, x: 980, y: 300 },
+    ],
+    edges: [
+      { from: "me", fromPort: "head", to: "dist", toPort: "a" },
+      { from: "food", fromPort: "food", to: "dist", toPort: "b" },
+      { from: "eaten", fromPort: "foodEaten", to: "foodReward", toPort: "in0" },
+      { from: "scale", fromPort: "value", to: "foodReward", toPort: "in1" },
+      { from: "foodReward", fromPort: "value", to: "sum", toPort: "in0" },
+      { from: "tickCost", fromPort: "value", to: "sum", toPort: "in1" },
+      { from: "sum", fromPort: "value", to: "out", toPort: "value" },
+    ],
+  };
+}
+
+/** Early game: pay for closing the gap to the food, measured against the previous cell. */
+export function earlyGameProgram(): RewardProgram {
+  return {
+    version: 1,
+    name: "Early game",
+    visibility: "private",
+    description:
+      "Rewards every step that brings the head closer to the food than it was last tick, so the snake learns to approach before it learns to survive.",
+    blocks: [
+      { id: "me", kind: "read", config: { subject: "mine" }, fields: ["head", "neck", "alive"], x: 40, y: 80 },
+      { id: "food", kind: "read", config: { subject: "board" }, fields: ["food"], x: 40, y: 300 },
+      { id: "now", kind: "distance", config: { metric: "manhattan" }, x: 320, y: 100 },
+      { id: "before", kind: "distance", config: { metric: "manhattan" }, x: 320, y: 300 },
+      { id: "closer", kind: "subtract", config: {}, x: 560, y: 200 },
+      { id: "weight", kind: "constant", config: { value: 0.5 }, x: 320, y: 460 },
+      { id: "approach", kind: "multiply", config: {}, x: 780, y: 200 },
+      { id: "eaten", kind: "read", config: { subject: "mine" }, fields: ["foodEaten"], x: 40, y: 520 },
+      { id: "foodValue", kind: "constant", config: { value: 1.0 }, x: 320, y: 620 },
+      { id: "eatReward", kind: "multiply", config: {}, x: 560, y: 560 },
+      { id: "sum", kind: "add", config: {}, x: 1000, y: 380 },
+      { id: "out", kind: "reward", config: {}, x: 1220, y: 380 },
+    ],
+    edges: [
+      { from: "me", fromPort: "head", to: "now", toPort: "a" },
+      { from: "food", fromPort: "food", to: "now", toPort: "b" },
+      { from: "me", fromPort: "neck", to: "before", toPort: "a" },
+      { from: "food", fromPort: "food", to: "before", toPort: "b" },
+      { from: "before", fromPort: "value", to: "closer", toPort: "a" },
+      { from: "now", fromPort: "value", to: "closer", toPort: "b" },
+      { from: "closer", fromPort: "value", to: "approach", toPort: "in0" },
+      { from: "weight", fromPort: "value", to: "approach", toPort: "in1" },
+      { from: "eaten", fromPort: "foodEaten", to: "eatReward", toPort: "in0" },
+      { from: "foodValue", fromPort: "value", to: "eatReward", toPort: "in1" },
+      { from: "approach", fromPort: "value", to: "sum", toPort: "in0" },
+      { from: "eatReward", fromPort: "value", to: "sum", toPort: "in1" },
+      { from: "sum", fromPort: "value", to: "out", toPort: "value" },
+    ],
+  };
+}
+
+export const PRESETS: Record<string, { label: string; build: () => RewardProgram }> = {
+  default: { label: "Default", build: defaultProgram },
+  early: { label: "Early game", build: earlyGameProgram },
+};
+
+/** The range a reward is expected to sit in. Shown to the user, not enforced. */
+export const EXPECTED_REWARD_RANGE = { low: -1, high: 1 };

@@ -528,3 +528,102 @@ canvas.legend {
 .react-flow .graph-node .react-flow__handle-right {
   right: -8px;
 }
+
+/* ---- reward program editor ---- */
+
+.reward-layout {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr) 300px;
+  gap: 0.75rem;
+  align-items: start;
+}
+
+.reward-palette {
+  max-height: 620px;
+  overflow: auto;
+}
+
+.reward-node {
+  background: #101010;
+  border-radius: 4px;
+  min-width: 170px;
+  font-size: 0.7rem;
+}
+
+.reward-node__title {
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--line-strong);
+  display: flex;
+  justify-content: space-between;
+  gap: 0.4rem;
+  background: #171717;
+}
+
+.reward-node__subject {
+  color: var(--muted);
+  font-size: 0.65rem;
+}
+
+.reward-node__ports {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+  padding: 0.35rem 0.5rem 0.45rem;
+}
+
+.reward-port {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  position: relative;
+  padding: 0.1rem 0;
+  white-space: nowrap;
+}
+
+.reward-port--in {
+  justify-content: flex-start;
+  padding-left: 0.4rem;
+}
+
+.reward-port--out {
+  justify-content: flex-end;
+  padding-right: 0.4rem;
+}
+
+.reward-port em {
+  font-style: normal;
+  font-size: 0.6rem;
+  opacity: 0.8;
+}
+
+/* The handle needs to sit on the node edge, not inside the flow. */
+.reward-port .react-flow__handle {
+  width: 9px;
+  height: 9px;
+  border: 1px solid #000;
+}
+
+.reward-port--in .react-flow__handle {
+  left: -0.55rem;
+}
+
+.reward-port--out .react-flow__handle {
+  right: -0.55rem;
+}
+
+/* A link that should read as a button. */
+a.button {
+  display: inline-block;
+  font: inherit;
+  padding: 0.4rem 0.8rem;
+  background: #1a1a1a;
+  color: var(--fg);
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  text-decoration: none;
+  font-size: 0.75rem;
+}
+
+a.button:hover {
+  background: #222;
+}

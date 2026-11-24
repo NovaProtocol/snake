@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { api, type ModelSummary, type Rewards } from "../api";
 import { Board } from "../components/Board";
 import { Timeline } from "../components/Timeline";
@@ -30,6 +30,8 @@ export function Train() {
   const [episodesDone, setEpisodesDone] = useState(0);
   // Training-only diagnostic: how fast this machine simulates ticks. Never sent anywhere.
   const [tps, setTps] = useState(0);
+  const [programName, setProgramName] = useState<string | null>(null);
+  const program = useRef<import("../reward/blocks").RewardProgram | null>(null);
   const [history, setHistory] = useState<
     Array<{ length: number; food: number; ticks: number; result: string }>
   >([]);
@@ -54,6 +56,19 @@ export function Train() {
     api
       .rewards(modelId)
       .then(setRewards)
+      .catch(() => undefined);
+    // A reward program, when present, takes over from the fixed terms.
+    fetch(`/api/models/${modelId}/reward-program`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body) => {
+        if (body?.program) {
+          program.current = body.program;
+          setProgramName(body.program.name ?? "custom");
+        } else {
+          program.current = null;
+          setProgramName(null);
+        }
+      })
       .catch(() => undefined);
   }, [modelId, refresh]);
 
@@ -85,6 +100,7 @@ export function Train() {
         height: detail.training?.board?.height ?? 20,
         initial: saved?.tensors.length ? saved.tensors : undefined,
         seed: Math.floor(Math.random() * 100000),
+        program: program.current ?? undefined,
         onFrame: (current) => {
           setArena({ ...current });
           // Cheap enough at the paint rate, and it proves the run is moving before the
@@ -362,7 +378,18 @@ export function Train() {
       </section>
 
       <section className="panel">
-        <h2>Rewards and penalties</h2>
+        <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
+          <h2 style={{ margin: 0 }}>Rewards and penalties</h2>
+          <Link to={`/app/models/${modelId}/reward`} className="button small">
+            Build a reward program
+          </Link>
+        </div>
+        {programName ? (
+          <p className="muted" style={{ fontSize: "0.75rem", marginTop: 0 }}>
+            A reward program (<strong>{programName}</strong>) is in use. It replaces the
+            numbers below.
+          </p>
+        ) : null}
         {!rewards ? (
           <p className="muted">Loading…</p>
         ) : (
