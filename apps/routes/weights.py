@@ -144,6 +144,16 @@ async def upload_weights(
     }
 
 
+def _torch_state_file(model_id: int):
+    """The compiled torch state file, which only the worker writes.
+
+    Referenced here so a reset can delete it. The web image never reads or writes it.
+    """
+    from pathlib import Path
+
+    return Path(get_config().data_dir) / "models" / str(model_id) / "training" / "model.state.pt"
+
+
 def _weights_file(model_id: int):
     """Where browser-trained weights wait for the worker, as JSON.
 
@@ -222,7 +232,6 @@ async def download_weights(
     ).scalar_one_or_none()
 
     source = _weights_file(model.id)
-    state_source = _state_file(model.id)
 
     if not source.is_file():
         # Nothing trained in the browser yet. Fall back to what the worker can tell us
@@ -279,11 +288,13 @@ async def reset_weights(
     if model.owner_id != user.id and user.role != "admin":
         raise HTTPException(status_code=403, detail="That model belongs to another account")
 
-    target = _state_file(model.id)
+    # Clear both the browser handoff and the compiled torch state, so a reset really does
+    # start over rather than leaving a compiled artifact holding the old numbers.
     removed = False
-    if target.is_file():
-        target.unlink()
-        removed = True
+    for path in (_weights_file(model.id), _torch_state_file(model.id)):
+        if path.is_file():
+            path.unlink()
+            removed = True
 
     version = (
         await db.execute(
