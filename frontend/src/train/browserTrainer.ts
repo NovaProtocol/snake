@@ -266,6 +266,14 @@ export class BrowserTrainer {
     return { values, ids };
   }
 
+  /** Hand the thread back so the page can paint and process clicks.
+
+   `setTimeout(0)` is used rather than a microtask: microtasks run before the next frame, so
+   awaiting one would not let the browser render anything. */
+  private static release(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
   async runEpisode(): Promise<EpisodeStats> {
     const arena = createSolo(this.width, this.height, (this.seed + this.episode * 104729) >>> 0);
     this.lastArena = arena;
@@ -279,7 +287,19 @@ export class BrowserTrainer {
     let sinceFood = 0;
     let starved = false;
 
+    // A single tick is a few milliseconds, so yielding on a time budget keeps every
+    // uninterrupted block inside one frame without paying a timer per tick.
+    let lastYield = performance.now();
+    let lastPaint = 0;
+    const FRAME_BUDGET_MS = 8;
+    const PAINT_INTERVAL_MS = 50;
+
     while (!arena.done) {
+      if (performance.now() - lastYield >= FRAME_BUDGET_MS) {
+        await BrowserTrainer.release();
+        lastYield = performance.now();
+      }
+
       const { values } = this.feeds(arena, 0);
       const tree = this.tree();
       const scoresTensor = forward(this.graph, this.shapes, tree, values, this.order);
@@ -312,7 +332,12 @@ export class BrowserTrainer {
       const beforeAlive = arena.snakes[0].alive;
       resolveTick(arena, [legal[pick]]);
       recorder.push(arena, [legal[pick]]);
-      this.onFrame?.(arena);
+      // Throttled: the canvas is redrawn about 20 times a second regardless, and a React
+      // state update per tick was most of the cost of a run.
+      if (performance.now() - lastPaint >= PAINT_INTERVAL_MS) {
+        lastPaint = performance.now();
+        this.onFrame?.(arena);
+      }
 
       const snake = arena.snakes[0];
       const ate = snake.foodEaten > beforeFood;

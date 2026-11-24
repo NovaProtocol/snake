@@ -83,14 +83,22 @@ export function Train() {
         height: detail.training?.board?.height ?? 20,
         initial: saved?.tensors.length ? saved.tensors : undefined,
         seed: Math.floor(Math.random() * 100000),
-        onFrame: (current) => setArena({ ...current }),
+        onFrame: (current) => {
+          setArena({ ...current });
+          // Cheap enough at the paint rate, and it proves the run is moving before the
+          // first episode has finished.
+          setStatus(
+            `episode ${episodesDone + 1} · tick ${current.ticks} · ` +
+              `length ${current.snakes[0]?.cells.length ?? 0}`,
+          );
+        },
       });
       trainer.current = instance;
       stopped.current = false;
       setRunning(true);
       setRecording(null);
       setStatus(
-        saved
+        saved && saved.episodes > 0
           ? `continuing from ${saved.episodes} saved episode(s)`
           : "starting from fresh weights",
       );
