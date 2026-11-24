@@ -68,3 +68,16 @@ export async function uploadWeights(
   }
   return body;
 }
+
+/** Throw away the stored weights so the model starts from a fresh initialisation. */
+export async function resetWeights(
+  modelId: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; removed: boolean }> {
+  const response = await fetchImpl(`/api/models/${modelId}/weights`, { method: "DELETE" });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(body.error ?? `reset failed (${response.status})`);
+  }
+  return body;
+}

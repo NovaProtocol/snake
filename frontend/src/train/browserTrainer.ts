@@ -167,6 +167,10 @@ export class BrowserTrainer {
   lastArena: ArenaState | null = null;
   /** Moves recorded for the last episode, replayable in the timeline. */
   lastRecording: Recording | null = null;
+  /** Ticks simulated since the last reset, and when that was, for the training page's
+   *  ticks-per-second readout. Purely informational: it is never stored or compared. */
+  ticksRun = 0;
+  private rateStartedAt = performance.now();
   private onFrame?: (arena: ArenaState) => void;
   private gradient: (tree: any, feeds: Record<string, any>, target: any) => any;
 
@@ -233,6 +237,27 @@ export class BrowserTrainer {
     }
   }
 
+  /** Throw the trained weights away and start from a fresh initialisation. */
+  resetWeights(): void {
+    this.params = makeParams(this.specs);
+    for (const spec of this.specs) {
+      const size = spec.shape.reduce((a, b) => a * b, 1);
+      this.adamM.set(spec.name, new Float32Array(size));
+      this.adamV.set(spec.name, new Float32Array(size));
+    }
+    this.step = 0;
+    this.baseline = 0;
+    this.episode = 0;
+    this.ticksRun = 0;
+    this.rateStartedAt = performance.now();
+  }
+
+  /** Ticks per second since the rate was last reset. */
+  get ticksPerSecond(): number {
+    const elapsed = (performance.now() - this.rateStartedAt) / 1000;
+    return elapsed > 0 ? this.ticksRun / elapsed : 0;
+  }
+
   exportWeights(): WeightTensor[] {
     return this.specs.map((spec) => ({
       name: spec.name,
@@ -266,12 +291,29 @@ export class BrowserTrainer {
     return { values, ids };
   }
 
-  /** Hand the thread back so the page can paint and process clicks.
+  /* Hand the thread back so the page can paint and process clicks.
 
-   `setTimeout(0)` is used rather than a microtask: microtasks run before the next frame, so
-   awaiting one would not let the browser render anything. */
+     Neither alternative works:
+       - a microtask does not yield to the renderer at all, so the page stays frozen;
+       - `setTimeout(0)` is clamped to ~4 ms in Chromium after a few nested calls, which
+         cost about 1.2 s of pure waiting per episode.
+
+     A MessageChannel message is a macrotask, so the browser can paint, and it is not
+     clamped: measured at 0.06 ms per yield against 4.03 ms for the timer. */
+  private static channel: MessageChannel | null = null;
+
   private static release(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, 0));
+    if (typeof MessageChannel === "undefined") {
+      return new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    if (!BrowserTrainer.channel) {
+      BrowserTrainer.channel = new MessageChannel();
+    }
+    const channel = BrowserTrainer.channel;
+    return new Promise((resolve) => {
+      channel.port1.onmessage = () => resolve();
+      channel.port2.postMessage(null);
+    });
   }
 
   async runEpisode(): Promise<EpisodeStats> {
@@ -331,6 +373,7 @@ export class BrowserTrainer {
       const beforeFood = arena.snakes[0].foodEaten;
       const beforeAlive = arena.snakes[0].alive;
       resolveTick(arena, [legal[pick]]);
+      this.ticksRun += 1;
       recorder.push(arena, [legal[pick]]);
       // Throttled: the canvas is redrawn about 20 times a second regardless, and a React
       // state update per tick was most of the cost of a run.

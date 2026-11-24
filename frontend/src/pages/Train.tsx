@@ -5,7 +5,7 @@ import { Board } from "../components/Board";
 import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { BrowserTrainer } from "../train/browserTrainer";
-import { fetchWeights, uploadWeights } from "../train/weights";
+import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import type { ArenaState } from "../game/engine";
 
 /* Training page.
@@ -28,6 +28,8 @@ export function Train() {
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [episodesDone, setEpisodesDone] = useState(0);
+  // Training-only diagnostic: how fast this machine simulates ticks. Never sent anywhere.
+  const [tps, setTps] = useState(0);
   const [history, setHistory] = useState<
     Array<{ length: number; food: number; ticks: number; result: string }>
   >([]);
@@ -91,12 +93,14 @@ export function Train() {
             `episode ${episodesDone + 1} · tick ${current.ticks} · ` +
               `length ${current.snakes[0]?.cells.length ?? 0}`,
           );
+          setTps(instance.ticksPerSecond);
         },
       });
       trainer.current = instance;
       stopped.current = false;
       setRunning(true);
       setRecording(null);
+      setTps(0);
       setStatus(
         saved && saved.episodes > 0
           ? `continuing from ${saved.episodes} saved episode(s)`
@@ -154,6 +158,26 @@ export function Train() {
     stopped.current = true;
     setStatus("stopping after this episode…");
   }, []);
+
+  const [resetBusy, setResetBusy] = useState(false);
+  const reset = useCallback(async () => {
+    setResetBusy(true);
+    setError(null);
+    try {
+      await resetWeights(modelId);
+      trainer.current?.resetWeights();
+      setEpisodesDone(0);
+      setHistory([]);
+      setRecording(null);
+      setTps(0);
+      setStatus("weights reset - the next session starts from scratch");
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setResetBusy(false);
+    }
+  }, [modelId, refresh]);
 
   const [uploading, setUploading] = useState(false);
   const save = useCallback(async () => {
@@ -256,6 +280,14 @@ export function Train() {
             <button onClick={() => void save()} disabled={uploading || episodesDone === 0}>
               {uploading ? "Uploading…" : "Save weights to server"}
             </button>
+            <button
+              className="danger"
+              onClick={() => void reset()}
+              disabled={resetBusy || running}
+              title="Discard the trained weights and start again from a fresh initialisation"
+            >
+              {resetBusy ? "Resetting…" : "Reset model"}
+            </button>
           </div>
 
           {status ? (
@@ -279,6 +311,9 @@ export function Train() {
                 avg food <strong>{average.toFixed(2)}</strong>
               </span>
             ) : null}
+            <span title="Simulated ticks per second on this machine, for this page only">
+              speed <strong>{tps > 0 ? `${tps.toFixed(0)} tps` : "-"}</strong>
+            </span>
           </div>
 
           {/* Autosaved every 30 s while a session is going, so this survives a reload. */}

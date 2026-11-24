@@ -244,3 +244,49 @@ async def download_weights(
         "episodes": int(meta.get("episodes", 0) or 0),
         "version": version.version if version else 0,
     }
+
+
+@router.delete("/{model_id}/weights")
+async def reset_weights(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Discard the trained weights so the model starts fresh.
+
+    The stored state file is removed rather than overwritten with zeros: the next compile
+    then creates a genuinely new initialisation, which is what "reset" has to mean for the
+    client trainer too. The compiled artifact is marked stale so nothing keeps serving the
+    old numbers.
+    """
+    model = await db.get(Model, model_id)
+    if model is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+    if model.owner_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="That model belongs to another account")
+
+    target = _state_file(model.id)
+    removed = False
+    if target.is_file():
+        target.unlink()
+        removed = True
+
+    version = (
+        await db.execute(
+            select(ModelVersion).where(
+                ModelVersion.model_id == model.id, ModelVersion.kind == "training"
+            )
+        )
+    ).scalar_one_or_none()
+    if version is not None:
+        version.status = "pending"
+        version.state_path = None
+        version.error = None
+        metrics = dict(version.metrics or {})
+        # The curve described the weights that just went away.
+        metrics.pop("series", None)
+        metrics.pop("client_training", None)
+        version.metrics = metrics
+        await db.commit()
+
+    return {"ok": True, "removed": removed, "message": "weights reset to a fresh start"}
