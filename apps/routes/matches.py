@@ -10,10 +10,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.inference_server import FairTickRunner, OnnxPolicy
 from shared.auth import require_admin, require_user
 from shared.db import get_db, session_factory
-from shared.engine.spawn import create_versus
 from shared.models import GlobalSetting, Match, Model, ModelVersion, Tournament, TournamentEntry, User, utcnow
 
 router = APIRouter(prefix="/api", tags=["matches"])
@@ -78,102 +76,6 @@ def _check_frame(version: ModelVersion, width: int, height: int) -> None:
         )
 
 
-async def run_match_execution(match_id: int) -> None:
-    """Background task: play two rounds and stream frames into LIVE."""
-    async with session_factory()() as db:
-        match = await db.get(Match, match_id)
-        if match is None:
-            return
-        settings = await _settings(db)
-        try:
-            live_a = await _live_version(db, match.model_a_id)
-            live_b = await _live_version(db, match.model_b_id)
-            # Reject an impossible pairing before the arena runs.
-            _check_frame(live_a, match.board_w, match.board_h)
-            _check_frame(live_b, match.board_w, match.board_h)
-        except HTTPException as exc:
-            match.status = "failed"
-            match.error = str(exc.detail)
-            match.date_finished = utcnow()
-            await db.commit()
-            return
-
-        match.status = "running"
-        await db.commit()
-
-        frames: list[dict[str, Any]] = LIVE.setdefault(match_id, [])
-        rounds: list[dict[str, Any]] = []
-
-        try:
-            for round_number, swap in ((1, False), (2, True)):
-                arena = create_versus(
-                    match.board_w,
-                    match.board_h,
-                    match.seed,
-                    decay_every=match.decay_every,
-                    step_cap=int(settings.get("match_step_cap", 4000)),
-                    swap=swap,
-                )
-                # slots: round 1 -> A is index 0; round 2 -> A is index 1.
-                first_is_a = not swap
-                # Each policy is given the board its model was compiled for; the arena may
-                # be smaller, in which case the model sees padded walls.
-                policies = [
-                    OnnxPolicy(live_a.onnx_path, live_a.board_w, live_a.board_h),
-                    OnnxPolicy(live_b.onnx_path, live_b.board_w, live_b.board_h),
-                ]
-                runner = FairTickRunner(arena, policies)
-
-                while not arena.done:
-                    await runner.step()
-                    frame = runner.frames[-1]
-                    frame["round"] = round_number
-                    frame["first_is_a"] = first_is_a
-                    frames.append(frame)
-                    await asyncio.sleep(0)
-
-                rounds.append(
-                    {
-                        "round": round_number,
-                        "ticks": arena.ticks,
-                        "result": arena.result,
-                        "scores": [round(s.score, 4) for s in arena.snakes],
-                        "lengths": [s.length for s in arena.snakes],
-                        "food_eaten": [s.food_eaten for s in arena.snakes],
-                        "first_is_a": first_is_a,
-                    }
-                )
-        except Exception as exc:  # noqa: BLE001 - record, never leave a match running
-            match.status = "failed"
-            match.error = f"{type(exc).__name__}: {exc}"
-            match.date_finished = utcnow()
-            await db.commit()
-            frames.append({"done": True, "error": match.error})
-            return
-
-        from shared.match import aggregate
-
-        class _R:
-            def __init__(self, data: dict[str, Any]) -> None:
-                self.round = data["round"]
-                self.slots = (0, 1) if data["first_is_a"] else (1, 0)
-                self.seed = match.seed
-                self.ticks = data["ticks"]
-                self.result = data["result"]
-                self.scores = data["scores"]
-                self.lengths = data["lengths"]
-                self.food_eaten = data["food_eaten"]
-                self.frames = []
-
-        match.rounds = rounds
-        match.aggregate = aggregate([_R(item) for item in rounds])
-        match.status = "finished"
-        match.date_finished = utcnow()
-        await db.commit()
-
-        frames.append({"done": True, "aggregate": match.aggregate})
-
-
 @router.post("/matches", status_code=201)
 async def create_match(
     payload: MatchCreate,
@@ -183,6 +85,13 @@ async def create_match(
     width, height = await _board(db)
     settings = await _settings(db)
     decay = payload.decay_every or int(settings.get("decay_every", 50))
+
+    # Nothing runs on the server any more, so an unplayable pairing has to be refused here.
+    # The browser would otherwise fetch a model that cannot exist and fail obscurely.
+    live_a = await _live_version(db, payload.model_a_id)
+    live_b = await _live_version(db, payload.model_b_id)
+    _check_frame(live_a, width, height)
+    _check_frame(live_b, width, height)
 
     match = Match(
         status="queued",
@@ -198,8 +107,47 @@ async def create_match(
     await db.commit()
     await db.refresh(match)
 
-    asyncio.create_task(run_match_execution(match.id))
+    # The browser plays the match now; the server only reserves the row. Nothing is
+    # scheduled here, so creating a match costs the server nothing.
     return {"id": match.id, "status": match.status}
+
+
+class MatchResultIn(BaseModel):
+    rounds: list[dict[str, Any]]
+    aggregate: dict[str, Any]
+
+
+@router.post("/matches/{match_id}/result")
+async def submit_match_result(
+    match_id: int,
+    payload: MatchResultIn,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Store the outcome of a match the browser played.
+
+    Trusting the client is the trade the whole design makes: running every match on the
+    server is what made the load unbounded. The promotion benchmark stays server-side, so
+    the number that gates a public model is still measured on fixed hardware.
+    """
+    match = await db.get(Match, match_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Match not found")
+    if match.created_by != user.id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="That match belongs to another account")
+    if match.status not in ("queued", "running"):
+        raise HTTPException(
+            status_code=409, detail=f"This match is already {match.status}"
+        )
+    if not payload.rounds:
+        raise HTTPException(status_code=400, detail="no rounds in the submission")
+
+    match.rounds = payload.rounds
+    match.aggregate = payload.aggregate
+    match.status = "finished"
+    match.date_finished = utcnow()
+    await db.commit()
+    return {"ok": True, "id": match.id, "status": match.status}
 
 
 @router.get("/matches")
@@ -313,62 +261,54 @@ async def create_tournament(
     db.add_all(entries)
     await db.commit()
 
-    asyncio.create_task(_run_tournament(tournament.id, entries_ids=[e.id for e in entries]))
+    # The client plays each pairing; nothing is scheduled here.
     return {"id": tournament.id, "pairs": len(pairs)}
 
 
-async def _run_tournament(tournament_id: int, entries_ids: list[int]) -> None:
-    """Play every pairing in its own session.
+class EntryResultIn(BaseModel):
+    match_id: int | None = None
+    result: dict[str, Any]
 
-    Each `run_match_execution` opens and writes through its own session, so the outer
-    read transaction must be closed first; holding it open across those writes deadlocks
-    SQLite and stalls the tournament at `running` forever.
-    """
-    async with session_factory()() as db:
-        tournament = await db.get(Tournament, tournament_id)
-        if tournament is None:
-            return
-        config = dict(tournament.config or {})
-        created_by = tournament.created_by
-        pairs: list[tuple[int, int]] = []
-        for entry_id in entries_ids:
-            entry = await db.get(TournamentEntry, entry_id)
-            if entry is not None:
-                pairs.append((entry.model_a_id, entry.model_b_id))
 
-    for (model_a_id, model_b_id), entry_id in zip(pairs, entries_ids):
-        async with session_factory()() as db:
-            match = Match(
-                status="queued",
-                board_w=config["board"]["width"],
-                board_h=config["board"]["height"],
-                decay_every=int(config.get("decay_every", 50)),
-                seed=int(config.get("seed", 1337)),
-                model_a_id=model_a_id,
-                model_b_id=model_b_id,
-                created_by=created_by,
+@router.post("/tournaments/{tournament_id}/entries/{entry_id}/result")
+async def submit_entry_result(
+    tournament_id: int,
+    entry_id: int,
+    payload: EntryResultIn,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Record the outcome of one tournament pairing played in the browser."""
+    tournament = await db.get(Tournament, tournament_id)
+    if tournament is None:
+        raise HTTPException(status_code=404, detail="Tournament not found")
+
+    entry = await db.get(TournamentEntry, entry_id)
+    if entry is None or entry.tournament_id != tournament_id:
+        raise HTTPException(status_code=404, detail="Entry not found")
+
+    entry.match_id = payload.match_id
+    entry.result = payload.result
+    await db.commit()
+
+    # The tournament is finished once every entry has a result. A fresh entry stores an
+    # empty object rather than NULL, so checking `is_(None)` would never match.
+    remaining = [
+        row
+        for row in (
+            await db.execute(
+                select(TournamentEntry).where(TournamentEntry.tournament_id == tournament_id)
             )
-            db.add(match)
-            await db.commit()
-            await db.refresh(match)
-            match_id = match.id
+        ).scalars().all()
+        if not row.result
+    ]
 
-        await run_match_execution(match_id)
+    if not remaining:
+        tournament.status = "finished"
+        tournament.date_finished = utcnow()
+        await db.commit()
 
-        async with session_factory()() as db:
-            fresh = await db.get(Match, match_id)
-            entry = await db.get(TournamentEntry, entry_id)
-            if entry is not None:
-                entry.match_id = match_id
-                entry.result = dict(fresh.aggregate or {}) if fresh else {}
-                await db.commit()
-
-    async with session_factory()() as db:
-        tournament = await db.get(Tournament, tournament_id)
-        if tournament is not None:
-            tournament.status = "finished"
-            tournament.date_finished = utcnow()
-            await db.commit()
+    return {"ok": True, "remaining": len(remaining)}
 
 
 @router.get("/tournaments")
@@ -428,6 +368,8 @@ async def get_tournament(
         "config": tournament.config,
         "entries": [
             {
+                # Exposed so the client can report each pairing's result.
+                "id": entry.id,
                 "model_a_id": entry.model_a_id,
                 "model_b_id": entry.model_b_id,
                 "match_id": entry.match_id,

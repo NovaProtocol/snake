@@ -202,3 +202,65 @@ root_router = APIRouter(tags=["health"])
 async def health() -> dict[str, str]:
     """Liveness probe, the one route every service answers."""
     return {"status": "ok"}
+
+
+@router.get("/models/{model_id}/weights")
+async def public_model_weights(model_id: int, db: AsyncSession = Depends(get_db)):
+    """A live model as graph plus named tensors, for client inference.
+
+    This is the only way the browser loads a model now: jax-js runs it directly, so there is
+    no ONNX runtime or WASM binary in the client path. The artifact on disk is still ONNX,
+    because the promotion benchmark loads it through ONNX Runtime on the server.
+    """
+    from fastapi import HTTPException
+    from sqlalchemy import select as sa_select
+
+    from shared.artifacts import state_path_for
+    from shared.models import ModelGraph
+
+    version = (
+        await db.execute(
+            sa_select(ModelVersion).where(
+                ModelVersion.model_id == model_id, ModelVersion.kind == "live"
+            )
+        )
+    ).scalar_one_or_none()
+    if version is None or version.status != "ready" or not version.onnx_path:
+        raise HTTPException(status_code=404, detail="No live model")
+
+    graph = (
+        await db.execute(sa_select(ModelGraph).where(ModelGraph.model_id == model_id))
+    ).scalar_one_or_none()
+    if graph is None:
+        raise HTTPException(status_code=404, detail="No graph for that model")
+
+    source = state_path_for(Path(version.onnx_path))
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="No weights for that model")
+
+    import torch
+
+    try:
+        payload = torch.load(source, map_location="cpu", weights_only=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500, detail=f"could not read the saved weights: {exc}"
+        ) from exc
+
+    saved = payload.get("state_dict", payload) if isinstance(payload, dict) else {}
+    if not isinstance(saved, dict):
+        raise HTTPException(status_code=500, detail="the saved weights are malformed")
+
+    return {
+        "graph": graph.definition,
+        "board": {"width": version.board_w, "height": version.board_h},
+        "version": version.version,
+        "tensors": [
+            {
+                "name": name,
+                "shape": list(tensor.shape),
+                "data": tensor.flatten().tolist(),
+            }
+            for name, tensor in saved.items()
+        ],
+    }

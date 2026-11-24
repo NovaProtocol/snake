@@ -1,48 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type MatchSummary } from "../api";
 import { Board } from "../components/Board";
-import type { ArenaState, Cell } from "../game/engine";
-
-interface Frame {
-  tick: number;
-  food: Cell | null;
-  snakes: Array<{
-    cells: Cell[];
-    length: number;
-    score: number;
-    alive: boolean;
-    food_eaten: number;
-    death_reason: string | null;
-  }>;
-  round?: number;
-  first_is_a?: boolean;
-  done?: boolean;
-  aggregate?: Record<string, unknown>;
-}
-
-function frameToArena(frame: Frame, width: number, height: number): ArenaState {
-  return {
-    width,
-    height,
-    seed: 0,
-    decayEvery: 0,
-    stepCap: 0,
-    food: frame.food,
-    ticks: frame.tick,
-    done: false,
-    result: null,
-    rngState: 0,
-    snakes: frame.snakes.map((snake) => ({
-      cells: snake.cells,
-      direction: [1, 0],
-      foodEaten: snake.food_eaten,
-      score: snake.score,
-      alive: snake.alive,
-      eliminated: snake.death_reason === "decay",
-      deathReason: snake.death_reason,
-    })),
-  };
-}
+import type { ArenaState } from "../game/engine";
+import { loadModel } from "../game/jaxRun";
+import { playMatch } from "../game/jaxMatch";
 
 export function Matches() {
   const [matches, setMatches] = useState<MatchSummary[]>([]);
@@ -58,7 +19,8 @@ export function Matches() {
   const [round, setRound] = useState(1);
   const [aggregate, setAggregate] = useState<Record<string, unknown> | null>(null);
   const [matchError, setMatchError] = useState<string | null>(null);
-  const sourceRef = useRef<EventSource | null>(null);
+  const [, setRunning] = useState(false);
+  const stopRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -89,58 +51,54 @@ export function Matches() {
       .catch(() => undefined);
   }, [refresh]);
 
-  useEffect(() => () => sourceRef.current?.close(), []);
 
   async function create() {
     if (!aId || !bId) return;
     setError(null);
+    setMatchError(null);
+    setAggregate(null);
+    setArena(null);
+    setRunning(true);
+    setRound(1);
+    stopRef.current = false;
+
     try {
-      const result = await api.createMatch({
-        model_a_id: aId,
-        model_b_id: bId,
+      // Reserve the row first, so an interrupted match is still recorded as an attempt.
+      const created = await api.createMatch({ model_a_id: aId, model_b_id: bId, seed });
+      setWatching(created.id);
+
+      const spec = await api.spec();
+      // Weights run on jax-js here; the server never touches the arena for a match.
+      const [modelA, modelB] = await Promise.all([loadModel(aId), loadModel(bId)]);
+
+      const result = await playMatch(modelA, modelB, {
+        width: spec.board.width,
+        height: spec.board.height,
         seed,
+        decayEvery: spec.decay_every,
+        stepCap: spec.match_step_cap,
+        shouldStop: () => stopRef.current,
+        onFrame: (current, currentRound) => {
+          setRound(currentRound);
+          setArena({
+            ...current,
+            snakes: current.snakes.map((snake) => ({ ...snake, cells: [...snake.cells] })),
+          });
+        },
+      });
+
+      setAggregate(result.aggregate as unknown as Record<string, unknown>);
+      await fetch(`/api/matches/${created.id}/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rounds: result.rounds, aggregate: result.aggregate }),
       });
       await refresh();
-      watch(result.id);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRunning(false);
     }
-  }
-
-  function watch(matchId: number) {
-    sourceRef.current?.close();
-    setWatching(matchId);
-    setArena(null);
-    setAggregate(null);
-    setMatchError(null);
-    setRound(1);
-
-    const detailPromise = api.match(matchId);
-    const source = new EventSource(`/api/matches/${matchId}/events`);
-    sourceRef.current = source;
-
-    source.onmessage = (event) => {
-      try {
-        const frame = JSON.parse(event.data) as Frame;
-        if (frame.done) {
-          setAggregate(frame.aggregate ?? null);
-          source.close();
-          void refresh();
-          return;
-        }
-        if (frame.round) setRound(frame.round);
-        void detailPromise.then((detail) => {
-          setArena(frameToArena(frame, detail.board.width, detail.board.height));
-          if (detail.error) setMatchError(detail.error);
-        });
-      } catch {
-        /* ignore a malformed frame */
-      }
-    };
-    source.onerror = () => {
-      source.close();
-      void refresh();
-    };
   }
 
   return (
@@ -149,8 +107,8 @@ export function Matches() {
         <div>
           <h1>Matches</h1>
           <p className="muted">
-            Server-run, two rounds, swapped spawns, same food seed. The tick waits for
-            both models.
+            Played here in your browser: two rounds, swapped spawns, same food seed, and the
+            tick waits for both models. The server only stores the result.
           </p>
         </div>
         <button onClick={() => void refresh()}>Refresh</button>
@@ -289,8 +247,17 @@ export function Matches() {
                     </td>
                     <td>{String(match.aggregate?.winner ?? "—")}</td>
                     <td className="num">
-                      <button className="small" onClick={() => watch(match.id)}>
-                        Watch
+                      <button
+                        className="small"
+                        onClick={() => {
+                          setAId(match.model_a_id);
+                          setBId(match.model_b_id);
+                          setSeed(match.seed);
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }}
+                        title="Load these two models into the pickers to play the match again"
+                      >
+                        Load
                       </button>
                     </td>
                   </tr>

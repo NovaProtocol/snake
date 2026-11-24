@@ -442,8 +442,6 @@ async def evaluate_model(
     async policy used for live matches costs about 2 s per episode, this path 0.15 ms per
     tick.
     """
-    import asyncio
-
     from shared.bench.evaluate import EVAL_RUNS, evaluate_solo, evaluate_versus
 
     model = await load_owned(db, model_id, user)
@@ -477,8 +475,13 @@ async def evaluate_model(
             )
         return evaluate_solo(version.onnx_path, width, height, runs=runs)
 
+    # Same single-slot queue as promotion: a manual re-measure must not overlap one.
+    import asyncio
+
+    from apps.bench_queue import run_exclusive
+
     try:
-        report = await asyncio.to_thread(_run)
+        report = await run_exclusive(lambda: asyncio.to_thread(_run))
     except Exception as exc:  # noqa: BLE001 - a bad artifact must not 500
         raise HTTPException(status_code=422, detail=f"evaluation failed: {exc}") from exc
 
@@ -523,14 +526,12 @@ async def promote(
         )
 
     # Promotion runs the full solo session first, so the public version is never updated
-    # without a fresh benchmark. This blocks the request for a few seconds on purpose.
-    import asyncio
-
-    from shared.bench.evaluate import evaluate_solo
+    # without a fresh benchmark. It goes through the single-slot queue: this is the one
+    # place the server still executes a model, and two at once would spike the box.
+    from apps.bench_queue import benchmark_training_state
 
     try:
-        report = await asyncio.to_thread(
-            evaluate_solo,
+        report = await benchmark_training_state(
             training.onnx_path,
             training.board_w,
             training.board_h,

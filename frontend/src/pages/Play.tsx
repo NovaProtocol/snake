@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Board } from "../components/Board";
 import { createSolo, createVersus } from "../game/spawn";
-import { loadSession, runLockstep } from "../game/ort";
+import { loadModel, runLockstep } from "../game/jaxRun";
 import type { ArenaState } from "../game/engine";
 
 interface PublicModel {
@@ -53,33 +53,25 @@ export function Play() {
     stopRef.current = false;
 
     try {
-      const sessionA = await loadSession(modelUrl(aId));
-      const sessionB =
-        mode === "versus" && bId ? await loadSession(modelUrl(bId)) : null;
+      // Weights arrive as tensors and run on jax-js; there is no ONNX session any more.
+      const modelA = await loadModel(aId);
+      const modelB = mode === "versus" && bId ? await loadModel(bId) : null;
 
       const arenaState =
-        mode === "versus" && sessionB
+        mode === "versus" && modelB
           ? createVersus(board.width, board.height, 1337, decayEvery, 4000)
           : createSolo(board.width, board.height, 1337, 4000);
 
       setArena({ ...arenaState, snakes: [...arenaState.snakes] });
 
-      const boardA = models.find((item) => item.id === aId)?.board;
-      const boardB = models.find((item) => item.id === bId)?.board;
-      const final = await runLockstep(
-        sessionA,
-        sessionB,
-        arenaState,
-        {
-          paceMs: pace,
-          shouldStop: () => stopRef.current,
-          onTick: (event) => {
-            setArena({ ...arenaState, snakes: arenaState.snakes.map((s) => ({ ...s })) });
-            if (event.done) setResult(event.result);
-          },
+      const final = await runLockstep(modelA, modelB, arenaState, {
+        paceMs: pace,
+        shouldStop: () => stopRef.current,
+        onTick: (event) => {
+          setArena({ ...arenaState, snakes: arenaState.snakes.map((s) => ({ ...s })) });
+          if (event.done) setResult(event.result);
         },
-        { a: boardA, b: boardB },
-      );
+      });
       if (final?.result) setResult(final.result);
       setArena({ ...arenaState, snakes: arenaState.snakes.map((s) => ({ ...s })) });
     } catch (caught) {
@@ -88,11 +80,6 @@ export function Play() {
       setRunning(false);
     }
   }, [aId, bId, board, decayEvery, mode, pace, models]);
-
-  function modelUrl(id: number): string {
-    const found = models.find((item) => item.id === id);
-    return found ? found.model_url : `/api/public/models/${id}/model.onnx`;
-  }
 
   return (
     <div>

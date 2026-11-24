@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
+import { loadModel } from "../game/jaxRun";
+import { playMatch } from "../game/jaxMatch";
 
 export function Admin() {
   const { user, loading } = useAuth();
@@ -77,6 +79,42 @@ export function Admin() {
     }
   }
 
+  async function playTournament(tournamentId: number) {
+    const detail = await api.tournament(tournamentId);
+    const spec = await api.spec();
+    const entries = detail.entries as Array<{
+      id: number;
+      model_a_id: number;
+      model_b_id: number;
+      result: Record<string, unknown> | null;
+    }>;
+
+    let played = 0;
+    for (const entry of entries) {
+      // An unsettled entry comes back as `{}`, not null, so truthiness is not enough.
+      if (entry.result && Object.keys(entry.result).length > 0) continue;
+      const [modelA, modelB] = await Promise.all([
+        loadModel(entry.model_a_id),
+        loadModel(entry.model_b_id),
+      ]);
+      const result = await playMatch(modelA, modelB, {
+        width: spec.board.width,
+        height: spec.board.height,
+        seed: 1337,
+        decayEvery: spec.decay_every,
+        stepCap: spec.match_step_cap,
+      });
+      await fetch(`/api/tournaments/${tournamentId}/entries/${entry.id}/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ result: result.aggregate }),
+      });
+      played += 1;
+      setNotice(`Tournament ${tournamentId}: ${played}/${entries.length} pairings played.`);
+    }
+    setNotice(`Tournament ${tournamentId} finished: ${played} pairing(s) played here.`);
+  }
+
   async function startTournament() {
     if (selected.length < 2) {
       setError("Pick at least two models.");
@@ -88,7 +126,10 @@ export function Admin() {
         `Cup ${new Date().toLocaleTimeString()}`,
         selected,
       );
-      setNotice(`Tournament ${result.id} started with ${result.pairs} match(es).`);
+      setNotice(`Tournament ${result.id} created with ${result.pairs} match(es); playing here…`);
+      // Nothing runs on the server any more, so this tab plays every pairing and reports
+      // each result back. One pairing at a time keeps the browser responsive.
+      await playTournament(result.id);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }

@@ -7,7 +7,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.inference_server import _SESSIONS
 from shared.auth import require_admin
 from shared.config import Settings, get_config
 from shared.db import get_db
@@ -292,6 +291,6 @@ async def status(
         "models": models,
         "jobs": {status_: int(count) for status_, count in job_rows},
         "matches": {status_: int(count) for status_, count in match_rows},
-        "inference_sessions": len(_SESSIONS),
+        "inference_sessions": 0,
         "data_dir": str(get_config().data_dir),
     }

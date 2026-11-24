@@ -106,6 +106,21 @@ reading the owner's reward settings:
 | `win` | bonus for filling the board |
 | `max_steps_without_food` | episode cap without progress |
 
+### One runtime: jax-js
+
+Everything the browser does with a model runs on **jax-js**: training, arena play, matches
+and tournaments. A model is fetched as its graph plus named tensors, so there is no ONNX
+file and no WASM runtime in the client path — ONNX Runtime Web is not a dependency.
+
+The single exception is the **promotion benchmark**. Publishing a model runs twenty episodes
+on the server so the public metric is measured on fixed hardware and stays comparable
+between models. It is the only place the server executes a model, and it is serialised
+through `apps/bench_queue.py`: two promotions at once queue instead of spiking the box.
+
+Matches and tournaments are played by whichever browser starts them, and the result is
+posted back. The server stores the outcome and never runs the arena, which is what keeps
+its load flat as users are added.
+
 ### Watching a run, and the episode curve
 
 "Follow the run" streams one frame per tick and **records the moves, not the board**: each
