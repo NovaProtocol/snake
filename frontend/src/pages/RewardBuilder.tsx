@@ -9,6 +9,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   addEdge,
   useEdgesState,
   useNodesState,
@@ -17,6 +18,7 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
@@ -38,6 +40,9 @@ import {
 } from "../reward/blocks";
 import { evaluate } from "../reward/evaluate";
 import { createSolo } from "../game/spawn";
+import { useHistory, copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
+import { usePaletteDrag, readDrop, dropPosition } from "../graphKit/drag";
+import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
 
 /* Reward-program editor.
 
@@ -174,7 +179,7 @@ export function RewardBuilder() {
 
 function RewardBuilderInner() {
   const { id } = useParams();
-  const { fitView } = useReactFlow();
+  const { fitView, screenToFlowPosition, getViewport } = useReactFlow();
 
   const [program, setProgram] = useState<RewardProgram>(() => PRESETS.default.build());
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
@@ -186,6 +191,10 @@ function RewardBuilderInner() {
   const [board, setBoard] = useState({ width: 20, height: 20 });
   const [range, setRange] = useState<{ low: number; high: number } | null>(null);
   const [modelId, setModelId] = useState<number | null>(id ? Number(id) : null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [shareText, setShareText] = useState<string | null>(null);
+  const history = useHistory();
+  const palette = usePaletteDrag();
 
   const load = useCallback(
     async (targetId: number) => {
@@ -226,6 +235,55 @@ function RewardBuilderInner() {
 
   const current = useMemo(() => fromGraph(nodes, edges, program), [nodes, edges, program]);
   liveEdges = current.edges;
+
+  /* Undo, redo, copy, paste and delete. Bound to the document because a canvas does not
+     reliably hold focus. */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(
+        (event.target as HTMLElement)?.tagName ?? "",
+      );
+      if (typing) return;
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod) return;
+
+      if (event.key.toLowerCase() === "z" && !event.shiftKey) {
+        event.preventDefault();
+        const previous = history.undo();
+        if (previous) {
+          setNodes(previous.nodes);
+          setEdges(previous.edges);
+        }
+      } else if ((event.key.toLowerCase() === "z" && event.shiftKey) || event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        const next = history.redo();
+        if (next) {
+          setNodes(next.nodes);
+          setEdges(next.edges);
+        }
+      } else if (event.key.toLowerCase() === "c") {
+        const count = copySelection(nodes, edges, selectedIds);
+        if (count) setStatus(`copied ${count} block${count === 1 ? "" : "s"}`);
+      } else if (event.key.toLowerCase() === "v") {
+        const pasted = pasteClipboard();
+        if (!pasted) return;
+        event.preventDefault();
+        // Record the pre-paste state, or undo has nothing to go back to.
+        const nextNodes = [
+          ...nodes.map((node) => ({ ...node, selected: false })),
+          ...pasted.nodes,
+        ];
+        const nextEdges = [...edges, ...pasted.edges];
+        history.commit(nodes, edges);
+        setNodes(nextNodes);
+        setEdges(nextEdges);
+        history.adopt(nextNodes, nextEdges);
+        setStatus(`pasted ${pasted.nodes.length} block(s)`);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [history, nodes, edges, selectedIds, setNodes, setEdges]);
 
   const issues = useMemo(() => validateProgram(current), [current]);
   const fatal = issues.filter((issue) => issue.fatal);
@@ -285,53 +343,62 @@ function RewardBuilderInner() {
     [nodes, current.edges, setEdges],
   );
 
-  function addBlock(kind: string) {
+  /** Add a block at a drop position. A drag that ends outside the canvas never lands here. */
+  function spawnBlock(kind: string, config: Record<string, unknown> | undefined, at: { x: number; y: number }) {
     const spec = BLOCK_BY_KIND.get(kind);
     if (!spec) return;
     if (spec.terminal && nodes.some((node) => (node.data as BlockData).block.kind === kind)) {
       setError("Only one Reward block is allowed.");
       return;
     }
-    const config: Record<string, unknown> = {};
-    for (const setting of spec.settings ?? []) config[setting.key] = setting.default;
     const blockId = nextId();
-    setNodes((existing) => [
-      ...existing,
-      {
-        id: blockId,
-        type: "block",
-        position: { x: 260, y: 80 + existing.length * 30 },
-        data: {
-          block: {
-            id: blockId,
-            kind,
-            config,
-            fields: kind === "read" ? ["head"] : undefined,
-          },
-        } as BlockData,
-      },
-    ]);
+    const settings: Record<string, unknown> = {};
+    for (const setting of spec.settings ?? []) settings[setting.key] = setting.default;
+
+    const added: Node = {
+      id: blockId,
+      type: "block",
+      position: at,
+      selected: true,
+      data: {
+        block: {
+          id: blockId,
+          kind,
+          config: { ...settings, ...(config ?? {}) },
+          fields: kind === "read" ? ["head"] : undefined,
+        },
+      } as BlockData,
+    };
+    const next = [...nodes.map((node) => ({ ...node, selected: false })), added];
+    history.commit(nodes, edges);
+    setNodes(next);
+    history.adopt(next, edges);
     setSelected(blockId);
   }
 
   function updateBlock(blockId: string, patch: Partial<BlockInstance>) {
-    setNodes((existing) =>
-      existing.map((node) =>
-        node.id === blockId
-          ? {
-              ...node,
-              data: { block: { ...(node.data as BlockData).block, ...patch } } as BlockData,
-            }
-          : node,
-      ),
+    const next = nodes.map((node) =>
+      node.id === blockId
+        ? {
+            ...node,
+            data: { block: { ...(node.data as BlockData).block, ...patch } } as BlockData,
+          }
+        : node,
     );
+    history.commit(nodes, edges);
+    setNodes(next);
+    history.adopt(next, edges);
   }
 
   function removeBlock(blockId: string) {
-    setNodes((existing) => existing.filter((node) => node.id !== blockId));
-    setEdges((existing) =>
-      existing.filter((edge) => edge.source !== blockId && edge.target !== blockId),
+    const nextNodes = nodes.filter((node) => node.id !== blockId);
+    const nextEdges = edges.filter(
+      (edge) => edge.source !== blockId && edge.target !== blockId,
     );
+    history.commit(nodes, edges);
+    setNodes(nextNodes);
+    setEdges(nextEdges);
+    history.adopt(nextNodes, nextEdges);
     setSelected(null);
   }
 
@@ -357,6 +424,59 @@ function RewardBuilderInner() {
     } finally {
       setSaving(false);
     }
+  }
+
+  async function importString() {
+    const text = await readText();
+    if (text === null) return;
+    try {
+      const graph = decodeGraph(text);
+      const imported: RewardProgram = {
+        version: 1,
+        name: graph.name ?? "Imported",
+        visibility: "private",
+        description: "",
+        blocks: graph.nodes.map((node) => ({
+          id: node.id,
+          kind: node.kind,
+          config: node.config ?? {},
+          fields: node.fields,
+          x: node.x,
+          y: node.y,
+        })),
+        edges: graph.edges.map((edge) => ({
+          from: edge.from,
+          fromPort: edge.fromPort,
+          to: edge.to,
+          toPort: edge.toPort,
+        })),
+      };
+      history.commit(nodes, edges);
+      setProgram(imported);
+      setNodes(toNodes(imported));
+      setEdges(toEdges(imported));
+      setStatus(`imported ${imported.blocks.length} blocks`);
+      setError(null);
+      setTimeout(() => void fitView({ padding: 0.12, minZoom: 0.25 }), 120);
+    } catch (caught) {
+      setError(
+        caught instanceof GraphStringError
+          ? caught.message
+          : `could not import: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+    }
+  }
+
+  async function exportString() {
+    const text = encodeGraph(
+      nodesToExport(nodes, edges, "reward-program", current.name, (node) => {
+        const block = (node.data as BlockData).block;
+        return { kind: block.kind, config: block.config, fields: block.fields };
+      }),
+    );
+    setShareText(text);
+    const copied = await copyText(text);
+    setStatus(copied ? "graph string copied to the clipboard" : "graph string ready to copy");
   }
 
   function loadPreset(key: string) {
@@ -385,6 +505,65 @@ function RewardBuilderInner() {
           </p>
         </div>
         <div className="row">
+          <button onClick={() => {
+            const previous = history.undo();
+            if (previous) { setNodes(previous.nodes); setEdges(previous.edges); }
+          }} disabled={!history.canUndo} title="Undo (Ctrl+Z)">Undo</button>
+          <button onClick={() => {
+            const next = history.redo();
+            if (next) { setNodes(next.nodes); setEdges(next.edges); }
+          }} disabled={!history.canRedo} title="Redo (Ctrl+Shift+Z)">Redo</button>
+          <button
+            disabled={!selectedIds.length}
+            title="Copy the selected blocks (Ctrl+C)"
+            onClick={() => {
+              const count = copySelection(nodes, edges, selectedIds);
+              setStatus(`copied ${count} block${count === 1 ? "" : "s"}`);
+            }}
+          >
+            Copy {selectedIds.length ? `(${selectedIds.length})` : ""}
+          </button>
+          <button
+            disabled={clipboardSize() === 0}
+            title="Paste (Ctrl+V)"
+            onClick={() => {
+              const pasted = pasteClipboard();
+              if (!pasted) return;
+              const nextNodes = [
+                ...nodes.map((node) => ({ ...node, selected: false })),
+                ...pasted.nodes,
+              ];
+              const nextEdges = [...edges, ...pasted.edges];
+              history.commit(nodes, edges);
+              setNodes(nextNodes);
+              setEdges(nextEdges);
+              history.adopt(nextNodes, nextEdges);
+              setStatus(`pasted ${pasted.nodes.length} block(s)`);
+            }}
+          >
+            Paste
+          </button>
+          <button
+            disabled={!selectedIds.length}
+            className="danger"
+            title="Delete the selected blocks"
+            onClick={() => {
+              const doomed = new Set(selectedIds);
+              const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+              const nextEdges = edges.filter(
+                (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+              );
+              history.commit(nodes, edges);
+              setNodes(nextNodes);
+              setEdges(nextEdges);
+              history.adopt(nextNodes, nextEdges);
+              setStatus(`deleted ${doomed.size} block(s)`);
+            }}
+          >
+            Delete
+          </button>
+          <button onClick={() => void exportString()}>Share string</button>
+          <button onClick={() => void importString()}>Import string</button>
           {modelId != null && (
             <label className="field" style={{ margin: 0 }}>
               Model
@@ -408,6 +587,24 @@ function RewardBuilderInner() {
       </div>
 
       {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
+
+      {shareText && (
+        <div className="panel" style={{ marginTop: "0.5rem", padding: "0.5rem" }}>
+          <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
+            <strong style={{ fontSize: "0.72rem" }}>Graph string</strong>
+            <button className="small" onClick={() => setShareText(null)}>Close</button>
+          </div>
+          <textarea
+            readOnly
+            value={shareText}
+            onFocus={(event) => event.currentTarget.select()}
+            style={{ width: "100%", height: 58, fontFamily: "monospace", fontSize: "0.68rem" }}
+          />
+          <p className="muted" style={{ fontSize: "0.65rem", margin: "0.2rem 0 0" }}>
+            Paste this anywhere to share the graph. {shareText.length} characters.
+          </p>
+        </div>
+      )}
       {status && !error && (
         <div className="muted" style={{ fontSize: "0.75rem", marginTop: "0.4rem" }}>
           {status}
@@ -424,9 +621,11 @@ function RewardBuilderInner() {
               {BLOCKS.filter((block) => block.category === category).map((block) => (
                 <button
                   key={block.kind}
-                  style={{ display: "block", width: "100%", marginBottom: 2 }}
-                  onClick={() => addBlock(block.kind)}
-                  title={block.description}
+                  draggable
+                  onDragStart={(event) => palette.start(event, { kind: block.kind })}
+                  onDragEnd={palette.end}
+                  style={{ display: "block", width: "100%", marginBottom: 2, cursor: "grab" }}
+                  title={`${block.description}  Drag onto the canvas to add it.`}
                 >
                   {block.label}
                 </button>
@@ -444,6 +643,29 @@ function RewardBuilderInner() {
             onConnect={onConnect}
             onNodeClick={(_, node) => setSelected(node.id)}
             onPaneClick={() => setSelected(null)}
+            onSelectionChange={(params: OnSelectionChangeParams) =>
+              setSelectedIds(params.nodes.map((node) => node.id))
+            }
+            onDragOver={(event) => {
+              // Only claim the drop when a palette item is actually in flight, so a file
+              // dragged over the canvas still behaves normally.
+              if (event.dataTransfer.types.includes("application/x-snake-block")) {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+              }
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              const payload = readDrop(event);
+              palette.end();
+              if (!payload) return;
+              const at = dropPosition(event, { screenToFlowPosition, getViewport } as never);
+              spawnBlock(payload.kind, payload.config, at);
+            }}
+            selectionOnDrag
+            selectionMode={SelectionMode.Partial}
+            panOnDrag={[1, 2]}
+            multiSelectionKeyCode={["Shift", "Meta", "Control"]}
             nodeTypes={nodeTypes}
             fitView
             fitViewOptions={{ padding: 0.12, minZoom: 0.25, maxZoom: 1 }}

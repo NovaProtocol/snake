@@ -10,6 +10,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useEdgesState,
   useReactFlow,
   useNodesState,
@@ -25,6 +26,9 @@ import {
   type ModelSummary,
 } from "../api";
 import { fillBoard, helpFor } from "../graphHelp";
+import { useHistory, copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
+import { usePaletteDrag, readDrop, dropPosition } from "../graphKit/drag";
+import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
 import { layoutGraph } from "../graphLayout";
 
 interface NodeData extends Record<string, unknown> {
@@ -172,6 +176,10 @@ function Builder() {
   const { id } = useParams();
   const modelId = Number(id);
   const [model, setModel] = useState<ModelSummary | null>(null);
+  const history = useHistory();
+  const palette = usePaletteDrag();
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [shareText, setShareText] = useState<string | null>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -183,7 +191,7 @@ function Builder() {
   const [warnings, setWarnings] = useState<Array<{ node_id: string; message: string }>>([]);
   const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { fitView } = useReactFlow();
+  const { fitView, screenToFlowPosition, getViewport } = useReactFlow();
 
   useEffect(() => {
     let cancelled = false;
@@ -270,6 +278,90 @@ function Builder() {
     return () => clearTimeout(timer);
   }, [nodes, edges, validate]);
 
+  /* Undo, redo, copy, paste and delete. Bound to the document: a canvas does not reliably
+     hold focus, and the shortcuts should work wherever the pointer last was. */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(
+        (event.target as HTMLElement)?.tagName ?? "",
+      );
+      if (typing) return;
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod) return;
+
+      if (event.key.toLowerCase() === "z" && !event.shiftKey) {
+        event.preventDefault();
+        const previous = history.undo();
+        if (previous) { setNodes(previous.nodes); setEdges(previous.edges); }
+      } else if ((event.key.toLowerCase() === "z" && event.shiftKey) || event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        const next = history.redo();
+        if (next) { setNodes(next.nodes); setEdges(next.edges); }
+      } else if (event.key.toLowerCase() === "c") {
+        const count = copySelection(nodes, edges, selectedIds);
+        if (count) setSaved(`copied ${count} node${count === 1 ? "" : "s"}`);
+      } else if (event.key.toLowerCase() === "v") {
+        const pasted = pasteClipboard();
+        if (!pasted) return;
+        event.preventDefault();
+        const nextNodes = [...nodes, ...pasted.nodes];
+        const nextEdges = [...edges, ...pasted.edges];
+        history.commit(nodes, edges);
+        setNodes(nextNodes);
+        setEdges(nextEdges);
+        history.adopt(nextNodes, nextEdges);
+        setSaved(`pasted ${pasted.nodes.length} node(s)`);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [history, nodes, edges, selectedIds, setNodes, setEdges]);
+
+  async function importString() {
+    const text = await readText();
+    if (text === null) return;
+    try {
+      const graph = decodeGraph(text);
+      const imported: Node[] = graph.nodes.map((node) => ({
+        id: node.id,
+        type: "snake",
+        position: { x: node.x, y: node.y },
+        data: { kind: node.kind, config: node.config } as never,
+      }));
+      const importedEdges: Edge[] = graph.edges.map((edge, index) => ({
+        id: `e${index}-${edge.from}-${edge.to}`,
+        source: edge.from,
+        sourceHandle: edge.fromPort,
+        target: edge.to,
+        targetHandle: edge.toPort,
+      }));
+      history.commit(nodes, edges);
+      setNodes(imported);
+      setEdges(importedEdges);
+      history.adopt(imported, importedEdges);
+      setSaved(`imported ${imported.length} nodes`);
+      setTimeout(() => void fitView({ padding: 0.12, minZoom: 0.25 }), 120);
+    } catch (caught) {
+      setError(
+        caught instanceof GraphStringError
+          ? caught.message
+          : `could not import: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+    }
+  }
+
+  async function exportString() {
+    const text = encodeGraph(
+      nodesToExport(nodes, edges, "model-graph", undefined, (node) => {
+        const data = node.data as unknown as NodeData;
+        return { kind: data.kind, config: data.config as Record<string, unknown> };
+      }),
+    );
+    setShareText(text);
+    const copied = await copyText(text);
+    setSaved(copied ? "graph string copied" : "graph string ready to copy");
+  }
+
   const onConnect = useCallback(
     (connection: Connection) => {
       // No structural rules here: any output may feed any input. Shape problems are
@@ -279,17 +371,25 @@ function Builder() {
     [setEdges],
   );
 
-  function addNode(kind: string, defaults?: Record<string, number | string>) {
+  function addNode(
+    kind: string,
+    defaults?: Record<string, number | string>,
+    at?: { x: number; y: number },
+  ) {
     const id = `${kind}-${Math.random().toString(36).slice(2, 7)}`;
-    setNodes((current) => [
-      ...current,
+    const position = at ?? { x: 260, y: 80 + nodes.length * 30 };
+    const next = [
+      ...nodes,
       {
         id,
         type: "snake",
-        position: { x: 260, y: 80 + current.length * 30 },
+        position,
         data: { kind, config: defaults ?? {} } satisfies NodeData,
-      },
-    ]);
+      } as Node,
+    ];
+    history.commit(nodes, edges);
+    setNodes(next);
+    history.adopt(next, edges);
     setSelected(id);
   }
 
@@ -392,7 +492,55 @@ function Builder() {
             {saved ? `saved ${saved}` : "unsaved"}
           </span>
           <button onClick={tidy}>Tidy layout</button>
-          <button onClick={addNode.bind(null, "output", {})}>+ Output</button>
+          <button
+            disabled={!history.canUndo}
+            title="Undo (Ctrl+Z)"
+            onClick={() => {
+              const previous = history.undo();
+              if (previous) { setNodes(previous.nodes); setEdges(previous.edges); }
+            }}
+          >
+            Undo
+          </button>
+          <button
+            disabled={!history.canRedo}
+            title="Redo (Ctrl+Shift+Z)"
+            onClick={() => {
+              const next = history.redo();
+              if (next) { setNodes(next.nodes); setEdges(next.edges); }
+            }}
+          >
+            Redo
+          </button>
+          <button
+            disabled={!selectedIds.length}
+            title="Copy the selected nodes (Ctrl+C)"
+            onClick={() => {
+              const count = copySelection(nodes, edges, selectedIds);
+              setSaved(`copied ${count}`);
+            }}
+          >
+            Copy{selectedIds.length ? ` (${selectedIds.length})` : ""}
+          </button>
+          <button
+            disabled={clipboardSize() === 0}
+            title="Paste (Ctrl+V)"
+            onClick={() => {
+              const pasted = pasteClipboard();
+              if (!pasted) return;
+              const nextNodes = [...nodes, ...pasted.nodes];
+              const nextEdges = [...edges, ...pasted.edges];
+              history.commit(nodes, edges);
+              setNodes(nextNodes);
+              setEdges(nextEdges);
+              history.adopt(nextNodes, nextEdges);
+            }}
+          >
+            Paste
+          </button>
+          <button onClick={() => void exportString()}>Share string</button>
+          <button onClick={() => void importString()}>Import string</button>
+          <button onClick={() => addNode("output", {})}>+ Output</button>
           <button onClick={() => void save()} disabled={busy}>
             Save
           </button>
@@ -403,6 +551,21 @@ function Builder() {
       </div>
 
       {error && <div className="error">{error}</div>}
+
+      {shareText && (
+        <div className="panel" style={{ marginBottom: "0.5rem" }}>
+          <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
+            <strong style={{ fontSize: "0.72rem" }}>Graph string</strong>
+            <button className="small" onClick={() => setShareText(null)}>Close</button>
+          </div>
+          <textarea
+            readOnly
+            value={shareText}
+            onFocus={(event) => event.currentTarget.select()}
+            style={{ width: "100%", height: 58, fontFamily: "monospace", fontSize: "0.68rem" }}
+          />
+        </div>
+      )}
       {graphError && (
         <div className="error">
           {graphError.node_id ? `[${graphError.node_id}] ` : ""}
@@ -449,7 +612,16 @@ function Builder() {
             Layers
           </div>
           {CATALOGUE.map((item) => (
-            <button key={item.kind} onClick={() => addNode(item.kind, item.defaults)}>
+            <button
+              key={item.kind}
+              draggable
+              onDragStart={(event) =>
+                palette.start(event, { kind: item.kind, config: item.defaults })
+              }
+              onDragEnd={palette.end}
+              style={{ cursor: "grab" }}
+              title="Drag onto the canvas to add it"
+            >
               {item.label}
             </button>
           ))}
@@ -457,7 +629,15 @@ function Builder() {
           <div className="muted" style={{ fontSize: "0.65rem", marginTop: "0.5rem" }}>
             Output
           </div>
-          <button onClick={() => addNode("output", {})}>Direction scores</button>
+          <button
+            draggable
+            onDragStart={(event) => palette.start(event, { kind: "output" })}
+            onDragEnd={palette.end}
+            style={{ cursor: "grab" }}
+            title="Drag onto the canvas to add it"
+          >
+            Direction scores
+          </button>
         </aside>
 
         <div className="graph-canvas">
@@ -469,6 +649,28 @@ function Builder() {
             onConnect={onConnect}
             onNodeClick={(_, node) => setSelected(node.id)}
             onPaneClick={() => setSelected(null)}
+            onSelectionChange={(params) => setSelectedIds(params.nodes.map((n) => n.id))}
+            onDragOver={(event) => {
+              if (event.dataTransfer.types.includes("application/x-snake-block")) {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+              }
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              const payload = readDrop(event);
+              palette.end();
+              if (!payload) return;
+              addNode(
+                payload.kind,
+                payload.config as Record<string, number | string> | undefined,
+                dropPosition(event, { screenToFlowPosition, getViewport } as never),
+              );
+            }}
+            selectionOnDrag
+            selectionMode={SelectionMode.Partial}
+            panOnDrag={[1, 2]}
+            multiSelectionKeyCode={["Shift", "Meta", "Control"]}
             nodeTypes={nodeTypes}
             fitView
             fitViewOptions={{ padding: 0.12, minZoom: 0.25, maxZoom: 1 }}
