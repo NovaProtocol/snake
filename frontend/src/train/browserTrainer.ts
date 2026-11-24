@@ -266,29 +266,35 @@ export class BrowserTrainer {
     }));
   }
 
-  private feeds(arena: ArenaState, index: number): { values: Map<string, any>; ids: string[] } {
+  /** The raw observation for this tick, as plain arrays that survive the arena moving on. */
+  private observe(arena: ArenaState, index: number): Record<string, Float32Array> {
     const built = buildInputs(arena, index, { width: this.width, height: this.height });
-    const wired = new Map<string, string>();
-    for (const node of this.graph.nodes) {
-      if (node.kind === "input" && node.input) wired.set(node.input, node.id);
-    }
-
-    const values = new Map<string, any>();
-    const ids: string[] = [];
-    const sources: Record<string, Float32Array> = {
+    return {
       "board.self": built.self,
       "board.enemy": built.enemy,
       "board.food": built.food,
       extras: built.extras,
     };
+  }
+
+  /** Turn an observation into the jax tensors the graph expects.
+
+   A fresh set every call: `forward` and the gradient each consume the arrays they are
+   given, so sharing one set between them would fail on the second use. */
+  private buildFeeds(observed: Record<string, Float32Array>): Record<string, any> {
+    const wired = new Map<string, string>();
+    for (const node of this.graph.nodes) {
+      if (node.kind === "input" && node.input) wired.set(node.input, node.id);
+    }
+
+    const feeds: Record<string, any> = {};
     for (const [name, id] of wired) {
-      const data = sources[name];
+      const data = observed[name];
       if (!data) continue;
       const shape = name === "extras" ? [10] : [1, this.height, this.width];
-      values.set(id, npFromPlane(data, shape));
-      ids.push(id);
+      feeds[id] = npFromPlane(data, shape);
     }
-    return { values, ids };
+    return feeds;
   }
 
   /* Hand the thread back so the page can paint and process clicks.
@@ -342,9 +348,18 @@ export class BrowserTrainer {
         lastYield = performance.now();
       }
 
-      const { values } = this.feeds(arena, 0);
+      // Snapshot the observation this move is chosen from. The arena moves on before the
+      // gradient is applied, and jax-js consumes the arrays it is handed, so the snapshot
+      // has to be a plain copy that both the forward and the gradient can rebuild from.
+      const observed = this.observe(arena, 0);
       const tree = this.tree();
-      const scoresTensor = forward(this.graph, this.shapes, tree, values, this.order);
+      const scoresTensor = forward(
+        this.graph,
+        this.shapes,
+        tree,
+        new Map(Object.entries(this.buildFeeds(observed))),
+        this.order,
+      );
       const scores = flattenNested(scoresTensor.js(), new Float32Array(4));
 
       const legal = legalDirections(arena, 0);
@@ -397,7 +412,10 @@ export class BrowserTrainer {
 
       // One gradient step per tick: the log-probability of the move actually taken, scaled
       // by that tick's reward. Holding the whole episode's graph is what costs gigabytes.
-      const feeds = Object.fromEntries(this.feeds(arena, 0).values);
+      //
+      // `gradFeeds` is rebuilt from the state the move was chosen in, not from the arena
+      // after resolveTick. Using the new observation would pair this action with a board it
+      // never saw, which quietly trains the wrong function.
       const mask = new Float32Array(4);
       mask[indices[pick]] = 1;
       // Advantage = reward minus a running expectation. This is the online form of the
@@ -407,7 +425,7 @@ export class BrowserTrainer {
       this.baseline = this.baseline * (1 - rate) + reward * rate;
       const advantage = reward - this.baseline;
 
-      const grads = this.gradient(this.tree(), feeds, npFromPlane(mask, [4]));
+      const grads = this.gradient(this.tree(), this.buildFeeds(observed), npFromPlane(mask, [4]));
       this.applyGradients(grads, advantage);
 
       if (ate) sinceFood = 0;
