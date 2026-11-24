@@ -69,7 +69,11 @@ async def _add_missing_columns(connection: AsyncConnection, tables: list[str]) -
             if column.name in existing:
                 continue
             sql_type = column.type.compile(dialect=connection.dialect)
-            statement = f'ALTER TABLE {table} ADD COLUMN "{column.name}" {sql_type}'
+            # Quote per dialect: MySQL rejects double quotes, SQLite accepts both.
+            quote = "`" if connection.dialect.name == "mysql" else '"'
+            statement = (
+                f"ALTER TABLE {table} ADD COLUMN {quote}{column.name}{quote} {sql_type}"
+            )
             default = getattr(column, "server_default", None)
             if default is not None and getattr(default, "arg", None) is not None:
                 statement += f" DEFAULT {default.arg}"
