@@ -255,13 +255,30 @@ async def _seed_reward_programs(session, admin: User) -> None:
         for row in (await session.execute(select(RewardProgramRow))).scalars().all()
     }
 
+    # Which account owns each starter program. The system account makes a program a
+    # read-only reference; the admin account makes it an ordinary editable one.
+    owners = {
+        "Default": system.id,
+        "Early game": admin.id,
+    }
+
     added = 0
     for name, description, blocks, edges in STARTER_PROGRAMS:
+        owner_id = owners.get(name, admin.id)
         existing = by_name.get(name)
         if existing is not None:
             # Only the system's own copy is refreshed. If a shipped program turns out to be
             # wrong (one did: it paid cumulative food instead of the per-tick event), the
             # fix has to reach databases that already have the old row.
+            # Repair ownership if a previous deploy installed the wrong owner. Without
+            # this a shipped reference stays editable, or an admin's program stays
+            # read-only, and the difference is invisible until someone tries to save.
+            if existing.owner_id != owner_id and existing.name in owners:
+                existing.owner_id = owner_id
+                log.info("moved %s to its intended owner", name)
+
+            # Only the system's own copy refreshes automatically. An admin's program is
+            # his to change, so a redeploy must not overwrite it.
             if existing.owner_id == system.id and (
                 existing.blocks != blocks or existing.edges != edges
             ):
@@ -284,7 +301,7 @@ async def _seed_reward_programs(session, admin: User) -> None:
                 session.add(
                     RewardProgramRow(
                         model_id=model.id,
-                        owner_id=system.id,
+                        owner_id=owner_id,
                         name=name,
                         visibility="public",
                         description=description,

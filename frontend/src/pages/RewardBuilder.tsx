@@ -190,37 +190,73 @@ function RewardBuilderInner() {
   const [saving, setSaving] = useState(false);
   const [board, setBoard] = useState({ width: 20, height: 20 });
   const [range, setRange] = useState<{ low: number; high: number } | null>(null);
-  const [modelId, setModelId] = useState<number | null>(id ? Number(id) : null);
+  /* Two ways in:
+
+       /models/{modelId}/reward   edits the program attached to a model
+       /reward-program/{id}       opens a library program by its own id
+
+     They are different ids and the old code treated both as a model id, so opening
+     /reward-program/26 asked for the program of model 26 and showed the wrong thing. */
+  const isLibrary = window.location.pathname.includes("/reward-program/");
+  const programId = isLibrary && id ? Number(id) : null;
+  const [modelId, setModelId] = useState<number | null>(
+    isLibrary || !id ? null : Number(id),
+  );
+  const [canEdit, setCanEdit] = useState(true);
+  const [programName, setProgramName] = useState<string>("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [shareText, setShareText] = useState<string | null>(null);
   const history = useHistory();
   const palette = usePaletteDrag();
 
   const load = useCallback(
-    async (targetId: number) => {
+    async (target: { programId: number } | { modelId: number }) => {
       try {
-        const [spec, response] = await Promise.all([
-          api.spec().catch(() => null),
-          fetch(`/api/models/${targetId}/reward-program`).catch(() => null),
-        ]);
+        const spec = await api.spec().catch(() => null);
         if (spec) setBoard(spec.board);
 
-        const body = response && response.ok ? await response.json() : null;
-        const loaded: RewardProgram | null = body?.program ?? null;
+        let loaded: RewardProgram | null = null;
+        if ("programId" in target) {
+          const response = await fetch(`/api/reward-programs/${target.programId}`);
+          if (!response.ok) {
+            const detail = await response.json().catch(() => ({}));
+            throw new Error(detail.error ?? `program ${target.programId} was not found`);
+          }
+          const body = await response.json();
+          loaded = {
+            version: 1,
+            name: body.name,
+            visibility: body.visibility === "public" ? "public" : "private",
+            description: body.description ?? "",
+            blocks: body.blocks ?? [],
+            edges: body.edges ?? [],
+          };
+          setProgramName(body.name ?? "");
+          setCanEdit(Boolean(body.can_edit ?? body.mine));
+        } else {
+          const response = await fetch(`/api/models/${target.modelId}/reward-program`);
+          const body = response.ok ? await response.json() : null;
+          loaded = body?.program ?? null;
+          setProgramName(loaded?.name ?? "");
+          setCanEdit(true);
+        }
+
         const next = loaded ?? PRESETS.default.build();
         setProgram(next);
         setNodes(toNodes(next));
         setEdges(toEdges(next));
-      } catch {
-        setError("Could not load this model's reward program.");
+        setError(null);
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
       }
     },
     [setNodes, setEdges],
   );
 
   useEffect(() => {
-    if (modelId != null && Number.isFinite(modelId)) void load(modelId);
-  }, [modelId, load]);
+    if (programId != null && Number.isFinite(programId)) void load({ programId });
+    else if (modelId != null && Number.isFinite(modelId)) void load({ modelId });
+  }, [programId, modelId, load]);
 
   // The layout lands after mount, so React Flow's one-shot fitView on mount is against
   // empty geometry and leaves the canvas blank. Refit once nodes exist.
@@ -408,7 +444,12 @@ function RewardBuilderInner() {
     try {
       if (fatal.length) throw new Error(fatal[0].message);
       const body = { ...current, visibility };
-      const response = await fetch(`/api/models/${modelId}/reward-program`, {
+      // A library program saves to itself; a model's copy saves to that model.
+      const endpoint =
+        programId != null
+          ? `/api/reward-programs/${programId}`
+          : `/api/models/${modelId}/reward-program`;
+      const response = await fetch(endpoint, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ program: body }),
@@ -498,7 +539,7 @@ function RewardBuilderInner() {
     <div>
       <div className="row row--between">
         <div>
-          <h1>Reward program</h1>
+          <h1>{programName || "Reward program"}</h1>
           <p className="muted" style={{ margin: 0 }}>
             Build the number the model is trained against. Positive rewards the move,
             negative punishes it. Ports are typed, so only matching values connect.
@@ -564,7 +605,7 @@ function RewardBuilderInner() {
           </button>
           <button onClick={() => void exportString()}>Share string</button>
           <button onClick={() => void importString()}>Import string</button>
-          {modelId != null && (
+          {modelId != null && programId == null && (
             <label className="field" style={{ margin: 0 }}>
               Model
               <input
@@ -577,12 +618,24 @@ function RewardBuilderInner() {
           )}
           <button onClick={() => loadPreset("default")}>Default</button>
           <button onClick={() => loadPreset("early")}>Early game</button>
-          <button className="primary" disabled={saving} onClick={() => void save("private")}>
-            Save private
-          </button>
-          <button disabled={saving} onClick={() => void save("public")}>
-            Save public
-          </button>
+          {canEdit ? (
+            <>
+              <button
+                className="primary"
+                disabled={saving}
+                onClick={() => void save("private")}
+              >
+                Save private
+              </button>
+              <button disabled={saving} onClick={() => void save("public")}>
+                Save public
+              </button>
+            </>
+          ) : (
+            <span className="muted" style={{ fontSize: "0.72rem" }}>
+              Read-only: someone else's program. Import a copy to edit it.
+            </span>
+          )}
         </div>
       </div>
 

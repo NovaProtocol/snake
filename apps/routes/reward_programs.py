@@ -304,6 +304,7 @@ async def browse_programs(
             row, model_name, row.owner_id == user.id, marks.get(row.id)
         )
         item.update(merged)
+        item["can_edit"] = row.owner_id == user.id
         item["blocks"] = len(row.blocks or [])
         item["edges"] = len(row.edges or [])
         items.append(item)
@@ -347,6 +348,9 @@ async def get_program_by_id(
 
     item = _summary(row, model.name if model else None, row.owner_id == user.id, mark)
     item.update(totals)
+    # Ownership decides editing. A system-owned program is a shipped reference and stays
+    # read-only, which is the point of shipping it under the system account.
+    item["can_edit"] = row.owner_id == user.id
     return item
 
 
@@ -461,3 +465,30 @@ async def put_plan(
     row.segments = cleaned
     await db.commit()
     return {"ok": True, "segments": cleaned}
+
+
+@router.put("/reward-programs/{program_id}")
+async def update_program(
+    program_id: int,
+    payload: ProgramPut,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Edit a library program in place. Only its owner may change it."""
+    row = await db.get(RewardProgramRow, program_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Program not found")
+    if row.owner_id != user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the owner can edit a program. Import a copy to change it.",
+        )
+
+    _check(payload.program)
+    row.name = payload.program.name
+    row.visibility = payload.program.visibility
+    row.description = payload.program.description
+    row.blocks = payload.program.blocks
+    row.edges = payload.program.edges
+    await db.commit()
+    return {"ok": True, "id": row.id}
