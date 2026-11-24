@@ -64,6 +64,33 @@ def model_dir(data_dir: Path, model_id: int) -> Path:
     return data_dir / "models" / str(model_id)
 
 
+def _append_series(
+    metrics: dict[str, Any] | None, mode: str, entry: dict[str, Any], episode: int
+) -> None:
+    """Keep an episode curve on the job, separate from the rolling `history` window.
+
+    `history` is capped at 200 entries so the row stays small, which makes it useless as a
+    long-term curve. This keeps one compact point per episode, in the same shape the browser
+    posts, so the chart reads the same whether a run was trained here or on a client.
+    """
+    from shared.series import append_point
+
+    if metrics is None:
+        return
+    append_point(
+        metrics,
+        mode,
+        {
+            "episode": int(episode),
+            "length": int(entry.get("length", 0) or 0),
+            "food": int(entry.get("food", 0) or 0),
+            "reward": float(entry.get("reward", 0.0) or 0.0),
+            "result": str(entry.get("result", "") or ""),
+            "won": str(entry.get("result", "")).startswith("win"),
+        },
+    )
+
+
 def merge_history(
     previous: list[dict[str, Any]],
     current: list[dict[str, Any]],
@@ -285,6 +312,7 @@ async def run_job(job_id: int) -> None:
             if len(history) > 200:
                 history.pop(0)
 
+            _append_series(job.metrics, job.mode, history[-1], total_before + job.episodes_done)
             job.metrics = {
                 **(job.metrics or {}),
                 "history": history,

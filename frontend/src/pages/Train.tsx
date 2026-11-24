@@ -3,6 +3,9 @@ import { useParams } from "react-router-dom";
 import { api, type ModelSummary, type Rewards, type TrainingJob } from "../api";
 import { Board } from "../components/Board";
 import { ClientTraining } from "../components/ClientTraining";
+import { Timeline } from "../components/Timeline";
+import { SeriesChart, useSeries } from "../components/SeriesChart";
+import { Recorder } from "../train/recorder.ts";
 import type { ArenaState } from "../game/engine";
 
 function frameToArena(frame: {
@@ -55,6 +58,12 @@ export function Train() {
   const [opponents, setOpponents] = useState<Array<{ id: number; name: string }>>([]);
 
   const [watching, setWatching] = useState(false);
+  // Run until stopped: the episode count becomes irrelevant, so the box is disabled and
+  // the server gets a large ceiling rather than a number the user has to guess.
+  const [untilStopped, setUntilStopped] = useState(false);
+  const [recording, setRecording] = useState<import("../train/recorder.ts").Recording | null>(null);
+  const recorder = useRef<Recorder | null>(null);
+  const series = useSeries(modelId, mode);
   const [arena, setArena] = useState<ArenaState | null>(null);
   const watcher = useRef<EventSource | null>(null);
 
@@ -122,6 +131,22 @@ export function Train() {
               }
             : current,
         );
+        if (Array.isArray(payload.history)) {
+          const latest = payload.history[payload.history.length - 1];
+          if (latest && typeof latest.episode === "number") {
+            // `history` is the run's own log; mirror each new episode into the stored curve
+            // once, keyed by its lifetime episode number so a resend cannot duplicate it.
+            const key = latest.lifetime_episode ?? latest.episode;
+            series.record({
+              length: Number(latest.length ?? 0),
+              food: Number(latest.food ?? 0),
+              reward: Number(latest.reward ?? 0),
+              result: String(latest.result ?? ""),
+              won: String(latest.result ?? "").startsWith("win"),
+            });
+            void key;
+          }
+        }
         if (
           ["finished", "failed", "stopped"].includes(payload.status ?? "") &&
           !payload.history
@@ -151,7 +176,9 @@ export function Train() {
       const started = await api.startTraining({
         model_id: modelId,
         mode,
-        episodes,
+        // A stopped run is the normal way to end one, so the ceiling only has to be higher
+        // than anyone will reach rather than meaningful.
+        episodes: untilStopped ? 20000 : episodes,
         opponent_kind: mode === "versus" ? opponentKind : null,
         opponent_model_id: mode === "versus" ? opponentModelId : null,
       });
@@ -208,6 +235,12 @@ export function Train() {
     setWatching(true);
     setError(null);
 
+    // One recording per watched run. The recorder is built lazily from the first frame,
+    // because the spawn snapshot can only be derived from the stream: `arena` is null
+    // until something has been drawn, so seeding from it would drop every recording.
+    recorder.current = null;
+    setRecording(null);
+
     let seen = 0;
     const source = new EventSource(`/api/training/jobs/${job.id}/live`);
     watcher.current = source;
@@ -216,7 +249,14 @@ export function Train() {
       try {
         const frame = JSON.parse(event.data);
         seen += 1;
-        setArena(frameToArena(frame, board));
+        const next = frameToArena(frame, board);
+        setArena(next);
+        // The stream is one frame per tick, so appending here builds the whole episode
+        // from moves alone: the board at any point is replayed, never stored. The first
+        // frame of the stream is the spawn state, which is exactly what a replay needs.
+        if (!recorder.current) recorder.current = new Recorder(next);
+        else recorder.current.push(next, next.snakes.map((snake) => snake.direction));
+        setRecording(recorder.current ? { ...recorder.current.data } : null);
       } catch {
         /* ignore a malformed frame */
       }
@@ -283,8 +323,23 @@ export function Train() {
                 min={1}
                 max={20000}
                 value={episodes}
+                disabled={untilStopped}
                 onChange={(event) => setEpisodes(Number(event.target.value))}
+                style={untilStopped ? { opacity: 0.5 } : undefined}
               />
+            </label>
+            <label className="field">
+              Run
+              <span style={{ display: "flex", gap: "0.35rem", alignItems: "center", height: "2.1rem" }}>
+                <input
+                  type="checkbox"
+                  checked={untilStopped}
+                  onChange={(event) => setUntilStopped(event.target.checked)}
+                />
+                <span className="muted" style={{ fontSize: "0.8rem" }}>
+                  until stopped
+                </span>
+              </span>
             </label>
             {mode === "versus" && (
               <label className="field">
@@ -385,15 +440,34 @@ export function Train() {
                   }}
                 />
               </div>
+
             </div>
           )}
+
+          <div style={{ marginTop: "1rem" }}>
+            <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
+              <h3 style={{ margin: 0, fontSize: "0.9rem" }}>
+                {mode === "solo" ? "Length over episodes" : "Win rate over episodes"}
+              </h3>
+              <span className="muted" style={{ fontSize: "0.7rem" }}>
+                saves every 30 s
+              </span>
+            </div>
+            <SeriesChart points={series.points} mode={mode} />
+            {series.error ? (
+              <p className="muted" style={{ fontSize: "0.7rem", margin: 0 }}>
+                Could not save the curve: {series.error}
+              </p>
+            ) : null}
+          </div>
         </section>
 
         <section className="panel">
-          <h2>Watch the training state</h2>
+          <h2>Watch it learn</h2>
           <p className="muted" style={{ fontSize: "0.75rem" }}>
-            Live view of the run at {board.width}×{board.height}. Frames arrive as the
-            model produces them, so this is the real pace, not a replay.
+            Follows the run at {board.width}×{board.height} as the model produces each move,
+            and keeps what it sees so you can step back through it afterwards. Nothing is
+            downloaded twice: the board is rebuilt from the moves.
           </p>
           <Board arena={arena} size={360} label="training state" />
           <div className="row" style={{ marginTop: "0.5rem" }}>
@@ -402,7 +476,7 @@ export function Train() {
               onClick={() => void watchTrainingState()}
               disabled={!job || watching}
             >
-              {watching ? "Running…" : "Run"}
+              {watching ? "Following…" : "Follow the run"}
             </button>
             <button
               onClick={stopWatching}
@@ -413,6 +487,17 @@ export function Train() {
           </div>
         </section>
       </div>
+
+      <section className="panel">
+        <Timeline
+          recording={recording}
+          title={mode === "solo" ? "Episode timeline (length over time)" : "Episode timeline"}
+          onClear={() => {
+            recorder.current = null;
+            setRecording(null);
+          }}
+        />
+      </section>
 
       <section className="panel">
         <h2>Rewards and penalties</h2>

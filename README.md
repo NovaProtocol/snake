@@ -106,6 +106,26 @@ reading the owner's reward settings:
 | `win` | bonus for filling the board |
 | `max_steps_without_food` | episode cap without progress |
 
+### Watching a run, and the episode curve
+
+"Follow the run" streams one frame per tick and **records the moves, not the board**: each
+tick stores a single direction index per snake, so a 3,800-tick episode is about 30 kB
+instead of roughly 5.7 MB of snapshots. Scrubbing replays from the spawn state, which is
+exact because the engine is deterministic.
+
+Recordings live in the tab that made them and are never uploaded. Reloading discards them.
+
+Under the run statistics there is a per-episode curve, saved to the server:
+- **solo** plots length, because surviving longer is what is being learned;
+- **versus** plots win rate, because length says nothing about beating an opponent.
+
+Autosave is checked when an episode finishes: if more than 30 seconds have passed since the
+last successful save, the accumulated points are sent. A resend overwrites by episode number
+rather than duplicating, so a failed save is safe to retry.
+
+Episodes can also run "until stopped", which disables the episode count and lets the run
+end when you press Stop.
+
 ### Training in the browser
 
 The training page also trains on your own machine. The browser downloads the model's
