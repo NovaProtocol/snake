@@ -38,6 +38,7 @@ KNOWN_KINDS = {
     "compare", "and", "or", "not", "if",
     "distance", "path",
     "countAreas",
+    "kill",
     "reward",
 }
 
