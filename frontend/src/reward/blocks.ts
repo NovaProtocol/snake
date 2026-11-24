@@ -67,7 +67,13 @@ export const GAME_FIELDS = [
   { key: "ate", label: "Ate this tick", type: "bool" as ValueType, help: "True on the tick the snake took food. Use it to pay for eating." },
   { key: "died", label: "Died this tick", type: "bool" as ValueType, help: "True on the tick the snake died." },
   { key: "won", label: "Filled the board", type: "bool" as ValueType, help: "True when the snake occupies every cell." },
-  { key: "ticksSinceFood", label: "Ticks since food", type: "number" as ValueType, help: "How long since the snake last ate." },
+  { key: "tick", label: "Current tick", type: "number" as ValueType, help: "How many ticks have elapsed this episode." },
+  {
+    key: "lastAteTick",
+    label: "Last ate on tick",
+    type: "number" as ValueType,
+    help: "The tick the snake last ate on, starting at 0. Subtract it from the current tick to get ticks since food, and compare that against whatever cap you think is fair. The subtraction is yours to build.",
+  },
   { key: "reachable", label: "Reachable cells", type: "number" as ValueType, help: "Cells the head can still flood-fill to." },
   { key: "reachableRatio", label: "Reachable fraction", type: "number" as ValueType, help: "Reachable cells divided by the board size, between 0 and 1." },
   { key: "tailReachable", label: "Can reach tail", type: "bool" as ValueType, help: "False once the snake has sealed itself into a pocket it cannot escape." },
@@ -545,13 +551,16 @@ export function defaultProgram(): RewardProgram {
       { id: "tick", kind: "constant", config: { value: -0.05 }, x: 300, y: 1120 },
 
       /* ---- when the episode ends ----
-         A run stops when it has gone more ticks without food than it has cells left to
-         reach. This was the trainer's own rule; it belongs to the program, so a program can
-         change it or remove it entirely. */
-      { id: "capTicks", kind: "read", config: { subject: "game" }, fields: ["ticksSinceFood"], x: 40, y: 1240 },
-      { id: "capRoom", kind: "read", config: { subject: "game" }, fields: ["reachable"], x: 40, y: 1340 },
-      { id: "capOver", kind: "compare", config: { op: "gt" }, x: 300, y: 1280 },
-      { id: "capKill", kind: "kill", config: { reason: "stalled: no food within the space left" }, x: 560, y: 1280 },
+         Nothing in the trainer stops a run. This is the only cap, and it is built here:
+         ticks since food is the current tick minus the tick it last ate on, compared with how
+         many cells it can still reach. A flat number would work too; this one shrinks as the
+         board fills, so a trapped snake ends sooner than an open one. */
+      { id: "capNow", kind: "read", config: { subject: "game" }, fields: ["tick"], x: 40, y: 1200 },
+      { id: "capAte", kind: "read", config: { subject: "game" }, fields: ["lastAteTick"], x: 40, y: 1300 },
+      { id: "capWait", kind: "subtract", config: {}, x: 300, y: 1240 },
+      { id: "capRoom", kind: "read", config: { subject: "game" }, fields: ["reachable"], x: 40, y: 1400 },
+      { id: "capOver", kind: "compare", config: { op: "gt" }, x: 560, y: 1300 },
+      { id: "capKill", kind: "kill", config: { reason: "stalled: no food within the space left" }, x: 820, y: 1300 },
 
       // Sum everything, then keep the total inside the usual range.
       { id: "sum", kind: "add", config: {}, x: 820, y: 560 },
@@ -586,7 +595,9 @@ export function defaultProgram(): RewardProgram {
       { from: "sum", fromPort: "value", to: "final", toPort: "a" },
       { from: "final", fromPort: "value", to: "out", toPort: "value" },
 
-      { from: "capTicks", fromPort: "ticksSinceFood", to: "capOver", toPort: "a" },
+      { from: "capNow", fromPort: "tick", to: "capWait", toPort: "a" },
+      { from: "capAte", fromPort: "lastAteTick", to: "capWait", toPort: "b" },
+      { from: "capWait", fromPort: "value", to: "capOver", toPort: "a" },
       { from: "capRoom", fromPort: "reachable", to: "capOver", toPort: "b" },
       { from: "capOver", fromPort: "value", to: "capKill", toPort: "condition" },
     ],
@@ -650,10 +661,12 @@ export function earlyGameProgram(): RewardProgram {
       { id: "tick", kind: "constant", config: { value: -0.05 }, x: 580, y: 1140 },
 
       /* ---- when the episode ends ---- */
-      { id: "capTicks", kind: "read", config: { subject: "game" }, fields: ["ticksSinceFood"], x: 40, y: 1240 },
-      { id: "capRoom", kind: "read", config: { subject: "game" }, fields: ["reachable"], x: 40, y: 1340 },
-      { id: "capOver", kind: "compare", config: { op: "gt" }, x: 300, y: 1280 },
-      { id: "capKill", kind: "kill", config: { reason: "stalled: no food within the space left" }, x: 560, y: 1280 },
+      { id: "capNow", kind: "read", config: { subject: "game" }, fields: ["tick"], x: 40, y: 1200 },
+      { id: "capAte", kind: "read", config: { subject: "game" }, fields: ["lastAteTick"], x: 40, y: 1300 },
+      { id: "capWait", kind: "subtract", config: {}, x: 300, y: 1240 },
+      { id: "capRoom", kind: "read", config: { subject: "game" }, fields: ["reachable"], x: 40, y: 1400 },
+      { id: "capOver", kind: "compare", config: { op: "gt" }, x: 560, y: 1300 },
+      { id: "capKill", kind: "kill", config: { reason: "stalled: no food within the space left" }, x: 820, y: 1300 },
 
       /* ---- sum ---- */
       { id: "sum", kind: "add", config: {}, x: 1060, y: 560 },
@@ -698,7 +711,9 @@ export function earlyGameProgram(): RewardProgram {
       { from: "sum", fromPort: "value", to: "final", toPort: "a" },
       { from: "final", fromPort: "value", to: "out", toPort: "value" },
 
-      { from: "capTicks", fromPort: "ticksSinceFood", to: "capOver", toPort: "a" },
+      { from: "capNow", fromPort: "tick", to: "capWait", toPort: "a" },
+      { from: "capAte", fromPort: "lastAteTick", to: "capWait", toPort: "b" },
+      { from: "capWait", fromPort: "value", to: "capOver", toPort: "a" },
       { from: "capRoom", fromPort: "reachable", to: "capOver", toPort: "b" },
       { from: "capOver", fromPort: "value", to: "capKill", toPort: "condition" },
     ],

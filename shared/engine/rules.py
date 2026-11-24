@@ -61,14 +61,14 @@ def resolve_tick(arena: Arena, directions: list[tuple[int, int]]) -> dict:
         if index in dies:
             continue
         for other_index in pre.get(target, []):
-            if other_index == index:
-                continue
+            # A snake must collide with its own body too. Skipping the self-holder let a
+            # snake crawl into its own neck and survive, which is not how snake works.
             other = arena.snakes[other_index]
             # The other tail vacates only if that snake survives this tick.
             if target == other.tail and other_index not in dies and len(other.cells) > 1:
                 continue
             dies.add(index)
-            reasons[index] = "body"
+            reasons[index] = "self" if other_index == index else "body"
             break
 
     eaten_any = False

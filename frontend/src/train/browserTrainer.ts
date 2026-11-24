@@ -22,8 +22,8 @@ import {
 } from "./jaxGraph.ts";
 import {
   type ArenaState,
+  type Direction,
   resolveTick,
-  legalDirections,
   OUTPUT_ORDER,
   cells,
 } from "../game/engine.ts";
@@ -41,7 +41,6 @@ export interface EpisodeStats {
   length: number;
   reward: number;
   result: string;
-  starved: boolean;
 }
 
 export interface TrainOptions {
@@ -301,7 +300,15 @@ export class BrowserTrainer {
   }
 
   async runEpisode(): Promise<EpisodeStats> {
-    const arena = createSolo(this.width, this.height, (this.seed + this.episode * 104729) >>> 0);
+    // No step cap. The engine's cap exists so a match cannot hang; a training episode is
+    // ended by death, which the engine enforces, or by the program's kill block. Passing
+    // Infinity here is deliberate and visible rather than a hidden default.
+    const arena = createSolo(
+      this.width,
+      this.height,
+      (this.seed + this.episode * 104729) >>> 0,
+      Number.POSITIVE_INFINITY,
+    );
     this.lastArena = arena;
     this.episode += 1;
     const activeProgram = this.programForEpisode();
@@ -312,8 +319,9 @@ export class BrowserTrainer {
     const recorder = new Recorder(arena);
 
     const rewards: number[] = [];
-    let sinceFood = 0;
-    let starved = false;
+    // The tick the snake last ate, starting at 0. The program subtracts this from the
+    // current tick to get "ticks since food" itself, rather than being handed the answer.
+    let lastAteTick = 0;
     let killReason: string | null = null;
 
     // A single tick is a few milliseconds, so yielding on a time budget keeps every
@@ -343,16 +351,22 @@ export class BrowserTrainer {
       );
       const scores = flattenNested(scoresTensor.js(), new Float32Array(4));
 
-      const legal = legalDirections(arena, 0);
-      if (!legal.length) break;
+      /* All four directions are candidates. The only one excluded is the reversal, which is
+         a rule of the game rather than a helper: no snake game lets you turn back into your
+         own neck. A wall or a body is a legal, fatal choice, so the model can make it, the
+         engine kills it, and the program sees a real death it can learn from.
 
-      // Sample from the legal set only, and differentiate the same distribution.
-      const indices = legal.map(
-        (d) => OUTPUT_ORDER.findIndex((o) => o[0] === d[0] && o[1] === d[1]),
-      );
-      const legalScores = indices.map((i) => scores[i]);
-      const peak = Math.max(...legalScores);
-      const exps = legalScores.map((v) => Math.exp(Math.min(50, v - peak)));
+         Sampling and the gradient use the same masked distribution. */
+      const reverse = arena.snakes[0].direction;
+      const choices: Array<{ index: number; direction: Direction }> = [];
+      OUTPUT_ORDER.forEach((direction, index) => {
+        if (direction[0] === -reverse[0] && direction[1] === -reverse[1]) return;
+        choices.push({ index, direction });
+      });
+
+      const choiceScores = choices.map((choice) => scores[choice.index]);
+      const peak = Math.max(...choiceScores);
+      const exps = choiceScores.map((v) => Math.exp(Math.min(50, v - peak)));
       const total = exps.reduce((a, b) => a + b, 0) || 1;
       const probs = exps.map((v) => v / total);
 
@@ -368,9 +382,9 @@ export class BrowserTrainer {
 
       const beforeFood = arena.snakes[0].foodEaten;
       const beforeAlive = arena.snakes[0].alive;
-      resolveTick(arena, [legal[pick]]);
+      resolveTick(arena, [choices[pick].direction]);
       this.ticksRun += 1;
-      recorder.push(arena, [legal[pick]]);
+      recorder.push(arena, [choices[pick].direction]);
       // Throttled: the canvas is redrawn about 20 times a second regardless, and a React
       // state update per tick was most of the cost of a run.
       if (performance.now() - lastPaint >= PAINT_INTERVAL_MS) {
@@ -394,17 +408,14 @@ export class BrowserTrainer {
       const evaluated = evaluateProgram(activeProgram, {
         arena,
         index: 0,
-        ticksSinceFood: sinceFood,
+        lastAteTick,
         ate,
         died,
         won,
       });
       const reward = evaluated.reward;
       rewards.push(reward);
-      if (evaluated.kill) {
-        killReason = evaluated.kill;
-        starved = true;
-      }
+      if (evaluated.kill) killReason = evaluated.kill;
 
       // One gradient step per tick: the log-probability of the move actually taken, scaled
       // by that tick's reward. Holding the whole episode's graph is what costs gigabytes.
@@ -413,7 +424,7 @@ export class BrowserTrainer {
       // after resolveTick. Using the new observation would pair this action with a board it
       // never saw, which quietly trains the wrong function.
       const mask = new Float32Array(4);
-      mask[indices[pick]] = 1;
+      mask[choices[pick].index] = 1;
       // Advantage = reward minus a running expectation. This is the online form of the
       // episode-normalised advantage the server computes, and it is what makes the
       // update signal a good move rather than "everything is fine".
@@ -424,11 +435,10 @@ export class BrowserTrainer {
       const grads = this.gradient(this.tree(), this.buildFeeds(observed), npFromPlane(mask, [4]));
       this.applyGradients(grads, advantage);
 
-      if (ate) sinceFood = 0;
-      else sinceFood += 1;
+      if (ate) lastAteTick = arena.ticks;
 
-      // A program ends the episode itself, through its kill block, so nothing here decides
-      // when a run stops. The reason it names is what the episode reports.
+      // Nothing in the trainer ends a run. Death is enforced by the engine and reported by
+      // it; everything else is the reward program's decision through its kill block.
       if (killReason) {
         arena.done = true;
         arena.result = killReason;
@@ -442,8 +452,7 @@ export class BrowserTrainer {
       food: arena.snakes[0].foodEaten,
       length: arena.snakes[0].cells.length,
       reward: rewards.reduce((a, b) => a + b, 0),
-      result: arena.result ?? "stepcap",
-      starved,
+      result: arena.result ?? "ended",
     };
   }
 

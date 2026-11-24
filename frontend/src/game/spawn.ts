@@ -73,6 +73,8 @@ export function createArena(
     height,
     seed,
     decayEvery: options.decayEvery ?? 0,
+    // A default bound so an interactive game cannot run forever. Training passes Infinity
+    // explicitly, because a training episode must be ended only by death or by its program.
     stepCap: options.stepCap ?? 50 * width * height,
     snakes,
     food: null,

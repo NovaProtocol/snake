@@ -216,9 +216,12 @@ export function resolveTick(
   for (const move of moves) {
     if (dies.has(move.index)) continue;
     for (const holder of pre.get(`${move.target[0]},${move.target[1]}`) ?? []) {
-      if (holder === move.index) continue;
+      /* A snake must collide with its own body too. The old check skipped the snake
+         entirely when it was its own holder, so crawling into your own neck was silently
+         allowed and never reported as a death. */
       const other = arena.snakes[holder];
       const tail = other.cells[other.cells.length - 1];
+      // The tail cell frees up this tick, so moving into it is legal for anyone.
       if (
         move.target[0] === tail[0] &&
         move.target[1] === tail[1] &&
@@ -228,7 +231,7 @@ export function resolveTick(
         continue;
       }
       dies.add(move.index);
-      reasons.set(move.index, "body");
+      reasons.set(move.index, holder === move.index ? "self" : "body");
       break;
     }
   }
@@ -292,14 +295,20 @@ export function resolveTick(
 
 function settle(arena: ArenaState): void {
   const alive = arena.snakes.filter((snake) => snake.alive);
+  const death = (index: number) =>
+    arena.snakes[index].deathReason ?? "collision";
+
   if (arena.snakes.length === 1) {
     if (!alive.length) {
       arena.done = true;
-      arena.result = "dead";
+      // Name the cause rather than saying "dead": hit a wall, your own body, and so on.
+      arena.result = `dead: ${death(0)}`;
     } else if (alive[0].cells.length >= cells(arena)) {
       arena.done = true;
       arena.result = "full";
     } else if (arena.ticks >= arena.stepCap) {
+      // Only a caller that supplied a stepCap reaches this. Training supplies none, so a
+      // training run is never ended by the engine.
       arena.done = true;
       arena.result = "stepcap";
     }

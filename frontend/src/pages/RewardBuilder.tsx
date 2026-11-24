@@ -328,10 +328,13 @@ function RewardBuilderInner() {
      and can tell when they are writing 1000 where -1..1 is expected. */
   useEffect(() => {
     try {
-      const arena = createSolo(board.width, board.height, 12345);
       const samples: number[] = [];
-      for (let ticks = 0; ticks <= 40; ticks += 8) {
-        samples.push(evaluate(current, { arena, index: 0, ticksSinceFood: ticks }).reward);
+      for (let elapsed = 0; elapsed <= 40; elapsed += 8) {
+        const arena = createSolo(board.width, board.height, 12345);
+        // Advance the clock so the program's own "current tick minus last ate" arithmetic
+        // shows an increasing value, exactly as it would mid-episode.
+        arena.ticks = elapsed;
+        samples.push(evaluate(current, { arena, index: 0, lastAteTick: 0 }).reward);
       }
       const finite = samples.filter((value) => Number.isFinite(value));
       setRange(finite.length ? { low: Math.min(...finite), high: Math.max(...finite) } : null);
