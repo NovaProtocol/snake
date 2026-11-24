@@ -772,6 +772,16 @@ function RewardBuilderInner() {
                         </option>
                       ))}
                     </select>
+                  ) : setting.type === "text" ? (
+                    <input
+                      type="text"
+                      value={String(selectedBlock.config[setting.key] ?? setting.default)}
+                      onChange={(event) =>
+                        updateBlock(selectedBlock.id, {
+                          config: { ...selectedBlock.config, [setting.key]: event.target.value },
+                        })
+                      }
+                    />
                   ) : (
                     <input
                       type="number"

@@ -282,7 +282,7 @@ function order(program: RewardProgram): BlockInstance[] {
 export function evaluate(
   program: RewardProgram,
   context: EvalContext,
-): { values: Map<string, Value>; reward: number } {
+): { values: Map<string, Value>; reward: number; kill: string | null } {
   const values = new Map<string, Value>();
   const incoming = new Map<string, ProgramEdge[]>();
   for (const edge of program.edges) {
@@ -418,6 +418,11 @@ export function evaluate(
         break;
       }
 
+      case "kill": {
+        // A kill block has no outputs; it ends the run when its condition is true.
+        break;
+      }
+
       case "reward":
         // Handled below; it has no outputs.
         break;
@@ -429,7 +434,18 @@ export function evaluate(
 
   const terminal = program.blocks.find((block) => block.kind === "reward");
   const reward = terminal ? asNumber(input(terminal.id, "value")) : 0;
-  return { values, reward };
+
+  // The first kill block whose condition is true ends the episode, and its reason is what
+  // the run reports. A program with no kill block simply runs to the engine's own end.
+  let kill: string | null = null;
+  for (const block of program.blocks) {
+    if (block.kind !== "kill") continue;
+    if (!asBool(input(block.id, "condition"))) continue;
+    kill = String(block.config.reason ?? "ended by the program");
+    break;
+  }
+
+  return { values, reward, kill };
 }
 
 /** Suggested range, used by the editor to warn about a runaway program. */

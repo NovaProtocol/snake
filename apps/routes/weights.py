@@ -91,10 +91,11 @@ async def upload_weights(
         db.add(version)
         await db.flush()
 
-    target = _state_file(model.id)
+    # The web image does not carry torch, on purpose: it is a 2 GB dependency that only the
+    # trainer needs. Browser weights are therefore stored as plain JSON here and the worker
+    # converts them to the torch state file during its compile pass.
+    target = _weights_file(model.id)
     target.parent.mkdir(parents=True, exist_ok=True)
-
-    import torch
 
     # Merge with what is already stored. A client that uploads a subset (a graph it only
     # partly rebuilt, or an interrupted transfer) must not silently reset every layer it
@@ -103,20 +104,21 @@ async def upload_weights(
     previous_meta: dict[str, Any] = {}
     if target.is_file():
         try:
-            old = torch.load(target, map_location="cpu", weights_only=False)
+            old = json.loads(target.read_text())
             if isinstance(old, dict):
-                previous = dict(old.get("state_dict") or {})
+                previous = dict(old.get("tensors") or {})
                 previous_meta = dict(old.get("meta") or {})
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, ValueError):
             previous = {}
 
     merged = {**previous, **state}
-    torch.save(
-        {
-            "state_dict": merged,
-            "meta": {**previous_meta, "source": "browser", "episodes": payload.episodes},
-        },
-        target,
+    target.write_text(
+        json.dumps(
+            {
+                "tensors": merged,
+                "meta": {**previous_meta, "source": "browser", "episodes": payload.episodes},
+            }
+        )
     )
 
     version.status = "pending"
@@ -142,17 +144,22 @@ async def upload_weights(
     }
 
 
-def _state_file(model_id: int):
-    """Where the browser-trained weights land, beside the compiled artifacts."""
+def _weights_file(model_id: int):
+    """Where browser-trained weights wait for the worker, as JSON.
+
+    Deliberately separate from `model.state.pt`: that file is torch's, and the web image
+    cannot write it. The worker merges this into the real state file on its next compile.
+    """
     from pathlib import Path
 
-    return Path(get_config().data_dir) / "models" / str(model_id) / "training" / "model.state.pt"
+    return Path(get_config().data_dir) / "models" / str(model_id) / "training" / "browser_weights.json"
 
 
 def _to_state_dict(tensors: list[WeightTensor], definition: dict[str, Any]) -> dict[str, Any]:
-    """Rebuild the torch state_dict keyed exactly as `GraphModule` names it."""
-    import torch
+    """Validate the tensors and key them exactly as `GraphModule` names them.
 
+    Returns plain lists, not torch tensors: this runs in the web image, which has no torch.
+    """
     nodes = {node["id"]: node for node in definition.get("nodes", [])}
     state: dict[str, Any] = {}
     for tensor in tensors:
@@ -178,8 +185,10 @@ def _to_state_dict(tensors: list[WeightTensor], definition: dict[str, Any]) -> d
                     f"{len(tensor.data)}"
                 ),
             )
-        flat = torch.tensor(tensor.data, dtype=torch.float32)
-        state[tensor.name] = flat.reshape([int(dim) for dim in tensor.shape])
+        state[tensor.name] = {
+            "shape": [int(dim) for dim in tensor.shape],
+            "data": [float(value) for value in tensor.data],
+        }
     return state
 
 
@@ -212,31 +221,36 @@ async def download_weights(
         )
     ).scalar_one_or_none()
 
-    source = _state_file(model.id)
-    if not source.is_file():
-        raise HTTPException(status_code=404, detail="This model has no trained weights yet")
+    source = _weights_file(model.id)
+    state_source = _state_file(model.id)
 
-    import torch
+    if not source.is_file():
+        # Nothing trained in the browser yet. Fall back to what the worker can tell us
+        # without torch, which is nothing on an older artifact, so say so plainly.
+        raise HTTPException(
+            status_code=404,
+            detail="This model has no saved weights yet. Train it here, or compile it first.",
+        )
 
     try:
-        payload = torch.load(source, map_location="cpu", weights_only=False)
-    except (OSError, RuntimeError, ValueError) as exc:
+        payload = json.loads(source.read_text())
+    except (OSError, ValueError) as exc:
         raise HTTPException(
             status_code=500, detail=f"could not read the saved weights: {exc}"
         ) from exc
 
-    saved = payload.get("state_dict", payload) if isinstance(payload, dict) else {}
-    meta = payload.get("meta", {}) if isinstance(payload, dict) else {}
+    saved = payload.get("tensors") or {}
+    meta = payload.get("meta") or {}
     if not isinstance(saved, dict):
         raise HTTPException(status_code=500, detail="the saved weights are malformed")
 
     tensors = [
         {
             "name": name,
-            "shape": list(tensor.shape),
-            "data": tensor.flatten().tolist(),
+            "shape": list(item["shape"]),
+            "data": list(item["data"]),
         }
-        for name, tensor in saved.items()
+        for name, item in saved.items()
     ]
     return {
         "tensors": tensors,

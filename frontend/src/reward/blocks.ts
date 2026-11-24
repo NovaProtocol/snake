@@ -310,6 +310,25 @@ export const BLOCKS: BlockSpec[] = [
     outputs: [{ name: "count", type: "number" }],
   },
 
+  {
+    kind: "kill",
+    label: "End the episode",
+    category: "output",
+    description:
+      "Stops the episode when the condition is true. This is where a training program ends a run early: a cap on ticks without food, a sealed board, anything you can express as a true or false. The reason you type is what the episode reports.",
+    inputs: [{ name: "condition", type: "bool" }],
+    outputs: [],
+    settings: [
+      {
+        key: "reason",
+        label: "Reason",
+        type: "text",
+        default: "ended by the program",
+        help: "Shown in the episode list and the timeline, so a run says why it stopped.",
+      },
+    ],
+  },
+
   /* ---- output ---- */
   {
     kind: "reward",
@@ -525,6 +544,15 @@ export function defaultProgram(): RewardProgram {
       // Per-tick cost so coasting is never free.
       { id: "tick", kind: "constant", config: { value: -0.05 }, x: 300, y: 1120 },
 
+      /* ---- when the episode ends ----
+         A run stops when it has gone more ticks without food than it has cells left to
+         reach. This was the trainer's own rule; it belongs to the program, so a program can
+         change it or remove it entirely. */
+      { id: "capTicks", kind: "read", config: { subject: "game" }, fields: ["ticksSinceFood"], x: 40, y: 1240 },
+      { id: "capRoom", kind: "read", config: { subject: "game" }, fields: ["reachable"], x: 40, y: 1340 },
+      { id: "capOver", kind: "compare", config: { op: "gt" }, x: 300, y: 1280 },
+      { id: "capKill", kind: "kill", config: { reason: "stalled: no food within the space left" }, x: 560, y: 1280 },
+
       // Sum everything, then keep the total inside the usual range.
       { id: "sum", kind: "add", config: {}, x: 820, y: 560 },
       { id: "final", kind: "clamp", config: { min: -1, max: 1 }, x: 1040, y: 560 },
@@ -557,6 +585,10 @@ export function defaultProgram(): RewardProgram {
 
       { from: "sum", fromPort: "value", to: "final", toPort: "a" },
       { from: "final", fromPort: "value", to: "out", toPort: "value" },
+
+      { from: "capTicks", fromPort: "ticksSinceFood", to: "capOver", toPort: "a" },
+      { from: "capRoom", fromPort: "reachable", to: "capOver", toPort: "b" },
+      { from: "capOver", fromPort: "value", to: "capKill", toPort: "condition" },
     ],
   };
 }
@@ -617,6 +649,12 @@ export function earlyGameProgram(): RewardProgram {
 
       { id: "tick", kind: "constant", config: { value: -0.05 }, x: 580, y: 1140 },
 
+      /* ---- when the episode ends ---- */
+      { id: "capTicks", kind: "read", config: { subject: "game" }, fields: ["ticksSinceFood"], x: 40, y: 1240 },
+      { id: "capRoom", kind: "read", config: { subject: "game" }, fields: ["reachable"], x: 40, y: 1340 },
+      { id: "capOver", kind: "compare", config: { op: "gt" }, x: 300, y: 1280 },
+      { id: "capKill", kind: "kill", config: { reason: "stalled: no food within the space left" }, x: 560, y: 1280 },
+
       /* ---- sum ---- */
       { id: "sum", kind: "add", config: {}, x: 1060, y: 560 },
       { id: "final", kind: "clamp", config: { min: -2, max: 3 }, x: 1280, y: 560 },
@@ -659,6 +697,10 @@ export function earlyGameProgram(): RewardProgram {
 
       { from: "sum", fromPort: "value", to: "final", toPort: "a" },
       { from: "final", fromPort: "value", to: "out", toPort: "value" },
+
+      { from: "capTicks", fromPort: "ticksSinceFood", to: "capOver", toPort: "a" },
+      { from: "capRoom", fromPort: "reachable", to: "capOver", toPort: "b" },
+      { from: "capOver", fromPort: "value", to: "capKill", toPort: "condition" },
     ],
   };
 }

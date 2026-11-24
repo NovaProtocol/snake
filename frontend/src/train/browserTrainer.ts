@@ -86,30 +86,6 @@ function flattenNested(value: any, out: Float32Array): Float32Array {
 }
 
 /** Head-to-tail reachability, mirroring `arena.tail_reachable`. */
-/** Cells reachable from the head, mirroring `arena.reachable_cells`. */
-function reachableCells(arena: ArenaState, index: number): number {
-  const snake = arena.snakes[index];
-  const [hx, hy] = snake.cells[0];
-  const blocked = new Set<string>();
-  snake.cells.slice(1, -1).forEach(([x, y]) => blocked.add(`${x},${y}`));
-
-  const seen = new Set<string>([`${hx},${hy}`]);
-  const stack: Array<[number, number]> = [[hx, hy]];
-  while (stack.length) {
-    const [x, y] = stack.pop()!;
-    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]] as const) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= arena.width || ny >= arena.height) continue;
-      const key = `${nx},${ny}`;
-      if (seen.has(key) || blocked.has(key)) continue;
-      seen.add(key);
-      stack.push([nx, ny]);
-    }
-  }
-  return seen.size;
-}
-
 export class BrowserTrainer {
   private graph: GraphDef;
   private shapes: Map<string, number[]>;
@@ -338,6 +314,7 @@ export class BrowserTrainer {
     const rewards: number[] = [];
     let sinceFood = 0;
     let starved = false;
+    let killReason: string | null = null;
 
     // A single tick is a few milliseconds, so yielding on a time budget keeps every
     // uninterrupted block inside one frame without paying a timer per tick.
@@ -414,15 +391,20 @@ export class BrowserTrainer {
           "no reward program selected: choose one from the program library before training",
         );
       }
-      const reward = evaluateProgram(activeProgram, {
+      const evaluated = evaluateProgram(activeProgram, {
         arena,
         index: 0,
         ticksSinceFood: sinceFood,
         ate,
         died,
         won,
-      }).reward;
+      });
+      const reward = evaluated.reward;
       rewards.push(reward);
+      if (evaluated.kill) {
+        killReason = evaluated.kill;
+        starved = true;
+      }
 
       // One gradient step per tick: the log-probability of the move actually taken, scaled
       // by that tick's reward. Holding the whole episode's graph is what costs gigabytes.
@@ -445,13 +427,12 @@ export class BrowserTrainer {
       if (ate) sinceFood = 0;
       else sinceFood += 1;
 
-      if (snake.alive) {
-        const room = reachableCells(arena, 0);
-        if (sinceFood > room) {
-          arena.done = true;
-          arena.result = "stalled";
-          starved = true;
-        }
+      // A program ends the episode itself, through its kill block, so nothing here decides
+      // when a run stops. The reason it names is what the episode reports.
+      if (killReason) {
+        arena.done = true;
+        arena.result = killReason;
+        break;
       }
     }
 

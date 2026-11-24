@@ -11,6 +11,7 @@ through the shared database, which is how the web app observes progress.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import signal
@@ -54,6 +55,49 @@ SNAPSHOT_EVERY = 10
 async def settings(db) -> dict[str, Any]:
     rows = (await db.execute(select(GlobalSetting))).scalars().all()
     return {row.key: row.value for row in rows}
+
+
+def merge_browser_weights(module, artifact: Path) -> dict[str, Any]:
+    """Apply weights uploaded from the browser, then delete the handoff file.
+
+    The web process cannot write a torch state file, so it leaves JSON beside the artifact.
+    This runs before `load_state`, so the values land in the same place a server-side run
+    would have written them.
+    """
+    source = artifact.parent / "browser_weights.json"
+    if not source.is_file():
+        return {}
+
+    import torch
+
+    try:
+        payload = json.loads(source.read_text())
+    except (OSError, ValueError) as exc:
+        log.warning("could not read browser weights: %s", exc)
+        return {}
+
+    tensors = payload.get("tensors") or {}
+    current = module.state_dict()
+    updated = 0
+    for name, item in tensors.items():
+        target = current.get(name)
+        if target is None:
+            continue
+        shape = [int(dim) for dim in item.get("shape", [])]
+        values = item.get("data") or []
+        if len(values) != target.numel():
+            # A resized layer: copy the overlap and leave the rest at its initial value,
+            # which is what `load_state` does for a shape change.
+            flat = torch.tensor(values, dtype=torch.float32)
+            overlap = min(flat.numel(), target.numel())
+            target.flatten()[:overlap] = flat[:overlap]
+        else:
+            target.copy_(torch.tensor(values, dtype=torch.float32).reshape(shape))
+        updated += 1
+
+    source.unlink(missing_ok=True)
+    log.info("applied %d browser-trained tensors", updated)
+    return {"tensors": updated, "meta": payload.get("meta") or {}}
 
 
 def model_dir(data_dir: Path, model_id: int) -> Path:
@@ -136,8 +180,12 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
         module, _, ordered_names = build(
             graph.definition, graph.board_w, graph.board_h
         )
+        # Browser-trained weights arrive as JSON from the web image, which has no torch.
+        # Fold them into the state file here, before load_state reads it, so a client's
+        # training is what gets compiled.
+        browser = merge_browser_weights(module, target)
         report = load_state(module, target)
-        save_state(module, target)
+        save_state(module, target, browser.get("meta") or None)
         export(module, ordered_names, graph.board_w, graph.board_h, target)
     except (GraphShapeError, ValueError, RuntimeError) as exc:
         version.status = "error"
