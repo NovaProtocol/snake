@@ -1,9 +1,10 @@
-"""Training runner: REINFORCE over the legal-move softmax.
+"""Reference REINFORCE implementation, kept as the tests' oracle.
 
-Each episode drives the arena through one model's eyes. Actions are sampled from the legal
-directions only, and the reward stream comes from the owner's `reward_configs`. Versus mode
-freezes the opponent (its live model, or a snapshot of itself) so the learner's gradient is
-not chasing a moving target.
+Training runs in the browser now (`frontend/src/train/browserTrainer.ts`); nothing in the
+application imports this module. It stays because it is the reference the client's learner
+is checked against: the reward terms, the free-space episode budget and the tail penalty
+were all developed and pinned here first, and `tests/test_learning.py` still asserts that
+this version actually learns.
 """
 
 from __future__ import annotations

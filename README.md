@@ -93,9 +93,10 @@ seed, so neither side wins on spawn luck.
 
 ## Training
 
-Server-mediated, headless. Solo or versus (against its own live model, a chosen live
-model, or a random one). REINFORCE with an entropy bonus over the legal-move softmax,
-reading the owner's reward settings:
+Client-side. The browser downloads the model's weights, runs REINFORCE on jax-js, and
+uploads the result. The server does not train and has no training queue: `POST
+/api/training/jobs` no longer exists. Solo or versus, against its own live model, a chosen
+live model, or a random one, reading the owner's reward settings:
 
 | Setting | Meaning |
 |---|---|

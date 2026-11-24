@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from shared.db import session_factory
 from shared.models import Model, ModelGraph, ModelVersion
-from trainer.worker import compile_training_version, run_job
+from trainer.worker import compile_training_version
 
 
 def _compile(model_id: int) -> None:
@@ -77,47 +77,34 @@ def test_compile_endpoint_marks_pending(admin, client):
     assert response.json()["status"] == "pending"
 
 
-def test_versus_training_requires_a_live_opponent(user, client):
-    created = client.post("/api/models", json={"name": "Versus", "preset": "two_branch"})
+def test_training_is_not_started_on_the_server(user, client):
+    """There is no server training queue: training runs in the browser."""
+    created = client.post("/api/models", json={"name": "NoQueue", "preset": "two_branch"})
     model_id = created.json()["id"]
 
-    job = client.post(
-        "/api/training/jobs",
-        json={"model_id": model_id, "mode": "versus", "episodes": 1,
-              "opponent_kind": "random"},
-    )
-    assert job.status_code == 201
-
-    ids = [row["id"] for row in client.get("/api/training/jobs").json()["data"]]
-    assert job.json()["id"] in ids
-
-
-def test_training_job_control_endpoints(user, client):
-    created = client.post("/api/models", json={"name": "Ctl", "preset": "two_branch"})
-    model_id = created.json()["id"]
-    job = client.post(
+    response = client.post(
         "/api/training/jobs", json={"model_id": model_id, "mode": "solo", "episodes": 5}
     )
-    job_id = job.json()["id"]
-
-    stopped = client.post(f"/api/training/jobs/{job_id}/stop")
-    assert stopped.status_code == 200
-    assert stopped.json()["status"] == "stopping"
-
-    detail = client.get(f"/api/training/jobs/{job_id}").json()
-    assert detail["status"] == "stopping"
+    assert response.status_code == 405, response.text
 
 
-def test_second_job_for_the_same_model_conflicts(user, client):
-    created = client.post("/api/models", json={"name": "Dup", "preset": "two_branch"})
+def test_history_reports_the_model_totals(user, client):
+    """The page reads cumulative totals from the version, not from a running job."""
+    created = client.post("/api/models", json={"name": "Hist", "preset": "two_branch"})
     model_id = created.json()["id"]
 
-    first = client.post(
-        "/api/training/jobs", json={"model_id": model_id, "mode": "solo", "episodes": 3}
-    )
-    assert first.status_code == 201
+    response = client.get(f"/api/training/models/{model_id}/history")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["model_id"] == model_id
+    assert "metrics" in body
+    assert set(body["series"]) == {"solo", "versus"}
 
-    second = client.post(
-        "/api/training/jobs", json={"model_id": model_id, "mode": "solo", "episodes": 3}
-    )
-    assert second.status_code == 409
+
+def test_job_control_endpoints_are_gone(user, client):
+    """Pause, resume and stop have nothing to act on."""
+    for action in ("pause", "resume", "stop"):
+        response = client.post(f"/api/training/jobs/1/{action}")
+        assert response.status_code in (404, 405), (
+            f"{action} should not exist; training runs in the browser"
+        )

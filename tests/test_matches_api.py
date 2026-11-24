@@ -177,10 +177,17 @@ def test_tournament_runs_every_pair(user, client, live_model, admin):
     assert detail["standings"][0]["wins"] == 1
 
 
-def test_another_user_cannot_start_a_job_on_your_model(user, client, live_model):
+def test_another_user_cannot_upload_weights_to_your_model(user, client, live_model):
+    """Ownership is still enforced on the client-training entry point."""
     client.post("/api/auth/logout")
     client.post("/api/auth/register", json={"username": "thief", "password": "secret123"})
+
+    # Reading the weights is refused...
+    assert client.get(f"/api/models/{live_model}/training-weights").status_code == 403
+
+    # ...and so is writing them back.
     response = client.post(
-        "/api/training/jobs", json={"model_id": live_model, "mode": "solo", "episodes": 2}
+        f"/api/models/{live_model}/weights",
+        json={"graph_hash": "", "episodes": 1, "tensors": []},
     )
     assert response.status_code == 403

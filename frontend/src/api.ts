@@ -241,24 +241,16 @@ export const api = {
   },
 
   // training
+  // Only history is readable now: training runs in the browser, so there is no job to
+  // start, control or follow.
   jobs: () => request<{ data: TrainingJob[] }>("/api/training/jobs"),
   job: (id: number) => request<TrainingJob>(`/api/training/jobs/${id}`),
-  startTraining: (payload: {
-    model_id: number;
-    mode: string;
-    episodes: number;
-    opponent_kind?: string | null;
-    opponent_model_id?: number | null;
-  }) =>
-    request<{ id: number; status: string }>("/api/training/jobs", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  controlJob: (id: number, action: "pause" | "resume" | "stop") =>
-    request<{ ok: boolean; status: string }>(
-      `/api/training/jobs/${id}/${action}`,
-      { method: "POST" },
-    ),
+  trainingHistory: (modelId: number) =>
+    request<{
+      model_id: number;
+      metrics: Record<string, unknown>;
+      series: { solo: unknown[]; versus: unknown[] };
+    }>(`/api/training/models/${modelId}/history`),
 
   // matches
   matches: () => request<{ data: MatchSummary[] }>("/api/matches"),
