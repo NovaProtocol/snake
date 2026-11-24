@@ -4,8 +4,8 @@ The benchmark is the one piece of model execution that has to stay on the server
 number that gates a public model, so it must be measured on fixed hardware rather than on
 whoever's laptop trained it.
 
-It is also the most expensive thing the server can do — twenty episodes through ONNX Runtime
-— so two promotions at once would spike the box. Everything therefore runs through one lock
+It is also the most expensive thing the server can do - twenty episodes through ONNX Runtime
+- so two promotions at once would spike the box. Everything therefore runs through one lock
 in submission order, and the caller awaits its own slot.
 """
 

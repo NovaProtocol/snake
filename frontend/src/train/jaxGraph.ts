@@ -102,7 +102,7 @@ export function shapeGraph(graph: GraphDef, width: number, height: number): Map<
       const shape = resolve(node.id);
       if (shape.length !== 1 || shape[0] !== 4) {
         throw new Error(
-          `${node.id}: output must be 4 scores [up, down, left, right], got ${shape.join("×")}`,
+          `${node.id}: output must be 4 scores [up, down, left, right], got ${shape.join("x")}`,
         );
       }
     }
@@ -120,7 +120,7 @@ function applyShape(id: string, kind: string, config: any, args: number[][]): nu
   if (kind === "linear") {
     if (args[0].length !== 1) {
       throw new Error(
-        `${id}: Dense expects a flat vector, got a ${args[0].length}-D tensor ${args[0].join("×")}`,
+        `${id}: Dense expects a flat vector, got a ${args[0].length}-D tensor ${args[0].join("x")}`,
       );
     }
     return [Number(config.units ?? 64)];
@@ -129,7 +129,7 @@ function applyShape(id: string, kind: string, config: any, args: number[][]): nu
   if (kind === "conv2d") {
     if (args[0].length !== 3) {
       throw new Error(
-        `${id}: Conv2D expects a 3-D grid (channels, height, width), got ${args[0].join("×")}`,
+        `${id}: Conv2D expects a 3-D grid (channels, height, width), got ${args[0].join("x")}`,
       );
     }
     const [, h, w] = args[0];
@@ -165,7 +165,7 @@ function applyShape(id: string, kind: string, config: any, args: number[][]): nu
     if (args.some((a) => a.length !== rank)) {
       throw new Error(
         `${id}: Concatenate needs every input at the same rank; got ${args
-          .map((a) => a.join("×"))
+          .map((a) => a.join("x"))
           .join(", ")}`,
       );
     }
@@ -180,7 +180,7 @@ function applyShape(id: string, kind: string, config: any, args: number[][]): nu
         if (position === axis) continue;
         if (out[position] !== arg[position]) {
           throw new Error(
-            `${id}: Concatenate cannot join ${args[0].join("×")} and ${arg.join("×")} ` +
+            `${id}: Concatenate cannot join ${args[0].join("x")} and ${arg.join("x")} ` +
               `along axis ${raw}: dimension ${position} differs`,
           );
         }

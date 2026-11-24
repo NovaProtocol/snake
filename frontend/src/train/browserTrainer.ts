@@ -5,7 +5,7 @@
 
    jax-js has no optimizer and no parameter-state container, so the weights live in plain
    `Float32Array`s outside the library and Adam is applied by hand. The gradient is taken
-   from a `jit`-compiled function — compiling inside the loop re-traces every tick and is
+   from a `jit`-compiled function - compiling inside the loop re-traces every tick and is
    what makes the heap grow without bound. */
 
 import * as jax from "@jax-js/jax";

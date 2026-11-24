@@ -2,7 +2,7 @@
 
    Download: the server's `.state.pt` is a torch zip. Reading it in the browser would mean
    reimplementing torch's serialisation, so the server serves a plain JSON view of the same
-   tensors instead — one format, no parser, and the shapes are already what the graph
+   tensors instead - one format, no parser, and the shapes are already what the graph
    expects.
 
    Upload: the reverse, straight into `POST /api/models/{id}/weights`. */

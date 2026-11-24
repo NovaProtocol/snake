@@ -2,7 +2,7 @@
 
    Replaces the ONNX Runtime Web path. Both snakes still act on the same pre-tick snapshot
    and the tick resolves only after both answer, so a slow model delays its opponent rather
-   than being skipped — the fairness property the server used to enforce with
+   than being skipped - the fairness property the server used to enforce with
    `FairTickRunner`.
 
    There is no session object to preload: a model is plain typed arrays, so "loading" is a
