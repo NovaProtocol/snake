@@ -42,6 +42,43 @@ export function Timeline({ recording, title, onClear }: Props) {
     [recording, tick],
   );
 
+  /* One tick per press, which is how a run is actually inspected: a diagonal-looking move
+     can only be checked by stepping through it. Ignored while a form field has focus so
+     typing in a number box still works. */
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (event: KeyboardEvent) => {
+      const tag = (event.target as HTMLElement)?.tagName ?? "";
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        setPlaying(false);
+        const delta = (event.shiftKey ? 10 : 1) * (event.key === "ArrowRight" ? 1 : -1);
+        setTick((current) => Math.max(0, Math.min(total, current + delta)));
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        setPlaying(false);
+        setTick(0);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        setPlaying(false);
+        setTick(total);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [recording, total]);
+
+  /* The direction the snake actually took on the tick being shown. A step that looks
+     diagonal on a small canvas is usually just a fast repaint, so name the move. */
+  const moveLabel = useMemo(() => {
+    if (!recording || tick <= 0) return null;
+    const move = recording.moves[tick - 1];
+    if (!move) return null;
+    const names = ["up", "down", "left", "right"];
+    return names[move.d[0]] ?? "?";
+  }, [recording, tick]);
+
   useEffect(() => {
     if (!playing || !recording) return;
     if (tick >= total) {
@@ -115,6 +152,28 @@ export function Timeline({ recording, title, onClear }: Props) {
             <button type="button" onClick={() => setPlaying((value) => !value)}>
               {playing ? "Pause" : "Play"}
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPlaying(false);
+                setTick((current) => Math.max(0, current - 1));
+              }}
+              disabled={tick <= 0}
+              title="Previous tick (left arrow)"
+            >
+              ‹ Step
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPlaying(false);
+                setTick((current) => Math.min(total, current + 1));
+              }}
+              disabled={tick >= total}
+              title="Next tick (right arrow)"
+            >
+              Step ›
+            </button>
             <button type="button" onClick={() => setTick(0)}>
               Restart
             </button>
@@ -131,6 +190,7 @@ export function Timeline({ recording, title, onClear }: Props) {
             <span className="muted" style={{ fontSize: "0.8rem" }}>
               tick {tick} / {total} · length {arena.snakes[0]?.cells.length ?? 0}
               {arena.food ? " · food on board" : " · no food"}
+              {moveLabel ? ` · moved ${moveLabel}` : ""}
             </span>
           </div>
 
