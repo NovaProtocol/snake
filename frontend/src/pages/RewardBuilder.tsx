@@ -36,14 +36,16 @@ import {
   outputsOf,
   validateProgram,
 } from "../reward/blocks";
-import { evaluate, NORMAL_RANGE } from "../reward/evaluate";
+import { evaluate } from "../reward/evaluate";
 import { createSolo } from "../game/spawn";
 
 /* Reward-program editor.
 
-   A typed dataflow canvas, like the model graph but for the number the model is trained
-   against. Every port carries a type, so a position cannot be wired into a multiplier and
-   silently read as zero. */
+   Deliberately the same canvas as the model graph: same three-column layout, same grid
+   background, same node card treatment, same fit-on-mount behaviour. The two pages are the
+   only graph editors in the app, so they should not feel like different products.
+
+   Ports are typed, so a position cannot be wired into a multiplier and read as zero. */
 
 const TYPE_COLOR: Record<ValueType, string> = {
   number: "#6ea8fe",
@@ -53,9 +55,9 @@ const TYPE_COLOR: Record<ValueType, string> = {
 };
 
 const TYPE_LABEL: Record<ValueType, string> = {
-  number: "number",
-  position: "position",
-  bool: "true/false",
+  number: "num",
+  position: "pos",
+  bool: "bool",
   areaList: "areas",
 };
 
@@ -70,31 +72,25 @@ let liveEdges: ProgramEdge[] = [];
 
 function BlockNode({ data, selected }: NodeProps) {
   const block = (data as BlockData).block;
-  const edges = liveEdges;
   const spec = BLOCK_BY_KIND.get(block.kind);
-  const inputs = inputsOf(block, edges);
+  const inputs = inputsOf(block, liveEdges);
   const outputs = outputsOf(block);
   const isReward = block.kind === "reward";
 
   return (
     <div
-      className="reward-node"
-      style={{
-        border: `1px solid ${selected ? "var(--accent)" : "var(--line-strong)"}`,
-        borderColor: isReward ? "#63d471" : undefined,
-      }}
+      className={`graph-node reward-node${isReward ? " is-reward" : ""}`}
+      style={{ borderColor: selected ? "var(--accent)" : undefined }}
     >
-      <div className="reward-node__title">
-        {spec?.label ?? block.kind}
-        {block.kind === "read" && (
-          <span className="reward-node__subject">
-            {SUBJECTS.find((s) => s.key === block.config.subject)?.label ?? ""}
-          </span>
-        )}
+      <div className="graph-node__kind">
+        {block.kind === "read"
+          ? SUBJECTS.find((s) => s.key === block.config.subject)?.label ?? "read"
+          : spec?.label ?? block.kind}
       </div>
+      <div className="graph-node__title">{spec?.label ?? block.kind}</div>
 
       <div className="reward-node__ports">
-        <div>
+        <div className="reward-node__col">
           {inputs.map((port) => (
             <div className="reward-port reward-port--in" key={port.name}>
               <Handle
@@ -108,7 +104,7 @@ function BlockNode({ data, selected }: NodeProps) {
             </div>
           ))}
         </div>
-        <div>
+        <div className="reward-node__col">
           {outputs.map((port) => (
             <div className="reward-port reward-port--out" key={port.name}>
               <em style={{ color: TYPE_COLOR[port.type] }}>{TYPE_LABEL[port.type]}</em>
@@ -136,14 +132,17 @@ function toNodes(program: RewardProgram): Node[] {
   return program.blocks.map((block, index) => ({
     id: block.id,
     type: "block",
-    position: { x: block.x ?? 60 + (index % 4) * 260, y: block.y ?? 60 + Math.floor(index / 4) * 180 },
+    position: {
+      x: block.x ?? 60 + (index % 4) * 240,
+      y: block.y ?? 60 + Math.floor(index / 4) * 150,
+    },
     data: { block } as BlockData,
   }));
 }
 
 function toEdges(program: RewardProgram): Edge[] {
   return program.edges.map((edge, index) => ({
-    id: `e${index}-${edge.from}-${edge.to}-${edge.toPort}`,
+    id: `${edge.from}:${edge.fromPort}->${edge.to}:${edge.toPort}:${index}`,
     source: edge.from,
     sourceHandle: edge.fromPort,
     target: edge.to,
@@ -151,11 +150,7 @@ function toEdges(program: RewardProgram): Edge[] {
   }));
 }
 
-function fromGraph(
-  nodes: Node[],
-  edges: Edge[],
-  base: RewardProgram,
-): RewardProgram {
+function fromGraph(nodes: Node[], edges: Edge[], base: RewardProgram): RewardProgram {
   const blocks: BlockInstance[] = nodes.map((node) => {
     const data = node.data as BlockData;
     return { ...data.block, x: node.position.x, y: node.position.y };
@@ -179,7 +174,6 @@ export function RewardBuilder() {
 
 function RewardBuilderInner() {
   const { id } = useParams();
-  const modelId = Number(id);
   const { fitView } = useReactFlow();
 
   const [program, setProgram] = useState<RewardProgram>(() => PRESETS.default.build());
@@ -190,43 +184,49 @@ function RewardBuilderInner() {
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [board, setBoard] = useState({ width: 20, height: 20 });
-  const [series, setSeries] = useState<{ low: number; high: number; count: number } | null>(
-    null,
-  );
+  const [range, setRange] = useState<{ low: number; high: number } | null>(null);
+  const [modelId, setModelId] = useState<number | null>(id ? Number(id) : null);
 
-  // Load the saved program, falling back to the default preset.
-  useEffect(() => {
-    api
-      .spec()
-      .then((spec) => setBoard(spec.board))
-      .catch(() => undefined);
-    fetch(`/api/models/${modelId}/reward-program`)
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return response.json();
-      })
-      .then((body) => {
+  const load = useCallback(
+    async (targetId: number) => {
+      try {
+        const [spec, response] = await Promise.all([
+          api.spec().catch(() => null),
+          fetch(`/api/models/${targetId}/reward-program`).catch(() => null),
+        ]);
+        if (spec) setBoard(spec.board);
+
+        const body = response && response.ok ? await response.json() : null;
         const loaded: RewardProgram | null = body?.program ?? null;
-        if (loaded) {
-          setProgram(loaded);
-          setNodes(toNodes(loaded));
-          setEdges(toEdges(loaded));
-          requestAnimationFrame(() => fitView({ padding: 0.2 }));
-        } else {
-          const preset = PRESETS.default.build();
-          setProgram(preset);
-          setNodes(toNodes(preset));
-          setEdges(toEdges(preset));
-        }
-      })
-      .catch(() => undefined);
-  }, [modelId, setNodes, setEdges, fitView]);
-
-  const current = useMemo(
-    () => fromGraph(nodes, edges, program),
-    [nodes, edges, program],
+        const next = loaded ?? PRESETS.default.build();
+        setProgram(next);
+        setNodes(toNodes(next));
+        setEdges(toEdges(next));
+      } catch {
+        setError("Could not load this model's reward program.");
+      }
+    },
+    [setNodes, setEdges],
   );
+
+  useEffect(() => {
+    if (modelId != null && Number.isFinite(modelId)) void load(modelId);
+  }, [modelId, load]);
+
+  // The layout lands after mount, so React Flow's one-shot fitView on mount is against
+  // empty geometry and leaves the canvas blank. Refit once nodes exist.
+  const nodeCount = nodes.length;
+  useEffect(() => {
+    if (!nodeCount) return;
+    const timer = setTimeout(() => {
+      void fitView({ padding: 0.12, minZoom: 0.25, maxZoom: 1 });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [nodeCount, fitView]);
+
+  const current = useMemo(() => fromGraph(nodes, edges, program), [nodes, edges, program]);
   liveEdges = current.edges;
+
   const issues = useMemo(() => validateProgram(current), [current]);
   const fatal = issues.filter((issue) => issue.fatal);
 
@@ -237,18 +237,12 @@ function RewardBuilderInner() {
       const arena = createSolo(board.width, board.height, 12345);
       const samples: number[] = [];
       for (let ticks = 0; ticks <= 40; ticks += 8) {
-        samples.push(
-          evaluate(current, { arena, index: 0, ticksSinceFood: ticks }).reward,
-        );
+        samples.push(evaluate(current, { arena, index: 0, ticksSinceFood: ticks }).reward);
       }
       const finite = samples.filter((value) => Number.isFinite(value));
-      setSeries(
-        finite.length
-          ? { low: Math.min(...finite), high: Math.max(...finite), count: finite.length }
-          : null,
-      );
+      setRange(finite.length ? { low: Math.min(...finite), high: Math.max(...finite) } : null);
     } catch {
-      setSeries(null);
+      setRange(null);
     }
   }, [current, board.width, board.height]);
 
@@ -258,30 +252,26 @@ function RewardBuilderInner() {
       const target = nodes.find((node) => node.id === connection.target);
       if (!source || !target) return;
 
-      const sourceData = source.data as BlockData;
-      const targetData = target.data as BlockData;
-
-      // One wire per input: connecting again replaces the previous edge.
-      const out = outputsOf(sourceData.block).find(
+      const out = outputsOf((source.data as BlockData).block).find(
         (port) => port.name === connection.sourceHandle,
       );
-      const inp = inputsOf(targetData.block, current.edges).find(
+      const inp = inputsOf((target.data as BlockData).block, current.edges).find(
         (port) => port.name === connection.targetHandle,
       );
       if (!out || !inp) return;
 
       if (out.type !== inp.type) {
-        setError(
-          `That input expects ${TYPE_LABEL[inp.type]} but the output gives ` +
-            `${TYPE_LABEL[out.type]}.`,
-        );
+        setError(`That input expects ${inp.type} but the output gives ${out.type}.`);
         return;
       }
       setError(null);
 
       setEdges((existing) =>
         addEdge(
-          { ...connection, id: `${connection.source}:${connection.sourceHandle}->${connection.target}:${connection.targetHandle}` },
+          {
+            ...connection,
+            id: `${connection.source}:${connection.sourceHandle}->${connection.target}:${connection.targetHandle}`,
+          },
           existing.filter(
             (edge) =>
               !(
@@ -304,23 +294,34 @@ function RewardBuilderInner() {
     }
     const config: Record<string, unknown> = {};
     for (const setting of spec.settings ?? []) config[setting.key] = setting.default;
-    const block: BlockInstance = {
-      id: nextId(),
-      kind,
-      config,
-      fields: kind === "read" ? ["head"] : undefined,
-      x: 80 + (nodes.length % 3) * 40,
-      y: 80 + nodes.length * 30,
-    };
-    setNodes((existing) => [...existing, ...toNodes({ ...program, blocks: [block] })]);
-    setSelected(block.id);
+    const blockId = nextId();
+    setNodes((existing) => [
+      ...existing,
+      {
+        id: blockId,
+        type: "block",
+        position: { x: 260, y: 80 + existing.length * 30 },
+        data: {
+          block: {
+            id: blockId,
+            kind,
+            config,
+            fields: kind === "read" ? ["head"] : undefined,
+          },
+        } as BlockData,
+      },
+    ]);
+    setSelected(blockId);
   }
 
   function updateBlock(blockId: string, patch: Partial<BlockInstance>) {
     setNodes((existing) =>
       existing.map((node) =>
         node.id === blockId
-          ? { ...node, data: { ...(node.data as BlockData), block: { ...(node.data as BlockData).block, ...patch } } as BlockData }
+          ? {
+              ...node,
+              data: { block: { ...(node.data as BlockData).block, ...patch } } as BlockData,
+            }
           : node,
       ),
     );
@@ -366,28 +367,37 @@ function RewardBuilderInner() {
     setNodes(toNodes(built));
     setEdges(toEdges(built));
     setStatus(`loaded the ${preset.label} preset`);
-    requestAnimationFrame(() => fitView({ padding: 0.2 }));
+    setTimeout(() => void fitView({ padding: 0.12, minZoom: 0.25 }), 120);
   }
 
-  const selectedBlock =
-    nodes.find((node) => node.id === selected) != null
-      ? ((nodes.find((node) => node.id === selected)!.data as BlockData).block)
-      : null;
+  const selectedNode = nodes.find((node) => node.id === selected) ?? null;
+  const selectedBlock = selectedNode ? (selectedNode.data as BlockData).block : null;
   const selectedSpec = selectedBlock ? BLOCK_BY_KIND.get(selectedBlock.kind) : null;
 
   return (
-    <div className="reward-builder">
-      <div className="row row--between" style={{ marginBottom: "0.75rem" }}>
+    <div>
+      <div className="row row--between">
         <div>
           <h1>Reward program</h1>
           <p className="muted" style={{ margin: 0 }}>
             Build the number the model is trained against. Positive rewards the move,
-            negative punishes it.
+            negative punishes it. Ports are typed, so only matching values connect.
           </p>
         </div>
         <div className="row">
-          <button onClick={() => loadPreset("default")}>Default preset</button>
-          <button onClick={() => loadPreset("early")}>Early-game preset</button>
+          {modelId != null && (
+            <label className="field" style={{ margin: 0 }}>
+              Model
+              <input
+                type="number"
+                style={{ width: "5rem" }}
+                value={modelId}
+                onChange={(event) => setModelId(Number(event.target.value))}
+              />
+            </label>
+          )}
+          <button onClick={() => loadPreset("default")}>Default</button>
+          <button onClick={() => loadPreset("early")}>Early game</button>
           <button className="primary" disabled={saving} onClick={() => void save("private")}>
             Save private
           </button>
@@ -397,15 +407,15 @@ function RewardBuilderInner() {
         </div>
       </div>
 
-      {error && <div className="error">{error}</div>}
+      {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
       {status && !error && (
-        <div className="panel" style={{ padding: "0.4rem 0.75rem", marginBottom: "0.5rem" }}>
+        <div className="muted" style={{ fontSize: "0.75rem", marginTop: "0.4rem" }}>
           {status}
         </div>
       )}
 
-      <div className="reward-layout">
-        <aside className="panel reward-palette">
+      <div className="graph-shell">
+        <aside className="panel">
           {["source", "math", "logic", "geometry", "board", "output"].map((category) => (
             <div key={category}>
               <div className="muted" style={{ fontSize: "0.65rem", marginTop: "0.5rem" }}>
@@ -414,7 +424,6 @@ function RewardBuilderInner() {
               {BLOCKS.filter((block) => block.category === category).map((block) => (
                 <button
                   key={block.kind}
-                  className="small"
                   style={{ display: "block", width: "100%", marginBottom: 2 }}
                   onClick={() => addBlock(block.kind)}
                   title={block.description}
@@ -437,9 +446,9 @@ function RewardBuilderInner() {
             onPaneClick={() => setSelected(null)}
             nodeTypes={nodeTypes}
             fitView
-            fitViewOptions={{ padding: 0.2, minZoom: 0.3 }}
-            minZoom={0.3}
-            maxZoom={1.4}
+            fitViewOptions={{ padding: 0.12, minZoom: 0.25, maxZoom: 1 }}
+            minZoom={0.4}
+            maxZoom={1.6}
             proOptions={{ hideAttribution: true }}
           >
             <Background variant={BackgroundVariant.Lines} gap={24} color="#161616" />
@@ -460,14 +469,15 @@ function RewardBuilderInner() {
 
           {!selectedBlock || !selectedSpec ? (
             <p className="muted" style={{ fontSize: "0.75rem" }}>
-              Select a block to configure it. Ports are typed: only matching values connect.
+              Select a block to configure it. Connect an output into any input of the same
+              type.
             </p>
           ) : (
             <div>
-              <p className="muted" style={{ fontSize: "0.7rem" }}>
+              <p className="muted" style={{ fontSize: "0.7rem", margin: "0 0 0.25rem" }}>
                 {selectedSpec.label}
               </p>
-              <p style={{ fontSize: "0.75rem" }}>{selectedSpec.description}</p>
+              <p style={{ fontSize: "0.72rem" }}>{selectedSpec.description}</p>
 
               {(selectedSpec.settings ?? []).map((setting) => (
                 <label className="field" key={setting.key} style={{ marginBottom: "0.5rem" }}>
@@ -512,7 +522,7 @@ function RewardBuilderInner() {
                     <label
                       key={field.key}
                       className="row"
-                      style={{ gap: "0.4rem", fontSize: "0.75rem" }}
+                      style={{ gap: "0.4rem", fontSize: "0.72rem" }}
                       title={field.help}
                     >
                       <input
@@ -520,15 +530,16 @@ function RewardBuilderInner() {
                         style={{ width: "auto" }}
                         checked={(selectedBlock.fields ?? []).includes(field.key)}
                         onChange={(event) => {
-                          const current = selectedBlock.fields ?? [];
-                          const next = event.target.checked
-                            ? [...current, field.key]
-                            : current.filter((key) => key !== field.key);
-                          updateBlock(selectedBlock.id, { fields: next });
+                          const held = selectedBlock.fields ?? [];
+                          updateBlock(selectedBlock.id, {
+                            fields: event.target.checked
+                              ? [...held, field.key]
+                              : held.filter((key) => key !== field.key),
+                          });
                         }}
                       />
                       {field.label}
-                      <em style={{ color: TYPE_COLOR[field.type], fontSize: "0.65rem" }}>
+                      <em style={{ color: TYPE_COLOR[field.type], fontSize: "0.62rem" }}>
                         {TYPE_LABEL[field.type]}
                       </em>
                     </label>
@@ -540,25 +551,23 @@ function RewardBuilderInner() {
 
           <hr style={{ borderColor: "var(--line-strong)", margin: "0.75rem 0" }} />
 
-          <div style={{ fontSize: "0.72rem" }}>
+          <div style={{ fontSize: "0.7rem" }}>
             <div className="muted">Expected output</div>
             <p style={{ margin: "0.2rem 0" }}>
-              A reward is normally between{" "}
-              <strong>{EXPECTED_REWARD_RANGE.low}</strong> and{" "}
-              <strong>{EXPECTED_REWARD_RANGE.high}</strong>. Much larger values still train,
-              but one term will dominate and the rest stop mattering.
+              A reward is normally between <strong>{EXPECTED_REWARD_RANGE.low}</strong> and{" "}
+              <strong>{EXPECTED_REWARD_RANGE.high}</strong>. Larger values still train, but
+              one term dominates and the rest stop mattering.
             </p>
-
-            {series ? (
+            {range ? (
               <p style={{ margin: "0.3rem 0" }}>
                 This program produces{" "}
                 <strong>
-                  {series.low.toFixed(3)} to {series.high.toFixed(3)}
+                  {range.low.toFixed(3)} to {range.high.toFixed(3)}
                 </strong>{" "}
                 on a {board.width}×{board.height} board.
-                {series.high > NORMAL_RANGE.high * 10 || series.low < NORMAL_RANGE.low * 10 ? (
+                {range.high > 10 || range.low < -10 ? (
                   <span style={{ color: "#f0b429", display: "block" }}>
-                    That is far outside the usual range. Consider dividing by a constant.
+                    Far outside the usual range. Consider dividing by a constant.
                   </span>
                 ) : null}
               </p>

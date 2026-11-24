@@ -59,6 +59,8 @@ export function App() {
           <Route path="/models/:id/graph" element={<GraphBuilder />} />
           <Route path="/models/:id/train" element={<Train />} />
           <Route path="/models/:id/reward" element={<RewardBuilder />} />
+          {/* A program is addressable on its own so it can be shared and inspected. */}
+          <Route path="/reward-program/:id" element={<RewardBuilder />} />
           <Route path="/play" element={<Play />} />
           <Route path="/matches" element={<Matches />} />
           <Route path="/leaderboard" element={<Leaderboard />} />

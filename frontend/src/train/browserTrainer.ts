@@ -82,6 +82,12 @@ export interface TrainOptions {
    * shape behaviour without editing the trainer.
    */
   program?: RewardProgram;
+  /**
+   * A schedule of programs by episode. `{program, episodes}` where episodes 0 means "the
+   * rest of the run", and a null program means the built-in terms. This is what lets a run
+   * train on an approach program for fifty episodes and then switch to survival.
+   */
+  schedule?: Array<{ program: RewardProgram | null; episodes: number }>;
 }
 
 function flattenNested(value: any, out: Float32Array): Float32Array {
@@ -180,6 +186,8 @@ export class BrowserTrainer {
   private rateStartedAt = performance.now();
   private onFrame?: (arena: ArenaState) => void;
   private program?: RewardProgram;
+  private schedule?: Array<{ program: RewardProgram | null; episodes: number }>;
+  private episodeInSchedule = 0;
   private gradient: (tree: any, feeds: Record<string, any>, target: any) => any;
 
   constructor(options: TrainOptions) {
@@ -197,6 +205,16 @@ export class BrowserTrainer {
         throw new Error(`reward program: ${fatal[0].message}`);
       }
       this.program = options.program;
+    }
+    if (options.schedule?.length) {
+      for (const segment of options.schedule) {
+        if (!segment.program) continue;
+        const fatal = validateProgram(segment.program).filter((issue) => issue.fatal);
+        if (fatal.length) {
+          throw new Error(`reward schedule: ${fatal[0].message}`);
+        }
+      }
+      this.schedule = options.schedule;
     }
 
     this.shapes = shapeGraph(this.graph, this.width, this.height);
@@ -252,6 +270,22 @@ export class BrowserTrainer {
     }
   }
 
+  /** The program in force for the episode about to run. */
+  private programForEpisode(): RewardProgram | null {
+    if (!this.schedule?.length) return this.program ?? null;
+    let remaining = this.episodeInSchedule;
+    for (const segment of this.schedule) {
+      // Episodes 0 means "everything left", so it always covers the tail of the run.
+      if (segment.episodes === 0 || remaining < segment.episodes) {
+        return segment.program ?? null;
+      }
+      remaining -= segment.episodes;
+    }
+    // Past the end of the schedule: the last segment keeps applying rather than dropping
+    // back to the built-in terms, which would silently change the objective mid-run.
+    return this.schedule[this.schedule.length - 1].program ?? null;
+  }
+
   /** Throw the trained weights away and start from a fresh initialisation. */
   resetWeights(): void {
     this.params = makeParams(this.specs);
@@ -264,6 +298,7 @@ export class BrowserTrainer {
     this.baseline = 0;
     this.episode = 0;
     this.ticksRun = 0;
+    this.episodeInSchedule = 0;
     this.rateStartedAt = performance.now();
   }
 
@@ -341,6 +376,8 @@ export class BrowserTrainer {
     const arena = createSolo(this.width, this.height, (this.seed + this.episode * 104729) >>> 0);
     this.lastArena = arena;
     this.episode += 1;
+    const activeProgram = this.programForEpisode();
+    this.episodeInSchedule += 1;
 
     // Start recording before the first tick. Seeding from the arena afterwards would
     // capture the final position and lose every move that produced it.
@@ -418,10 +455,10 @@ export class BrowserTrainer {
       const won = snake.cells.length >= cells(arena);
 
       let reward: number;
-      if (this.program) {
+      if (activeProgram) {
         // The owner's program decides the reward. `ticksSinceFood` is derived, not stored,
         // so it stays correct across a reset.
-        reward = evaluateProgram(this.program, {
+        reward = evaluateProgram(activeProgram, {
           arena,
           index: 0,
           ticksSinceFood: sinceFood,

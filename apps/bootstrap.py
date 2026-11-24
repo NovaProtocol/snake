@@ -25,13 +25,20 @@ DEFAULT_SETTINGS = {
 
 
 async def migrate() -> None:
-    """Create what is missing; never drop anything."""
+    """Create what is missing and add columns that were introduced later.
+
+    `create_all` only creates tables that do not exist; it will never add a column to a
+    table that already exists. Production therefore kept an old `reward_configs` without
+    `tail`, and every read of it failed with "Unknown column". Adding columns explicitly is
+    the smallest thing that fixes that class of bug without a migrations framework.
+    """
     async with engine().begin() as connection:
         names = await connection.run_sync(_table_names)
         if not names:
             await connection.run_sync(Base.metadata.create_all)
             log.info("created %d tables", len(Base.metadata.tables))
             return
+
         missing = set(Base.metadata.tables) - set(names)
         if missing:
             await connection.run_sync(
@@ -40,6 +47,40 @@ async def migrate() -> None:
                 ])
             )
             log.info("added tables: %s", ", ".join(sorted(missing)))
+
+        await _add_missing_columns(connection, sorted(set(Base.metadata.tables) & set(names)))
+
+
+def _existing_columns(connection, table: str) -> set[str]:
+    return {column["name"] for column in inspect(connection).get_columns(table)}
+
+
+async def _add_missing_columns(connection: AsyncConnection, tables: list[str]) -> None:
+    """Add any column the model declares but the table lacks, as a nullable/defaulted add.
+
+    A NOT NULL column with no default cannot be added to a populated table, so it is added
+    nullable and left to the application to fill. Everything the app adds this way is a
+    field with a Python-side default, which is applied on the next write.
+    """
+    for table in tables:
+        model_table = Base.metadata.tables[table]
+        existing = await connection.run_sync(_existing_columns, table)
+        for column in model_table.columns:
+            if column.name in existing:
+                continue
+            sql_type = column.type.compile(dialect=connection.dialect)
+            statement = f'ALTER TABLE {table} ADD COLUMN "{column.name}" {sql_type}'
+            default = getattr(column, "server_default", None)
+            if default is not None and getattr(default, "arg", None) is not None:
+                statement += f" DEFAULT {default.arg}"
+            elif column.nullable:
+                pass
+            else:
+                # A required column on an existing table: add it nullable so the ALTER
+                # succeeds, and let the model default apply to future rows.
+                statement += " NULL"
+            await connection.execute(text(statement))
+            log.info("added column %s.%s", table, column.name)
 
 
 def _table_names(connection) -> list[str]:

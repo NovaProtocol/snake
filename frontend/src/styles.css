@@ -531,44 +531,25 @@ canvas.legend {
 
 /* ---- reward program editor ---- */
 
-.reward-layout {
-  display: grid;
-  grid-template-columns: 190px minmax(0, 1fr) 300px;
-  gap: 0.75rem;
-  align-items: start;
-}
-
-.reward-palette {
-  max-height: 620px;
-  overflow: auto;
-}
-
+/* Matches .graph-node so both editors read as the same product. */
 .reward-node {
-  background: #101010;
-  border-radius: 4px;
-  min-width: 170px;
-  font-size: 0.7rem;
+  min-width: 160px;
 }
 
-.reward-node__title {
-  padding: 0.3rem 0.5rem;
-  border-bottom: 1px solid var(--line-strong);
-  display: flex;
-  justify-content: space-between;
-  gap: 0.4rem;
-  background: #171717;
-}
-
-.reward-node__subject {
-  color: var(--muted);
-  font-size: 0.65rem;
+.reward-node.is-reward {
+  border-color: #63d471;
 }
 
 .reward-node__ports {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0.25rem;
-  padding: 0.35rem 0.5rem 0.45rem;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.reward-node__col {
+  display: grid;
+  gap: 0.15rem;
 }
 
 .reward-port {
@@ -576,39 +557,41 @@ canvas.legend {
   align-items: center;
   gap: 0.3rem;
   position: relative;
-  padding: 0.1rem 0;
+  font-size: 0.65rem;
   white-space: nowrap;
 }
 
 .reward-port--in {
-  justify-content: flex-start;
-  padding-left: 0.4rem;
+  padding-left: 0.45rem;
 }
 
 .reward-port--out {
   justify-content: flex-end;
-  padding-right: 0.4rem;
+  padding-right: 0.45rem;
 }
 
 .reward-port em {
   font-style: normal;
-  font-size: 0.6rem;
-  opacity: 0.8;
+  font-size: 0.58rem;
+  opacity: 0.85;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
-/* The handle needs to sit on the node edge, not inside the flow. */
-.reward-port .react-flow__handle {
+/* The handle sits on the node edge rather than inside the row. */
+.reward-node .react-flow__handle {
   width: 9px;
   height: 9px;
   border: 1px solid #000;
+  border-radius: 1px;
 }
 
 .reward-port--in .react-flow__handle {
-  left: -0.55rem;
+  left: -0.68rem;
 }
 
 .reward-port--out .react-flow__handle {
-  right: -0.55rem;
+  right: -0.68rem;
 }
 
 /* A link that should read as a button. */
@@ -626,4 +609,80 @@ a.button {
 
 a.button:hover {
   background: #222;
+}
+
+/* ---- program picker ---- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #000000b0;
+  display: grid;
+  place-items: center;
+  z-index: 50;
+  padding: 1rem;
+}
+
+.modal {
+  background: #0c0c0c;
+  border: 2px solid var(--line-strong);
+  padding: 1rem;
+  width: min(1040px, 96vw);
+  min-height: 0;
+}
+
+.modal-list {
+  overflow: auto;
+  min-height: 0;
+  display: grid;
+  gap: 0.35rem;
+  align-content: start;
+  padding-right: 0.25rem;
+}
+
+.modal-preview {
+  border: 1px solid var(--line-strong);
+  padding: 0.75rem;
+  background: #080808;
+  overflow: auto;
+}
+
+.program-row {
+  border: 1px solid var(--line-strong);
+  padding: 0.45rem 0.6rem;
+  cursor: pointer;
+  background: #0a0a0a;
+}
+
+.program-row:hover {
+  border-color: var(--accent);
+}
+
+.program-row.is-active {
+  border-color: var(--accent);
+  background: #121212;
+}
+
+/* ---- reward schedule ---- */
+
+.schedule {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.schedule-row {
+  display: grid;
+  grid-template-columns: 1fr 6rem auto;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.schedule-row__name {
+  border: 1px solid var(--line-strong);
+  padding: 0.35rem 0.5rem;
+  font-size: 0.72rem;
+  background: #0a0a0a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

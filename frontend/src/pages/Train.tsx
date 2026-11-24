@@ -6,6 +6,8 @@ import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { BrowserTrainer } from "../train/browserTrainer";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
+import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
+import type { RewardProgram } from "../reward/blocks";
 import type { ArenaState } from "../game/engine";
 
 /* Training page.
@@ -31,7 +33,11 @@ export function Train() {
   // Training-only diagnostic: how fast this machine simulates ticks. Never sent anywhere.
   const [tps, setTps] = useState(0);
   const [programName, setProgramName] = useState<string | null>(null);
-  const program = useRef<import("../reward/blocks").RewardProgram | null>(null);
+  const program = useRef<RewardProgram | null>(null);
+  // Programs can be scheduled across a run: n episodes of one, then the rest under another.
+  const [schedule, setSchedule] = useState<Array<{ program: RewardProgram | null; name: string; episodes: number }>>([]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerTarget, setPickerTarget] = useState<number | "single">("single");
   const [history, setHistory] = useState<
     Array<{ length: number; food: number; ticks: number; result: string }>
   >([]);
@@ -101,6 +107,10 @@ export function Train() {
         initial: saved?.tensors.length ? saved.tensors : undefined,
         seed: Math.floor(Math.random() * 100000),
         program: program.current ?? undefined,
+        schedule:
+          schedule.length > 0
+            ? schedule.map((stage) => ({ program: stage.program, episodes: stage.episodes }))
+            : undefined,
         onFrame: (current) => {
           setArena({ ...current });
           // Cheap enough at the paint rate, and it proves the run is moving before the
@@ -254,6 +264,21 @@ export function Train() {
               </select>
             </label>
             <label className="field">
+              Reward program
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerTarget("single");
+                  setPickerOpen(true);
+                }}
+                disabled={running}
+                title="Choose which program shapes this run"
+                style={{ minWidth: "11rem", textAlign: "left" }}
+              >
+                {programName ? `${programName}` : "Built-in terms"}
+              </button>
+            </label>
+            <label className="field">
               Episodes
               <input
                 type="number"
@@ -304,6 +329,79 @@ export function Train() {
             >
               {resetBusy ? "Resetting…" : "Reset model"}
             </button>
+          </div>
+
+          {/* A run can change programs part-way: fifty episodes of an approach program,
+              then the rest under a survival one. */}
+          <div style={{ marginTop: "0.6rem" }}>
+            <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
+              <small className="muted">Schedule (optional)</small>
+              <button
+                className="small"
+                disabled={running}
+                onClick={() =>
+                  setSchedule((current) => [
+                    ...current,
+                    { program: null, name: "Built-in terms", episodes: 50 },
+                  ])
+                }
+              >
+                Add stage
+              </button>
+            </div>
+            {schedule.length === 0 ? (
+              <p className="muted" style={{ fontSize: "0.7rem", margin: 0 }}>
+                One program for the whole run. Add a stage to switch part-way.
+              </p>
+            ) : (
+              <div className="schedule">
+                {schedule.map((stage, index) => (
+                  <div className="schedule-row" key={index}>
+                    <button
+                      className="schedule-row__name"
+                      disabled={running}
+                      style={{ textAlign: "left" }}
+                      onClick={() => {
+                        setPickerTarget(index);
+                        setPickerOpen(true);
+                      }}
+                      title="Change this stage's program"
+                    >
+                      {index + 1}. {stage.name}
+                    </button>
+                    <input
+                      type="number"
+                      min={0}
+                      value={stage.episodes}
+                      disabled={running}
+                      onChange={(event) =>
+                        setSchedule((current) =>
+                          current.map((item, position) =>
+                            position === index
+                              ? { ...item, episodes: Number(event.target.value) }
+                              : item,
+                          ),
+                        )
+                      }
+                      title="Episodes for this stage. 0 means all that remain."
+                    />
+                    <button
+                      className="small danger"
+                      disabled={running}
+                      onClick={() =>
+                        setSchedule((current) => current.filter((_, p) => p !== index))
+                      }
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+                <p className="muted" style={{ fontSize: "0.68rem", margin: "0.2rem 0 0" }}>
+                  A stage of 0 episodes runs everything that remains. The last stage applies
+                  for the rest of the run.
+                </p>
+              </div>
+            )}
           </div>
 
           {status ? (
@@ -401,6 +499,65 @@ export function Train() {
           />
         )}
       </section>
+
+      <ProgramPicker
+        open={pickerOpen}
+        activeId={null}
+        onClose={() => setPickerOpen(false)}
+        onPick={(picked: ProgramSummary | null) => {
+          setPickerOpen(false);
+          if (picked === null && pickerTarget === "single") {
+            program.current = null;
+            setProgramName(null);
+            return;
+          }
+          // Fetch the full program; the list carries only a summary.
+          const apply = async () => {
+            if (!picked) return;
+            const response = await fetch(`/api/reward-programs/${picked.id}`);
+            if (!response.ok) return;
+            const full = (await response.json()) as {
+              name: string;
+              blocks: unknown[];
+              edges: unknown[];
+              description?: string;
+              visibility?: string;
+              version?: number;
+            };
+            const loaded: RewardProgram = {
+              version: 1,
+              name: full.name,
+              visibility: full.visibility === "public" ? "public" : "private",
+              description: full.description ?? "",
+              blocks: full.blocks as RewardProgram["blocks"],
+              edges: full.edges as RewardProgram["edges"],
+            };
+            if (pickerTarget === "single") {
+              program.current = loaded;
+              setProgramName(loaded.name);
+            } else {
+              setSchedule((current) =>
+                current.map((stage, index) =>
+                  index === pickerTarget ? { ...stage, program: loaded, name: loaded.name } : stage,
+                ),
+              );
+            }
+          };
+          void apply();
+          if (picked === null) {
+            if (pickerTarget === "single") {
+              program.current = null;
+              setProgramName(null);
+            } else {
+              setSchedule((current) =>
+                current.map((stage, index) =>
+                  index === pickerTarget ? { ...stage, program: null, name: "Built-in terms" } : stage,
+                ),
+              );
+            }
+          }
+        }}
+      />
 
       {history.length > 0 && (
         <section className="panel scroll">

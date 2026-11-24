@@ -14,12 +14,19 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.auth import require_user
 from shared.db import get_db
-from shared.models import Model, RewardProgramRow, User, utcnow
+from shared.models import (
+    Model,
+    RewardPlan,
+    RewardProgramMark,
+    RewardProgramRow,
+    User,
+    utcnow,
+)
 
 router = APIRouter(prefix="/api", tags=["reward-programs"])
 
@@ -192,3 +199,265 @@ async def delete_program(
     if row is not None:
         await db.delete(row)
         await db.commit()
+
+
+class VoteIn(BaseModel):
+    vote: int = Field(default=0, ge=-1, le=1)
+
+
+class FavouriteIn(BaseModel):
+    favourite: bool
+
+
+class PlanIn(BaseModel):
+    segments: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+
+
+def _summary(row: RewardProgramRow, model_name: str | None, mine: bool, mark) -> dict:
+    return {
+        "id": row.id,
+        "model_id": row.model_id,
+        "model_name": model_name,
+        "name": row.name,
+        "visibility": row.visibility,
+        "description": row.description,
+        "blocks": row.blocks or [],
+        "edges": row.edges or [],
+        "mine": mine,
+        "my_vote": int(mark.vote) if mark else 0,
+        "favourite": bool(mark.favourite) if mark else False,
+    }
+
+
+async def _totals(db: AsyncSession, program_ids: list[int]) -> dict[int, dict[str, int]]:
+    """Upvotes, downvotes and favourite counts, in one grouped query."""
+    if not program_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                RewardProgramMark.program_id,
+                func.sum(case((RewardProgramMark.vote > 0, 1), else_=0)),
+                func.sum(case((RewardProgramMark.vote < 0, 1), else_=0)),
+                func.sum(case((RewardProgramMark.favourite.is_(True), 1), else_=0)),
+            )
+            .where(RewardProgramMark.program_id.in_(program_ids))
+            .group_by(RewardProgramMark.program_id)
+        )
+    ).all()
+    return {
+        int(program_id): {
+            "up": int(up or 0),
+            "down": int(down or 0),
+            "favourites": int(fav or 0),
+            "score": int(up or 0) - int(down or 0),
+        }
+        for program_id, up, down, fav in rows
+    }
+
+
+@router.get("/reward-programs/browse")
+async def browse_programs(
+    sort: str = "favourites",
+    search: str = "",
+    mine_only: bool = False,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Every program the caller may see, with vote counts and their own marks.
+
+    Public programs from anyone plus all of the caller's own. Sorting happens here because
+    vote totals live in a separate table and would otherwise come back unsorted.
+    """
+    query = select(RewardProgramRow, Model.name).join(
+        Model, Model.id == RewardProgramRow.model_id, isouter=True
+    )
+    if mine_only:
+        query = query.where(RewardProgramRow.owner_id == user.id)
+    else:
+        query = query.where(
+            (RewardProgramRow.visibility == "public")
+            | (RewardProgramRow.owner_id == user.id)
+        )
+    if search:
+        like = f"%{search.lower()}%"
+        query = query.where(
+            func.lower(RewardProgramRow.name).like(like)
+            | func.lower(RewardProgramRow.description).like(like)
+        )
+
+    rows = (await db.execute(query.limit(300))).all()
+    marks = {
+        mark.program_id: mark
+        for mark in (
+            await db.execute(
+                select(RewardProgramMark).where(RewardProgramMark.user_id == user.id)
+            )
+        ).scalars().all()
+    }
+    totals = await _totals(db, [row[0].id for row in rows])
+
+    items = []
+    for row, model_name in rows:
+        merged = totals.get(row.id, {"up": 0, "down": 0, "favourites": 0, "score": 0})
+        item = _summary(
+            row, model_name, row.owner_id == user.id, marks.get(row.id)
+        )
+        item.update(merged)
+        item["blocks"] = len(row.blocks or [])
+        item["edges"] = len(row.edges or [])
+        items.append(item)
+
+    if sort == "name":
+        items.sort(key=lambda item: item["name"].lower())
+    elif sort == "newest":
+        items.sort(key=lambda item: item["id"], reverse=True)
+    elif sort == "mine":
+        items.sort(key=lambda item: (not item["mine"], -item["favourites"]))
+    else:
+        # Favourites first, then net votes: what someone is most likely to want.
+        items.sort(key=lambda item: (-int(item["favourite"]), -item["score"], -item["favourites"]))
+
+    return {"data": items}
+
+
+@router.get("/reward-programs/{program_id}")
+async def get_program_by_id(
+    program_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """A single program in full, for inspection. Private ones are owner-only."""
+    row = await db.get(RewardProgramRow, program_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Program not found")
+    if row.visibility != "public" and row.owner_id != user.id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="That program is private")
+
+    model = await db.get(Model, row.model_id)
+    mark = (
+        await db.execute(
+            select(RewardProgramMark).where(
+                RewardProgramMark.program_id == program_id,
+                RewardProgramMark.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    totals = (await _totals(db, [program_id])).get(program_id, {})
+
+    item = _summary(row, model.name if model else None, row.owner_id == user.id, mark)
+    item.update(totals)
+    return item
+
+
+@router.post("/reward-programs/{program_id}/vote")
+async def vote_program(
+    program_id: int,
+    payload: VoteIn,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await db.get(RewardProgramRow, program_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Program not found")
+    if row.visibility != "public" and row.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="That program is private")
+
+    mark = await _mark(db, program_id, user.id)
+    mark.vote = payload.vote
+    await db.commit()
+    totals = (await _totals(db, [program_id])).get(program_id, {})
+    return {"ok": True, "my_vote": mark.vote, **totals}
+
+
+@router.post("/reward-programs/{program_id}/favourite")
+async def favourite_program(
+    program_id: int,
+    payload: FavouriteIn,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await db.get(RewardProgramRow, program_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Program not found")
+    if row.visibility != "public" and row.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="That program is private")
+
+    mark = await _mark(db, program_id, user.id)
+    mark.favourite = payload.favourite
+    await db.commit()
+    totals = (await _totals(db, [program_id])).get(program_id, {})
+    return {"ok": True, "favourite": mark.favourite, **totals}
+
+
+async def _mark(db: AsyncSession, program_id: int, user_id: int) -> RewardProgramMark:
+    mark = (
+        await db.execute(
+            select(RewardProgramMark).where(
+                RewardProgramMark.program_id == program_id,
+                RewardProgramMark.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if mark is None:
+        mark = RewardProgramMark(program_id=program_id, user_id=user_id)
+        db.add(mark)
+        await db.flush()
+    return mark
+
+
+@router.get("/models/{model_id}/reward-plan")
+async def get_plan(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The program schedule for this model, empty when it trains on one program."""
+    await _owned(db, model_id, user)
+    row = (
+        await db.execute(select(RewardPlan).where(RewardPlan.model_id == model_id))
+    ).scalar_one_or_none()
+    return {"segments": (row.segments if row else []) or []}
+
+
+@router.put("/models/{model_id}/reward-plan")
+async def put_plan(
+    model_id: int,
+    payload: PlanIn,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Replace the schedule.
+
+    A segment is `{program_id, episodes}`. `program_id: null` means the built-in reward
+    terms, and `episodes: 0` means "everything that is left", so a plan always ends with a
+    catch-all rather than leaving late episodes without a program.
+    """
+    await _owned(db, model_id, user)
+
+    row = (
+        await db.execute(select(RewardPlan).where(RewardPlan.model_id == model_id))
+    ).scalar_one_or_none()
+    if row is None:
+        row = RewardPlan(model_id=model_id)
+        db.add(row)
+
+    cleaned = []
+    for segment in payload.segments:
+        program_id = segment.get("program_id")
+        episodes = int(segment.get("episodes") or 0)
+        if program_id is not None:
+            program = await db.get(RewardProgramRow, int(program_id))
+            if program is None:
+                raise HTTPException(
+                    status_code=422, detail=f"program {program_id} does not exist"
+                )
+            if program.owner_id != user.id and program.visibility != "public":
+                raise HTTPException(
+                    status_code=403, detail=f"program {program_id} is private"
+                )
+        cleaned.append({"program_id": program_id, "episodes": max(0, episodes)})
+
+    row.segments = cleaned
+    await db.commit()
+    return {"ok": True, "segments": cleaned}

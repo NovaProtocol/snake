@@ -157,6 +157,56 @@ class RewardProgramRow(Base):
     )
 
 
+class RewardProgramMark(Base):
+    """One user's opinion of one program: a vote and a favourite flag.
+
+    Separate from the program row so votes are cheap to count and a program can be listed
+    with its totals without loading every voter.
+    """
+
+    __tablename__ = "reward_program_marks"
+    __table_args__ = (
+        UniqueConstraint("program_id", "user_id", name="uq_mark_program_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    program_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("reward_programs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # -1 downvote, 0 no vote, 1 upvote.
+    vote: Mapped[int] = mapped_column(Integer, default=0)
+    favourite: Mapped[bool] = mapped_column(Boolean, default=False)
+    date_modified: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+
+class RewardPlan(Base):
+    """A schedule of programs across a training run.
+
+    Training can switch programs part-way: fifty episodes of one program to learn approach,
+    then the rest under a survival program. The plan is stored on the model so the browser
+    can read it before starting and the same schedule is reproducible.
+    """
+
+    __tablename__ = "reward_plans"
+    __table_args__ = (UniqueConstraint("model_id", name="uq_reward_plan_model"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # [{"program_id": 3, "episodes": 50}, {"program_id": null, "episodes": 0}]
+    # A null program means the built-in reward terms. Episodes 0 means "the rest".
+    segments: Mapped[list] = mapped_column(JSON, default=list)
+    date_modified: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+
 class TrainingJob(Base):
     __tablename__ = "training_jobs"
 
