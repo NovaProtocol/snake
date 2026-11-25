@@ -779,16 +779,22 @@ export function defaultProgram(): RewardProgram {
 }
 
 /**
- * Early game: the default program, plus a signal for closing on the food.
+ * Early game: follow the optimal path to the food, and pay for the detour when it does not.
  *
- * The default terms stay, because eating is the only event that genuinely teaches this
- * model anything: density rewards are a weak training tool on their own, and a program that
- * pays only for approach will happily learn to hover near food without ever taking it.
+ * The previous version measured Manhattan distance from the neck to the food, which is a
+ * straight-line guess: it cannot tell a corridor from a wall, so it happily rewards walking
+ * into a body that happens to shorten the straight-line distance. This version asks the
+ * board instead. Two `path` blocks run a breadth-first search around the snake's own body,
+ * one from the head and one from the neck, so the difference is the number of steps this
+ * move actually gained along a legal route.
  *
- * What is added is direction. Two distance blocks measure the Manhattan distance to the
- * food from the head and from the neck, which is where the head was one tick ago.
- * Subtracting gives how much closer this move got, and that term is scaled small enough to
- * shape the approach without ever outbidding the reward for eating.
+ * A move straight along the optimal path gains a full step. A right-angle turn usually gains
+ * nothing or loses one, because the detour costs what the turn bought. Going the wrong way
+ * loses two. That is the shape of the penalty, and it comes out of the distance, not from a
+ * rule about which direction was chosen.
+ *
+ * The penalties are deliberately larger than the space bonus, and the enclosure penalty is
+ * larger again: cutting the board in two is a worse mistake than taking a scenic route.
  */
 export function earlyGameProgram(): RewardProgram {
   return {
@@ -796,67 +802,91 @@ export function earlyGameProgram(): RewardProgram {
     name: "Early game",
     visibility: "public",
     description:
-      "The default reward terms (food, death, open space, tail path, per-tick cost) plus a " +
-      "small bonus for closing the Manhattan distance to the food, measured from the neck so " +
-      "the snake is paid for heading the right way.",
+      "The default reward terms plus a path-following signal: each move is scored by how " +
+      "many steps of the shortest legal route to the food it gained or lost. Turns and " +
+      "wrong-way moves are punished by the detour they cost, cut-off space is punished more, " +
+      "and eating still pays the most.",
     blocks: [
-      /* ---- guidance: closing on the food ---- */
+      /* ---- guidance: how many steps of the optimal route this move gained ---- */
       { id: "me", kind: "read", config: { subject: "mine" }, fields: ["head", "neck"], x: 40, y: 60 },
       { id: "food", kind: "read", config: { subject: "board" }, fields: ["food"], x: 40, y: 260 },
-      { id: "now", kind: "distance", config: { metric: "manhattan" }, x: 320, y: 40 },
-      { id: "before", kind: "distance", config: { metric: "manhattan" }, x: 320, y: 220 },
-      // before - now: positive when this move got closer.
-      { id: "closer", kind: "subtract", config: {}, x: 580, y: 130 },
-      // Small on purpose: guidance, not the main teacher.
-      { id: "guideWeight", kind: "constant", config: { value: 0.02 }, x: 580, y: 300 },
+
+      // Shortest legal route from where the head is now, and from where it was.
+      { id: "pathNow", kind: "path", config: {}, x: 320, y: 40 },
+      { id: "pathBefore", kind: "path", config: {}, x: 320, y: 220 },
+      // before - now: positive when this move shortened the real route.
+      { id: "gained", kind: "subtract", config: {}, x: 580, y: 130 },
+
+      /* A move that follows the route gains about one step. Anything less is a detour, and
+         the size of the loss is the size of the punishment, so a right angle costs less than
+         doubling back. Scaled by 0.5 so a single bad turn cannot outbid eating. */
+      { id: "guideWeight", kind: "constant", config: { value: 0.5 }, x: 580, y: 300 },
       { id: "guide", kind: "multiply", config: {}, x: 820, y: 180 },
 
+      /* ---- enclosure: cutting the board in two costs more than any detour ----
+         Count the separate open regions. One is normal. More than one means the snake has
+         sealed some space away, which is a worse mistake than a scenic route, so the penalty
+         here is larger than the whole guidance term can be. */
+      { id: "areas", kind: "read", config: { subject: "board" }, fields: ["areas"], x: 40, y: 380 },
+      { id: "areaCount", kind: "countAreas", config: {}, x: 320, y: 380 },
+      { id: "cut", kind: "subtract", config: {}, x: 580, y: 400 },
+      { id: "one", kind: "constant", config: { value: 1 }, x: 580, y: 520 },
+      { id: "cutWeight", kind: "constant", config: { value: -1.5 }, x: 580, y: 620 },
+      { id: "cutPay", kind: "multiply", config: {}, x: 820, y: 460 },
+
       /* ---- the default terms ---- */
-      { id: "ate", kind: "read", config: { subject: "game" }, fields: ["ate"], x: 40, y: 400 },
-      { id: "ateVal", kind: "constant", config: { value: 1.0 }, x: 320, y: 400 },
-      { id: "ateElse", kind: "constant", config: { value: 0.0 }, x: 320, y: 500 },
-      { id: "atePay", kind: "if", config: {}, x: 580, y: 420 },
+      { id: "ate", kind: "read", config: { subject: "game" }, fields: ["ate"], x: 40, y: 700 },
+      { id: "ateVal", kind: "constant", config: { value: 1.0 }, x: 320, y: 700 },
+      { id: "ateElse", kind: "constant", config: { value: 0.0 }, x: 320, y: 800 },
+      { id: "atePay", kind: "if", config: {}, x: 580, y: 720 },
 
-      { id: "died", kind: "read", config: { subject: "game" }, fields: ["died"], x: 40, y: 600 },
-      { id: "deathVal", kind: "constant", config: { value: -1.0 }, x: 320, y: 600 },
-      { id: "deathElse", kind: "constant", config: { value: 0.0 }, x: 320, y: 700 },
-      { id: "deathPay", kind: "if", config: {}, x: 580, y: 620 },
+      { id: "died", kind: "read", config: { subject: "game" }, fields: ["died"], x: 40, y: 900 },
+      { id: "deathVal", kind: "constant", config: { value: -1.0 }, x: 320, y: 900 },
+      { id: "deathElse", kind: "constant", config: { value: 0.0 }, x: 320, y: 1000 },
+      { id: "deathPay", kind: "if", config: {}, x: 580, y: 920 },
 
-      { id: "space", kind: "read", config: { subject: "game" }, fields: ["reachableRatio"], x: 40, y: 800 },
-      { id: "spaceWeight", kind: "constant", config: { value: 0.01 }, x: 320, y: 800 },
-      { id: "spacePay", kind: "multiply", config: {}, x: 580, y: 820 },
+      { id: "space", kind: "read", config: { subject: "game" }, fields: ["reachableRatio"], x: 40, y: 1100 },
+      { id: "spaceWeight", kind: "constant", config: { value: 0.01 }, x: 320, y: 1100 },
+      { id: "spacePay", kind: "multiply", config: {}, x: 580, y: 1120 },
 
-      { id: "tail", kind: "read", config: { subject: "game" }, fields: ["tailReachable"], x: 40, y: 960 },
-      { id: "tailNot", kind: "not", config: {}, x: 320, y: 960 },
-      { id: "tailVal", kind: "constant", config: { value: -0.2 }, x: 320, y: 1040 },
-      { id: "tailElse", kind: "constant", config: { value: 0.0 }, x: 320, y: 1120 },
-      { id: "tailPay", kind: "if", config: {}, x: 580, y: 1000 },
+      { id: "tail", kind: "read", config: { subject: "game" }, fields: ["tailReachable"], x: 40, y: 1260 },
+      { id: "tailNot", kind: "not", config: {}, x: 320, y: 1260 },
+      { id: "tailVal", kind: "constant", config: { value: -0.2 }, x: 320, y: 1340 },
+      { id: "tailElse", kind: "constant", config: { value: 0.0 }, x: 320, y: 1420 },
+      { id: "tailPay", kind: "if", config: {}, x: 580, y: 1300 },
 
-      { id: "tick", kind: "constant", config: { value: -0.05 }, x: 580, y: 1140 },
+      { id: "tick", kind: "constant", config: { value: -0.05 }, x: 580, y: 1460 },
 
       /* ---- when the episode ends ---- */
-      { id: "capNow", kind: "read", config: { subject: "game" }, fields: ["tick"], x: 40, y: 1200 },
-      { id: "capAte", kind: "read", config: { subject: "game" }, fields: ["lastAteTick"], x: 40, y: 1300 },
-      { id: "capWait", kind: "subtract", config: {}, x: 300, y: 1240 },
-      { id: "capRoom", kind: "read", config: { subject: "game" }, fields: ["reachable"], x: 40, y: 1400 },
-      { id: "capOver", kind: "compare", config: { op: "gt" }, x: 560, y: 1300 },
-      { id: "capKill", kind: "kill", config: { reason: "stalled: no food within the space left" }, x: 820, y: 1300 },
+      { id: "capNow", kind: "read", config: { subject: "game" }, fields: ["tick"], x: 40, y: 1520 },
+      { id: "capAte", kind: "read", config: { subject: "game" }, fields: ["lastAteTick"], x: 40, y: 1620 },
+      { id: "capWait", kind: "subtract", config: {}, x: 300, y: 1560 },
+      { id: "capRoom", kind: "read", config: { subject: "game" }, fields: ["reachable"], x: 40, y: 1720 },
+      { id: "capOver", kind: "compare", config: { op: "gt" }, x: 560, y: 1620 },
+      { id: "capKill", kind: "kill", config: { reason: "stalled: no food within the space left" }, x: 820, y: 1620 },
 
       /* ---- sum ---- */
-      { id: "sum", kind: "add", config: {}, x: 1060, y: 560 },
-      { id: "final", kind: "clamp", config: { min: -2, max: 3 }, x: 1280, y: 560 },
-      { id: "out", kind: "reward", config: {}, x: 1500, y: 560 },
+      { id: "sum", kind: "add", config: {}, x: 1060, y: 700 },
+      { id: "final", kind: "clamp", config: { min: -3, max: 3 }, x: 1280, y: 700 },
+      { id: "out", kind: "reward", config: {}, x: 1500, y: 700 },
     ],
     edges: [
-      // Guidance branch.
-      { from: "me", fromPort: "head", to: "now", toPort: "a" },
-      { from: "food", fromPort: "food", to: "now", toPort: "b" },
-      { from: "me", fromPort: "neck", to: "before", toPort: "a" },
-      { from: "food", fromPort: "food", to: "before", toPort: "b" },
-      { from: "before", fromPort: "value", to: "closer", toPort: "a" },
-      { from: "now", fromPort: "value", to: "closer", toPort: "b" },
-      { from: "closer", fromPort: "value", to: "guide", toPort: "in0" },
+      // Guidance: path distance from the head, and from the neck.
+      { from: "me", fromPort: "head", to: "pathNow", toPort: "from" },
+      { from: "food", fromPort: "food", to: "pathNow", toPort: "to" },
+      { from: "me", fromPort: "neck", to: "pathBefore", toPort: "from" },
+      { from: "food", fromPort: "food", to: "pathBefore", toPort: "to" },
+      { from: "pathBefore", fromPort: "distance", to: "gained", toPort: "a" },
+      { from: "pathNow", fromPort: "distance", to: "gained", toPort: "b" },
+      { from: "gained", fromPort: "value", to: "guide", toPort: "in0" },
       { from: "guideWeight", fromPort: "value", to: "guide", toPort: "in1" },
+
+      // Enclosure: (regions - 1) * -1.5, so one region costs nothing.
+      { from: "areas", fromPort: "areas", to: "areaCount", toPort: "areas" },
+      { from: "areaCount", fromPort: "count", to: "cut", toPort: "a" },
+      { from: "one", fromPort: "value", to: "cut", toPort: "b" },
+      { from: "cut", fromPort: "value", to: "cutPay", toPort: "in0" },
+      { from: "cutWeight", fromPort: "value", to: "cutPay", toPort: "in1" },
 
       // Default terms.
       { from: "ate", fromPort: "ate", to: "atePay", toPort: "condition" },
@@ -876,11 +906,12 @@ export function earlyGameProgram(): RewardProgram {
       { from: "tailElse", fromPort: "value", to: "tailPay", toPort: "else" },
 
       { from: "guide", fromPort: "value", to: "sum", toPort: "in0" },
-      { from: "atePay", fromPort: "value", to: "sum", toPort: "in1" },
-      { from: "deathPay", fromPort: "value", to: "sum", toPort: "in2" },
-      { from: "spacePay", fromPort: "value", to: "sum", toPort: "in3" },
-      { from: "tailPay", fromPort: "value", to: "sum", toPort: "in4" },
-      { from: "tick", fromPort: "value", to: "sum", toPort: "in5" },
+      { from: "cutPay", fromPort: "value", to: "sum", toPort: "in1" },
+      { from: "atePay", fromPort: "value", to: "sum", toPort: "in2" },
+      { from: "deathPay", fromPort: "value", to: "sum", toPort: "in3" },
+      { from: "spacePay", fromPort: "value", to: "sum", toPort: "in4" },
+      { from: "tailPay", fromPort: "value", to: "sum", toPort: "in5" },
+      { from: "tick", fromPort: "value", to: "sum", toPort: "in6" },
 
       { from: "sum", fromPort: "value", to: "final", toPort: "a" },
       { from: "final", fromPort: "value", to: "out", toPort: "value" },
