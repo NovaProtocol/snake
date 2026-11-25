@@ -27,6 +27,11 @@ export function workerCount(): number {
   return Math.max(1, Math.min(MAX_WORKERS, Math.floor(cores / 2)));
 }
 
+/** The most lanes this machine should run: half its cores, capped at four. */
+export function laneLimit(): number {
+  return Math.max(1, Math.min(MAX_WORKERS, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+}
+
 export interface PoolOptions {
   graph: GraphDef;
   width: number;
@@ -46,9 +51,10 @@ export interface PoolOptions {
   };
   /** Completed episodes before this session, so numbering continues across reloads. */
   episodeOffset?: number;
-  /** Every tick from every worker, for the live board. */
-  onFrame?: (arena: unknown, episode: number, ticks: number) => void;
-  onReward?: (reward: number, tick: number, episode: number) => void;
+  /** Every tick from every worker. `lane` is the worker's index, so one board can show
+   *  them all in different colours. */
+  onFrame?: (arena: unknown, episode: number, ticks: number, lane: number) => void;
+  onReward?: (reward: number, tick: number, episode: number, lane: number) => void;
   onLog?: (tick: number, message: string) => void;
   onEpisode?: (stats: EpisodeStats, episode: number, recording: unknown) => void;
   /** Running count of simulated ticks, for a throughput readout. */
@@ -131,10 +137,10 @@ export class TrainerPool {
   private dispatch(message: PoolMessage): void {
     switch (message.type) {
       case "frame":
-        this.options.onFrame?.(message.arena, message.episode, message.ticks);
+        this.options.onFrame?.(message.arena, message.episode, message.ticks, message.lane);
         return;
       case "reward":
-        this.options.onReward?.(message.reward, message.tick, message.episode);
+        this.options.onReward?.(message.reward, message.tick, message.episode, message.lane);
         return;
       case "log":
         this.options.onLog?.(message.tick, message.message);
@@ -188,6 +194,7 @@ export class TrainerPool {
         const ready = this.once(member, "ready");
         const command: PoolCommand = {
           type: "init",
+          lane: index,
           // A different seed per worker, or every member would play the same episodes.
           options: { ...serialised, seed: (this.options.seed ?? 42) + index * 7919 },
           state: shared ? { ...shared, episodes: this.options.episodeOffset ?? shared.episodes } : undefined,

@@ -18,7 +18,7 @@ import {
 } from "./browserTrainer.ts";
 
 export type PoolCommand =
-  | { type: "init"; options: SerialisedOptions; state?: TrainerState }
+  | { type: "init"; lane: number; options: SerialisedOptions; state?: TrainerState }
   | { type: "run"; episodeLimit: number }
   | { type: "state" }
   | { type: "load"; state: TrainerState }
@@ -37,8 +37,8 @@ export interface SerialisedOptions {
 
 export type PoolMessage =
   | { type: "ready"; episodes: number }
-  | { type: "frame"; arena: unknown; episode: number; ticks: number }
-  | { type: "reward"; reward: number; tick: number; episode: number }
+  | { type: "frame"; arena: unknown; episode: number; ticks: number; lane: number }
+  | { type: "reward"; reward: number; tick: number; episode: number; lane: number }
   | { type: "log"; tick: number; message: string }
   | { type: "episode"; stats: EpisodeStats; episodes: number; recording: unknown; ticks: number }
   | { type: "state"; state: TrainerState }
@@ -53,7 +53,7 @@ const scope = globalThis as unknown as Scope;
 
 let trainer: BrowserTrainer | null = null;
 
-function build(options: SerialisedOptions, state?: TrainerState): BrowserTrainer {
+function build(lane: number, options: SerialisedOptions, state?: TrainerState): BrowserTrainer {
   const instance = new BrowserTrainer({
     graph: options.graph,
     width: options.width,
@@ -65,11 +65,11 @@ function build(options: SerialisedOptions, state?: TrainerState): BrowserTrainer
     schedule: options.schedule,
     episodeOffset: state?.episodes ?? 0,
     onFrame: (arena, episode, ticks) => {
-      scope.postMessage({ type: "frame", arena, episode, ticks });
+      scope.postMessage({ type: "frame", arena, episode, ticks, lane });
     },
   });
   instance.onReward((reward, tick, episode) => {
-    scope.postMessage({ type: "reward", reward, tick, episode });
+    scope.postMessage({ type: "reward", reward, tick, episode, lane });
   });
   instance.onLog((tick, message) => {
     scope.postMessage({ type: "log", tick, message });
@@ -83,7 +83,7 @@ scope.onmessage = (event: MessageEvent) => {
 
   switch (command.type) {
     case "init":
-      trainer = build(command.options, command.state);
+      trainer = build(command.lane, command.options, command.state);
       scope.postMessage({ type: "ready", episodes: command.state?.episodes ?? 0 });
       return;
 

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, type ModelSummary } from "../api";
-import { Board } from "../components/Board";
+import { Board, laneHue } from "../components/Board";
 import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { LiveReward } from "../components/LiveReward";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
-import { TrainerPool, workerCount } from "../train/trainerPool";
+import { TrainerPool, laneLimit, workerCount } from "../train/trainerPool";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
 import type { RewardProgram } from "../reward/blocks";
 import type { ArenaState } from "../game/engine";
@@ -32,7 +32,12 @@ export function Train() {
   const [episodesDone, setEpisodesDone] = useState(0);
   // Training-only diagnostic: how fast this machine simulates ticks. Never sent anywhere.
   const [tps, setTps] = useState(0);
-  const [tickRewards, setTickRewards] = useState<Array<{ reward: number; episode: number }>>([]);
+  /* One reward series per lane. Merging them would interleave ticks from different boards,
+     so every sample would look like a new episode and the separators became a smear. */
+  const laneRewards = useRef(new Map<number, Array<{ reward: number; episode: number }>>());
+  const [tickRewards, setTickRewards] = useState<
+    Array<{ index: number; samples: Array<{ reward: number; episode: number }> }>
+  >([]);
   const [logs, setLogs] = useState<Array<{ tick: number; message: string }>>([]);
   const [programName, setProgramName] = useState<string | null>(null);
   const program = useRef<RewardProgram | null>(null);
@@ -44,7 +49,13 @@ export function Train() {
     Array<{ length: number; food: number; ticks: number; result: string }>
   >([]);
 
-  const [arena, setArena] = useState<ArenaState | null>(null);
+  /* The lanes currently training, one per worker. Kept in a ref and copied into state at
+     the paint rate: a frame arrives per tick per worker, and a React update per frame from
+     eight workers is what made this page unusable before. */
+  const laneFrames = useRef(new Map<number, ArenaState>());
+  const [lanes, setLanes] = useState<Array<{ index: number; arena: ArenaState }>>([]);
+  const [hiddenLanes, setHiddenLanes] = useState<Set<number>>(new Set());
+  const [parallel, setParallel] = useState(() => workerCount());
   const [recording, setRecording] = useState<import("../train/recorder.ts").Recording | null>(null);
 
   const trainer = useRef<TrainerPool | null>(null);
@@ -132,7 +143,7 @@ export function Train() {
         graph: definition,
         width: detail.training?.board?.width ?? 20,
         height: detail.training?.board?.height ?? 20,
-        workers: workerCount(),
+        workers: parallel,
         initial: saved?.tensors.length ? saved.tensors : undefined,
         episodeOffset: saved?.episodes ?? 0,
         resume: saved?.optimizer ?? undefined,
@@ -142,9 +153,9 @@ export function Train() {
           schedule.length > 0
             ? schedule.map((stage) => ({ program: stage.program, episodes: stage.episodes }))
             : undefined,
-        onFrame: (current, episode, ticks) => {
-          setArena({ ...(current as ArenaState) });
-          // The episode number comes from the trainer. Reading it from this page's state
+        onFrame: (current, episode, ticks, lane) => {
+          laneFrames.current.set(lane, current as ArenaState);
+          // The episode number comes from this worker. Reading it from this page's state
           // captured the value at start, so the line always said "episode 1".
           const snake = (current as ArenaState).snakes[0];
           setStatus(
@@ -154,10 +165,13 @@ export function Train() {
           const elapsed = (performance.now() - startedAt) / 1000;
           if (elapsed > 0.5) setTps(pool.ticks / elapsed);
         },
-        onReward: (reward, _tick, episode) => {
-          // Keep a window slightly larger than the graph draws, so the cap is the graph's
-          // business and not a second, hidden one here.
-          setTickRewards((current) => [...current.slice(-400), { reward, episode }]);
+        onReward: (reward, _tick, episode, lane) => {
+          // One buffer per lane, each a little longer than the graph draws so the visible
+          // cap stays the graph's business rather than a second hidden one here.
+          const buffer = laneRewards.current.get(lane) ?? [];
+          buffer.push({ reward, episode });
+          if (buffer.length > 400) buffer.splice(0, buffer.length - 400);
+          laneRewards.current.set(lane, buffer);
         },
         onLog: (tick, message) => {
           setLogs((current) => [...current.slice(-500), { tick, message }]);
@@ -191,6 +205,24 @@ export function Train() {
         },
       });
       trainer.current = pool;
+
+      /* Draw the lanes ten times a second. Every frame from every worker is kept, but only
+         the newest per lane is rendered, so the board stays smooth without a React update
+         for each of the thousands of ticks a second. */
+      laneFrames.current.clear();
+      setLanes([]);
+      const paint = setInterval(() => {
+        const latest = [...laneFrames.current.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([index, frame]) => ({ index, arena: frame }));
+        setLanes(latest);
+        setTickRewards(
+          [...laneRewards.current.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([index, samples]) => ({ index, samples: [...samples] })),
+        );
+      }, 100);
+      laneRewards.current.clear();
       setTickRewards([]);
       setLogs([]);
       stopped.current = false;
@@ -204,7 +236,7 @@ export function Train() {
       );
 
       const limit = untilStopped ? Number.MAX_SAFE_INTEGER : episodes;
-      const lanes = workerCount();
+      const lanesInRun = parallel;
       // One round runs one episode per worker, so the loop counts rounds and each worker
       // is asked for a single episode. That keeps the members synchronised often enough
       // that they never drift into training visibly different models.
@@ -214,16 +246,17 @@ export function Train() {
       const batch = 4;
       // Each round runs `lanes` episodes per batch entry, so the arithmetic below stops
       // before the requested count is exceeded rather than printing 48 for a request of 40.
-      const perRound = lanes * batch;
+      const perRound = lanesInRun * batch;
       for (let round = 0; round < Math.ceil(limit / perRound); round += 1) {
         if (stopped.current) break;
-        const remaining = Math.ceil((limit - finished) / lanes);
+        const remaining = Math.ceil((limit - finished) / lanesInRun);
         if (remaining <= 0) break;
         await pool.step(Math.min(batch, remaining));
         // Yield so the page stays responsive and the canvas paints.
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
 
+      clearInterval(paint);
       setRunning(false);
       series.flush();
       // Kept alive: the Save button reads the merged state from the pool, and terminating
@@ -252,6 +285,10 @@ export function Train() {
       setHistory([]);
       setRecording(null);
       setTps(0);
+      laneFrames.current.clear();
+      laneRewards.current.clear();
+      setLanes([]);
+      setTickRewards([]);
       // The live graph and log describe weights that were just thrown away.
       setTickRewards([]);
       setLogs([]);
@@ -361,6 +398,21 @@ export function Train() {
                 disabled={running || untilStopped}
                 onChange={(event) => setEpisodes(Number(event.target.value))}
                 style={untilStopped ? { opacity: 0.5 } : undefined}
+              />
+            </label>
+            <label className="field" title="Each lane trains its own copy of the model, and the pool averages them together. More lanes use more cores.">
+              Parallel
+              <input
+                type="number"
+                min={1}
+                max={laneLimit()}
+                value={parallel}
+                disabled={running}
+                onChange={(event) =>
+                  setParallel(
+                    Math.max(1, Math.min(laneLimit(), Number(event.target.value) || 1)),
+                  )
+                }
               />
             </label>
             <label className="field">
@@ -530,7 +582,7 @@ export function Train() {
                 current episode
               </span>
             </div>
-            <LiveReward samples={tickRewards} running={running} />
+            <LiveReward lanes={tickRewards} running={running} />
           </div>
 
           <div style={{ marginTop: "0.75rem" }}>
@@ -564,9 +616,48 @@ export function Train() {
             Each move is drawn as the model produces it at {board.width}×{board.height}, and
             the run is kept so you can step back through it afterwards.
           </p>
+          {lanes.length > 1 ? (
+            <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
+              {lanes.map((lane) => {
+                const hue = laneHue(lane.index);
+                const hidden = hiddenLanes.has(lane.index);
+                return (
+                  <button
+                    key={lane.index}
+                    className="small"
+                    aria-pressed={!hidden}
+                    onClick={() =>
+                      setHiddenLanes((current) => {
+                        const next = new Set(current);
+                        if (next.has(lane.index)) next.delete(lane.index);
+                        else next.add(lane.index);
+                        return next;
+                      })
+                    }
+                    style={{
+                      opacity: hidden ? 0.35 : 1,
+                      borderColor: `hsl(${hue}, 70%, 50%)`,
+                      color: `hsl(${hue}, 70%, 62%)`,
+                    }}
+                    title={hidden ? "Show this lane" : "Hide this lane"}
+                  >
+                    lane {lane.index + 1}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           <div style={{ display: "grid", placeItems: "center", minHeight: 360 }}>
-            {arena ? (
-              <Board arena={arena} size={360} label="training state" />
+            {lanes.length ? (
+              <Board
+                lanes={lanes.map((lane) => ({
+                  index: lane.index,
+                  arena: lane.arena,
+                  visible: !hiddenLanes.has(lane.index),
+                }))}
+                size={360}
+                label="training state"
+              />
             ) : (
               <p className="muted" style={{ fontSize: "0.8rem" }}>
                 Start a session and the arena appears here.

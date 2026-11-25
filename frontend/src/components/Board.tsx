@@ -29,12 +29,42 @@ function bodyColour(value: number, snakeIndex: number, alive: boolean): string {
   return `rgb(${value},${Math.round(value * 0.82)},${Math.round(value * 0.28)})`;
 }
 
+/* A lane's hue, from its index. The golden angle keeps successive lanes far apart on the
+   colour wheel, so lane 1 and lane 2 never come out as two greens - a random hue per lane
+   could, and would also change between frames. */
+const GOLDEN_ANGLE = 137.508;
+
+export function laneHue(index: number): number {
+  return Math.round((index * GOLDEN_ANGLE) % 360);
+}
+
+/** One lane's body colour: its own hue, running bright at the head to dark at the tail.
+ *
+ *  Lightness is what carries the head-to-tail direction, so the hue only has to separate
+ *  one lane from another. Dead snakes keep a dim version of their own hue rather than a
+ *  shared red, so a board full of lanes stays readable. */
+function laneColour(hue: number, value: number, alive: boolean): string {
+  if (!alive) return `hsl(${hue}, 35%, 24%)`;
+  // 62% at the head down to 26% at the tail: colourful but never washed out.
+  const lightness = 26 + (value / 255) * 36;
+  return `hsl(${hue}, 72%, ${lightness.toFixed(1)}%)`;
+}
+
+export interface Lane {
+  index: number;
+  arena: ArenaState;
+  visible: boolean;
+}
+
 export function Board({
   arena,
+  lanes,
   size = 420,
   label,
 }: {
-  arena: ArenaState | null;
+  arena?: ArenaState | null;
+  /** Several training lanes drawn on one board, each in its own colour. */
+  lanes?: Lane[];
   size?: number;
   label?: string;
 }) {
@@ -46,8 +76,11 @@ export function Board({
     const context = element.getContext("2d");
     if (!context) return;
 
-    const width = arena?.width ?? 20;
-    const height = arena?.height ?? 20;
+    const shown = (lanes ?? []).filter((lane) => lane.visible);
+    const reference = arena ?? shown[0]?.arena ?? null;
+
+    const width = reference?.width ?? 20;
+    const height = reference?.height ?? 20;
     const longest = Math.max(width, height);
     const cell = Math.max(3, Math.floor(size / longest));
 
@@ -72,9 +105,12 @@ export function Board({
       context.stroke();
     }
 
-    if (!arena) return;
-
-    arena.snakes.forEach((snake, snakeIndex) => {
+    /* Draw one snake. `colour` maps a head-to-tail value to a stroke or fill colour, so the
+       single-arena path and the lane path differ only in that function. */
+    const drawSnake = (
+      snake: ArenaState["snakes"][number],
+      colour: (value: number) => string,
+    ) => {
       const length = snake.cells.length;
       if (!length) return;
 
@@ -88,8 +124,7 @@ export function Board({
         for (let i = 1; i < length; i += 1) {
           const [ax, ay] = snake.cells[i - 1];
           const [bx, by] = snake.cells[i];
-          const value = fade(i, length);
-          context.strokeStyle = bodyColour(value, snakeIndex, snake.alive);
+          context.strokeStyle = colour(fade(i, length));
           context.beginPath();
           context.moveTo(ax * cell + cell / 2, ay * cell + cell / 2);
           context.lineTo(bx * cell + cell / 2, by * cell + cell / 2);
@@ -99,17 +134,33 @@ export function Board({
 
       // The blocks themselves, each at its own point on the ramp.
       snake.cells.forEach(([x, y], position) => {
-        context.fillStyle = bodyColour(fade(position, length), snakeIndex, snake.alive);
+        context.fillStyle = colour(fade(position, length));
         context.fillRect(x * cell + 1, y * cell + 1, cell - 2, cell - 2);
       });
-    });
+    };
 
-    if (arena.food) {
-      const [fx, fy] = arena.food;
-      context.fillStyle = COLORS.food;
+    const drawFood = (food: ArenaState["food"], fill: string) => {
+      if (!food) return;
+      const [fx, fy] = food;
+      context.fillStyle = fill;
       context.fillRect(fx * cell + 2, fy * cell + 2, cell - 4, cell - 4);
+    };
+
+    if (arena) {
+      arena.snakes.forEach((snake, snakeIndex) => {
+        drawSnake(snake, (value) => bodyColour(value, snakeIndex, snake.alive));
+      });
+      drawFood(arena.food, COLORS.food);
     }
-  }, [arena, size]);
+
+    for (const lane of shown) {
+      const hue = laneHue(lane.index);
+      lane.arena.snakes.forEach((snake) => {
+        drawSnake(snake, (value) => laneColour(hue, value, snake.alive));
+      });
+      drawFood(lane.arena.food, `hsl(${hue}, 78%, 58%)`);
+    }
+  }, [arena, lanes, size]);
 
   return (
     <canvas
