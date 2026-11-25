@@ -85,7 +85,20 @@ export function useSeries(modelId: number, mode: Mode) {
   /** Force a save, for a stop button or an unmount. */
   const flush = useCallback(() => void save(), [save]);
 
-  return { points, record, flush, error };
+  /** Drop the curve here and on the server, so a reset model starts with a clean chart. */
+  const clear = useCallback(async () => {
+    setPoints([]);
+    pending.current = [];
+    nextEpisode.current = 1;
+    lastSave.current = Date.now();
+    try {
+      await fetch(`/api/models/${modelId}/series?mode=${mode}`, { method: "DELETE" });
+    } catch {
+      /* the chart is already cleared locally */
+    }
+  }, [modelId, mode]);
+
+  return { points, record, flush, clear, error };
 }
 
 interface ChartProps {
@@ -96,6 +109,8 @@ interface ChartProps {
 
 /** A sparkline that shows the shape of learning rather than a table of numbers. */
 export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
+  // Only episodes that actually ran: a gap in the numbering is not a data point.
+  points = points.filter((point) => Number.isFinite(point.episode) && point.episode > 0);
   if (!points.length) {
     return (
       <div

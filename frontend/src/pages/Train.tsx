@@ -4,6 +4,7 @@ import { api, type ModelSummary } from "../api";
 import { Board } from "../components/Board";
 import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
+import { LiveReward } from "../components/LiveReward";
 import { BrowserTrainer } from "../train/browserTrainer";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
@@ -31,6 +32,8 @@ export function Train() {
   const [episodesDone, setEpisodesDone] = useState(0);
   // Training-only diagnostic: how fast this machine simulates ticks. Never sent anywhere.
   const [tps, setTps] = useState(0);
+  const [tickRewards, setTickRewards] = useState<number[]>([]);
+  const [logs, setLogs] = useState<Array<{ tick: number; message: string }>>([]);
   const [programName, setProgramName] = useState<string | null>(null);
   const program = useRef<RewardProgram | null>(null);
   // Programs can be scheduled across a run: n episodes of one, then the rest under another.
@@ -137,6 +140,14 @@ export function Train() {
         },
       });
       trainer.current = instance;
+      instance.onReward((reward) => {
+        setTickRewards((current) => [...current.slice(-2000), reward]);
+      });
+      instance.onLog((tick, message) => {
+        setLogs((current) => [...current.slice(-500), { tick, message }]);
+      });
+      setTickRewards([]);
+      setLogs([]);
       stopped.current = false;
       setRunning(true);
       setRecording(null);
@@ -210,6 +221,10 @@ export function Train() {
       setHistory([]);
       setRecording(null);
       setTps(0);
+      // The live graph and log describe weights that were just thrown away.
+      setTickRewards([]);
+      setLogs([]);
+      await series.clear();
       setStatus("weights reset - the next session starts from scratch");
       await refresh();
     } catch (caught) {
@@ -460,6 +475,42 @@ export function Train() {
                 Could not save the curve: {series.error}
               </p>
             ) : null}
+          </div>
+
+          {/* The reward for every tick of the episode in progress, so a bad signal is
+              visible while the run happens rather than after it. */}
+          <div style={{ marginTop: "0.75rem" }}>
+            <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
+              <h3 style={{ margin: 0, fontSize: "0.9rem" }}>Reward per tick</h3>
+              <span className="muted" style={{ fontSize: "0.7rem" }}>
+                current episode
+              </span>
+            </div>
+            <LiveReward rewards={tickRewards} running={running} />
+          </div>
+
+          <div style={{ marginTop: "0.75rem" }}>
+            <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
+              <h3 style={{ margin: 0, fontSize: "0.9rem" }}>Program log</h3>
+              <span className="muted" style={{ fontSize: "0.7rem" }}>
+                {logs.length} line{logs.length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <div className="program-log">
+              {logs.length === 0 ? (
+                <p className="muted" style={{ fontSize: "0.72rem", margin: 0 }}>
+                  Add a Log block to a reward program and its lines appear here as the run
+                  happens.
+                </p>
+              ) : (
+                logs.slice(-200).map((line, index) => (
+                  <div key={index} className="program-log__line">
+                    <span className="program-log__tick">{line.tick}</span>
+                    {line.message}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </section>
 

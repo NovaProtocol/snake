@@ -39,6 +39,7 @@ KNOWN_KINDS = {
     "distance", "path",
     "countAreas",
     "kill",
+    "log",
     "reward",
 }
 

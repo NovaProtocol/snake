@@ -106,11 +106,27 @@ export class BrowserTrainer {
   private baselineRate: number;
   /** The arena the last episode was played on, so a watcher can draw real moves. */
   lastArena: ArenaState | null = null;
+  /** Called with every tick's reward, so a watcher can plot it live. */
+  onReward(listener: (reward: number, tick: number) => void): void {
+    this.rewardListener = listener;
+  }
+
+  /** Called whenever the program logs, so a watcher can show it live. */
+  onLog(listener: (tick: number, message: string) => void): void {
+    this.logListener = listener;
+  }
+
   /** Moves recorded for the last episode, replayable in the timeline. */
   lastRecording: Recording | null = null;
   /** Ticks simulated since the last reset, and when that was, for the training page's
    *  ticks-per-second readout. Purely informational: it is never stored or compared. */
   ticksRun = 0;
+  /** The reward for each tick of the episode in progress, for the live graph. */
+  recentRewards: number[] = [];
+  /** Lines the program asked for, newest last. Only the current episode is kept. */
+  logs: Array<{ tick: number; message: string }> = [];
+  private rewardListener?: (reward: number, tick: number) => void;
+  private logListener?: (tick: number, message: string) => void;
   private rateStartedAt = performance.now();
   private onFrame?: (arena: ArenaState) => void;
   private program?: RewardProgram;
@@ -225,6 +241,8 @@ export class BrowserTrainer {
     this.baseline = 0;
     this.episode = 0;
     this.ticksRun = 0;
+    this.recentRewards = [];
+    this.logs = [];
     this.episodeInSchedule = 0;
     this.rateStartedAt = performance.now();
   }
@@ -319,6 +337,7 @@ export class BrowserTrainer {
     const recorder = new Recorder(arena);
 
     const rewards: number[] = [];
+    this.recentRewards = [];
     // The tick the snake last ate, starting at 0. The program subtracts this from the
     // current tick to get "ticks since food" itself, rather than being handed the answer.
     let lastAteTick = 0;
@@ -415,6 +434,14 @@ export class BrowserTrainer {
       });
       const reward = evaluated.reward;
       rewards.push(reward);
+      this.recentRewards.push(reward);
+      this.rewardListener?.(reward, arena.ticks);
+
+      // Log lines are per tick, so only this episode's are kept; a run can last thousands.
+      for (const message of evaluated.logs) {
+        this.logs.push({ tick: arena.ticks, message });
+        this.logListener?.(arena.ticks, message);
+      }
       if (evaluated.kill) killReason = evaluated.kill;
 
       // One gradient step per tick: the log-probability of the move actually taken, scaled

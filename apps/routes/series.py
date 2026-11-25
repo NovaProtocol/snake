@@ -108,3 +108,31 @@ async def _version(db: AsyncSession, model_id: int) -> ModelVersion:
         await db.flush()
     return row
 
+
+
+@router.delete("/{model_id}/series", status_code=200)
+async def clear_series(
+    model_id: int,
+    mode: str | None = None,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Drop a mode's curve, or both when no mode is given.
+
+    Called when a model is reset: the curve described weights that no longer exist, so
+    leaving it would show progress that has been thrown away.
+    """
+    await _owned(db, model_id, user)
+    version = await _version(db, model_id)
+    metrics = dict(version.metrics or {})
+    series = dict(metrics.get("series") or {})
+
+    if mode in SERIES_KINDS:
+        series[mode] = []
+    else:
+        series = {kind: [] for kind in SERIES_KINDS}
+
+    metrics["series"] = series
+    version.metrics = metrics
+    await db.commit()
+    return {"ok": True, "series": series}

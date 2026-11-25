@@ -284,7 +284,13 @@ function order(program: RewardProgram): BlockInstance[] {
 export function evaluate(
   program: RewardProgram,
   context: EvalContext,
-): { values: Map<string, Value>; reward: number; kill: string | null } {
+): {
+  values: Map<string, Value>;
+  reward: number;
+  kill: string | null;
+  /** Lines the program asked the training log to show this tick. */
+  logs: string[];
+} {
   const values = new Map<string, Value>();
   const incoming = new Map<string, ProgramEdge[]>();
   for (const edge of program.edges) {
@@ -420,8 +426,9 @@ export function evaluate(
         break;
       }
 
-      case "kill": {
-        // A kill block has no outputs; it ends the run when its condition is true.
+      case "kill":
+      case "log": {
+        // Neither has outputs; both act after the fact, below.
         break;
       }
 
@@ -447,7 +454,16 @@ export function evaluate(
     break;
   }
 
-  return { values, reward, kill };
+  // Log blocks fire when their condition is true, in program order, so a program can say
+  // what it is deciding on a tick rather than only at the end.
+  const logs: string[] = [];
+  for (const block of program.blocks) {
+    if (block.kind !== "log") continue;
+    if (!asBool(input(block.id, "condition"))) continue;
+    logs.push(String(block.config.message ?? "logged"));
+  }
+
+  return { values, reward, kill, logs };
 }
 
 /** Suggested range, used by the editor to warn about a runaway program. */

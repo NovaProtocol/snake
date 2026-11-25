@@ -686,3 +686,37 @@ a.button:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---- live reward and program log ---- */
+
+.live-reward {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: #000;
+  display: block;
+}
+
+.live-reward--empty {
+  border: 1px solid var(--line-strong);
+  background: #000;
+}
+
+.program-log {
+  max-height: 140px;
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  background: #060606;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+
+.program-log__line {
+  white-space: pre-wrap;
+}
+
+.program-log__tick {
+  display: inline-block;
+  min-width: 3.5rem;
+  color: var(--muted);
+}

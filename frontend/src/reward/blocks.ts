@@ -335,6 +335,25 @@ export const BLOCKS: BlockSpec[] = [
     ],
   },
 
+  {
+    kind: "log",
+    label: "Log",
+    category: "output",
+    description:
+      "Writes a line to the training log when the condition is true. Use it to see what your program is deciding while the run happens: log when it is enclosed, when it has gone a long time without food, when it is close.",
+    inputs: [{ name: "condition", type: "bool" }],
+    outputs: [],
+    settings: [
+      {
+        key: "message",
+        label: "Message",
+        type: "text",
+        default: "logged",
+        help: "What appears in the log. The tick is added automatically.",
+      },
+    ],
+  },
+
   /* ---- output ---- */
   {
     kind: "reward",
@@ -349,6 +368,9 @@ export const BLOCKS: BlockSpec[] = [
 ];
 
 export const BLOCK_BY_KIND = new Map(BLOCKS.map((block) => [block.kind, block]));
+
+/** Blocks that produce no value and only act when their condition is true. */
+export const SIDE_EFFECT_KINDS = new Set(["kill", "log"]);
 
 /** Fields available for the subject a `read` block is set to. */
 export function fieldsFor(subject: string) {
