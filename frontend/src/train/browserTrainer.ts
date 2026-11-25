@@ -154,12 +154,7 @@ export class BrowserTrainer {
   private program?: RewardProgram;
   private schedule?: Array<{ program: RewardProgram | null; episodes: number }>;
   private episodeInSchedule = 0;
-  private gradient: (
-    tree: any,
-    feeds: Record<string, any>,
-    target: any,
-    available: any,
-  ) => any;
+  private gradient: (tree: any, feeds: Record<string, any>, target: any) => any;
 
   constructor(options: TrainOptions) {
     this.graph = options.graph;
@@ -213,26 +208,24 @@ export class BrowserTrainer {
     // The one-hot target must arrive as an argument. Constructing it inside the traced
     // function yields a zero gradient: the constant has no dependency path back to the
     // parameters, so the whole derivative collapses.
-    const loss = (
-      tree: any,
-      feeds: Record<string, any>,
-      target: any,
-      available: any,
-    ) => {
+    const loss = (tree: any, feeds: Record<string, any>, target: any) => {
       const values = new Map<string, any>();
       for (const [id, tensor] of Object.entries(feeds)) values.set(id, tensor);
       const scores = forward(this.graph, this.shapes, tree, values, this.order);
-      /* Mask the directions the snake may not take before the softmax, exactly as sampling
-         does. Without this the model is trained on a distribution it is never allowed to act
-         on: it can learn to prefer the reverse, and then every real move is chosen from the
-         leftovers. Measured on a trained model, the forbidden reverse scored highest in 56%
-         of ticks, by about 283 points, which is what drove it into the bottom wall.
+      /* Normalise over all four scores, including the one the snake may not take.
 
-         The mask is an argument, not a constant: a constant has no gradient path and jax-js
-         would trace the whole term away. -1e9 rather than -inf so the subtraction stays
-         finite through the backward pass. */
-      const masked = np.add(scores, np.multiply(np.subtract(available, 1), 1e9));
-      const logProbs = nn.logSoftmax(masked);
+         This is deliberate, and it is the opposite of what an earlier version did. Masking
+         the unavailable direction to -1e9 gave it a probability of exactly zero, and the
+         gradient of -log p(chosen) with respect to that score is (p - target) = 0 - 0 = 0.
+         The score was therefore frozen: whatever bias it had, it kept forever. A model with
+         a large positive bias on "up" stayed that way, and every tick it headed down the
+         highest score was the move it was forbidden to make.
+
+         Including it in the normalisation gives that score a positive probability, so the
+         gradient pushes it down on every tick it does not win. Sampling still restricts the
+         candidate set to the three legal moves - that is a rule of the game - but the loss
+         scores all four so the forbidden one is actively unlearned rather than parked. */
+      const logProbs = nn.logSoftmax(scores);
       return np.negative(np.sum(np.multiply(logProbs, target)));
     };
     return jit(grad(loss));
@@ -549,15 +542,10 @@ export class BrowserTrainer {
       this.baseline = this.baseline * (1 - rate) + reward * rate;
       const advantage = reward - this.baseline;
 
-      // Which directions were available this tick: 1 for a candidate, 0 for the reverse.
-      const available = new Float32Array(4);
-      for (const choice of choices) available[choice.index] = 1;
-
       const grads = this.gradient(
         this.tree(),
         this.buildFeeds(observed),
         npFromPlane(mask, [4]),
-        npFromPlane(available, [4]),
       );
       this.applyGradients(grads, advantage);
 
