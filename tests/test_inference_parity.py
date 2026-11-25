@@ -140,3 +140,63 @@ def test_jax_matches_on_the_stacked_board_graph():
     expected, tensors = _reference(graph, 20, 20)
     actual = _client_scores(graph, tensors, 20, 20)
     assert max(abs(a - b) for a, b in zip(expected, actual)) < 1e-5
+
+
+def test_jax_matches_with_max_pool():
+    """MaxPool2D then Global Avg Pool, the shape the experimental model uses.
+
+    Unbatched [C,H,W] input made `nn.MaxPool2d` export a 3-D ONNX MaxPool node, which
+    ONNX Runtime refuses to load. Exporting succeeded and compilation still reported ready,
+    so nothing caught it until a promotion tried to open the file. This pins the wrapper
+    that adds and removes the batch dimension, and the parity through it.
+    """
+    from trainer.to_torch import MaxPool2D
+
+    graph = {
+        "version": 1,
+        "board_w": 20,
+        "board_h": 20,
+        "nodes": [
+            {"id": "self", "kind": "input", "input": "board.self"},
+            {"id": "enemy", "kind": "input", "input": "board.enemy"},
+            {"id": "food", "kind": "input", "input": "board.food"},
+            {"id": "extras", "kind": "input", "input": "extras"},
+            {"id": "stack", "kind": "concat", "config": {"axis": 0}},
+            {"id": "c1", "kind": "conv2d", "config": {"filters": 32, "kernel": 3, "padding": 1}},
+            {"id": "a1", "kind": "relu", "config": {}},
+            {"id": "pool", "kind": "max_pool2d", "config": {"kernel": 2, "stride": 2}},
+            {"id": "c2", "kind": "conv2d", "config": {"filters": 64, "kernel": 3, "padding": 1}},
+            {"id": "a2", "kind": "relu", "config": {}},
+            {"id": "gap", "kind": "global_avg_pool", "config": {}},
+            {"id": "merge", "kind": "concat", "config": {"axis": -1}},
+            {"id": "head", "kind": "linear", "config": {"units": 4}},
+            {"id": "scores", "kind": "output", "config": {}},
+        ],
+        "edges": [
+            {"from": "self", "to": "stack"},
+            {"from": "enemy", "to": "stack"},
+            {"from": "food", "to": "stack"},
+            {"from": "stack", "to": "c1"},
+            {"from": "c1", "to": "a1"},
+            {"from": "a1", "to": "pool"},
+            {"from": "pool", "to": "c2"},
+            {"from": "c2", "to": "a2"},
+            {"from": "a2", "to": "gap"},
+            {"from": "gap", "to": "merge"},
+            {"from": "extras", "to": "merge"},
+            {"from": "merge", "to": "head"},
+            {"from": "head", "to": "scores"},
+        ],
+    }
+
+    # The wrapper must agree with the plain pool on an unbatched tensor.
+    import torch
+
+    plain = torch.nn.MaxPool2d(2, 2)
+    wrapped = MaxPool2D(2, 2)
+    sample = torch.rand(3, 20, 20)
+    assert torch.allclose(wrapped(sample), plain(sample), atol=1e-6)
+
+    expected, tensors = _reference(graph, 20, 20)
+    actual = _client_scores(graph, tensors, 20, 20)
+    assert max(abs(a - b) for a, b in zip(expected, actual)) < 1e-5

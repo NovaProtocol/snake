@@ -32,6 +32,26 @@ class Flatten(nn.Module):
         return torch.flatten(tensor, start_dim=0)
 
 
+class MaxPool2D(nn.Module):
+    """Unbatched [C,H,W] max pool, exported as a valid 4-D ONNX MaxPool.
+
+    `nn.MaxPool2d` fed a 3-D tensor exports a 3-D MaxPool node, and ONNX Runtime refuses to
+    load the file ("Attribute dilations has incorrect size"). Conv2d tolerates the same
+    input, which is why only graphs containing a pool failed. Adding and removing the batch
+    dimension around the call keeps the maths identical and gives the exporter the 4-D shape
+    it needs.
+    """
+
+    def __init__(self, kernel: int, stride: int) -> None:
+        super().__init__()
+        self.pool = nn.MaxPool2d(kernel_size=kernel, stride=stride)
+
+    def forward(self, tensor: torch.Tensor) -> torch.Tensor:
+        if tensor.dim() == 4:
+            return self.pool(tensor)
+        return self.pool(tensor.unsqueeze(0)).squeeze(0)
+
+
 class GlobalAvgPool(nn.Module):
     def forward(self, tensor: torch.Tensor) -> torch.Tensor:
         return tensor.mean(dim=(-2, -1))
@@ -151,9 +171,7 @@ def _operator(
 
     if kind == "max_pool2d":
         kernel = int(config.get("kernel", 2))
-        return nn.MaxPool2d(
-            kernel_size=kernel, stride=int(config.get("stride", kernel))
-        )
+        return MaxPool2D(kernel, int(config.get("stride", kernel)))
 
     if kind == "concat":
         return Concat(int(config.get("axis", -1)))
