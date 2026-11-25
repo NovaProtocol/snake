@@ -18,11 +18,28 @@ from typing import Any
 BOARD_SELF = "board.self"
 BOARD_ENEMY = "board.enemy"
 BOARD_FOOD = "board.food"
+# One-hot planes that exist because the model could not otherwise see the thing they mark.
+# They carry no instruction: a model is free to ignore them and die.
+BOARD_HEAD = "board.head"
+BOARD_WALLS = "board.walls"
 EXTRAS = "extras"
 OUTPUT = "output"
 
-INPUT_NODES: tuple[str, ...] = (BOARD_SELF, BOARD_ENEMY, BOARD_FOOD, EXTRAS)
-BOARD_INPUTS: tuple[str, ...] = (BOARD_SELF, BOARD_ENEMY, BOARD_FOOD)
+INPUT_NODES: tuple[str, ...] = (
+    BOARD_SELF,
+    BOARD_ENEMY,
+    BOARD_FOOD,
+    BOARD_HEAD,
+    BOARD_WALLS,
+    EXTRAS,
+)
+BOARD_INPUTS: tuple[str, ...] = (
+    BOARD_SELF,
+    BOARD_ENEMY,
+    BOARD_FOOD,
+    BOARD_HEAD,
+    BOARD_WALLS,
+)
 
 DIRECTION_ORDER: tuple[str, ...] = ("up", "down", "left", "right")
 EXTRAS_ORDER: tuple[str, ...] = (

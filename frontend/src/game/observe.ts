@@ -4,11 +4,21 @@ export interface Inputs {
   self: Float32Array;
   enemy: Float32Array;
   food: Float32Array;
+  /** 1.0 on the head cell, 0 elsewhere. The `self` plane fades head to tail, so at short
+   *  lengths the head and the neck are both positive and nearly the same value; this makes
+   *  the head unambiguous without telling the model anything about what to do. */
+  head: Float32Array;
+  /** 1.0 on every wall cell. Without it the model cannot see the wall at all: the arena
+   *  border is simply where the `self` plane stops, which is indistinguishable from an
+   *  empty cell it has not visited. */
+  walls: Float32Array;
   extras: Float32Array;
   shapes: {
     self: number[];
     enemy: number[];
     food: number[];
+    head: number[];
+    walls: number[];
     extras: number[];
   };
 }
@@ -71,6 +81,25 @@ export function buildInputs(
     food[fy * width + fx] = 1;
   }
 
+  const headPlane = new Float32Array(total);
+  if (me.cells.length) {
+    const [hx, hy] = me.cells[0];
+    headPlane[hy * width + hx] = 1;
+  }
+
+  /* The wall plane. A one-cell border of 1.0, which is exactly the cells a move can fail to
+     enter. This is information only: nothing here changes what the engine allows, and a
+     model that ignores it dies on the wall just as before. */
+  const walls = new Float32Array(total);
+  for (let x = 0; x < width; x += 1) {
+    walls[x] = 1;
+    walls[(height - 1) * width + x] = 1;
+  }
+  for (let y = 0; y < height; y += 1) {
+    walls[y * width] = 1;
+    walls[y * width + width - 1] = 1;
+  }
+
   const facing = [
     me.direction[0] === 0 && me.direction[1] === -1 ? 1 : 0,
     me.direction[0] === 1 && me.direction[1] === 0 ? 1 : 0,
@@ -104,11 +133,17 @@ export function buildInputs(
     self: padPlane(own, width, height, frameWidth, frameHeight),
     enemy: padPlane(foe, width, height, frameWidth, frameHeight),
     food: padPlane(food, width, height, frameWidth, frameHeight),
+    head: padPlane(headPlane, width, height, frameWidth, frameHeight),
+    // Padded with WALL rather than zero: outside the arena is wall, so a larger frame must
+    // read as wall there too.
+    walls: padPlane(walls, width, height, frameWidth, frameHeight),
     extras,
     shapes: {
       self: [1, frameHeight, frameWidth],
       enemy: [1, frameHeight, frameWidth],
       food: [1, frameHeight, frameWidth],
+      head: [1, frameHeight, frameWidth],
+      walls: [1, frameHeight, frameWidth],
       extras: [10],
     },
   };

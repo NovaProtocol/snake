@@ -72,6 +72,8 @@ export function scores(model: LoadedModel, arena: ArenaState, index: number): Fl
     "board.self": built.self,
     "board.enemy": built.enemy,
     "board.food": built.food,
+    "board.head": built.head,
+    "board.walls": built.walls,
     extras: built.extras,
   };
 

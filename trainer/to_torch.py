@@ -227,7 +227,16 @@ def build(
     module = GraphModule(definition, width, height)
     by_input = {name: node_id for node_id, name in module.input_nodes.items()}
     ordered_names = [
-        name for name in ("board.self", "board.enemy", "board.food", "extras") if name in by_input
+        name
+        for name in (
+            "board.self",
+            "board.enemy",
+            "board.food",
+            "board.head",
+            "board.walls",
+            "extras",
+        )
+        if name in by_input
     ]
     ordered_ids = [by_input[name] for name in ordered_names]
     module.order = ordered_ids

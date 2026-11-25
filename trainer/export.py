@@ -25,6 +25,8 @@ ONNX_INPUT_NAMES: dict[str, str] = {
     "board.self": "self",
     "board.enemy": "enemy",
     "board.food": "food",
+    "board.head": "head",
+    "board.walls": "walls",
     "extras": "extras",
 }
 OUTPUT_NAME = "scores"

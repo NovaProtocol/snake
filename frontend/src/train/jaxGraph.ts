@@ -38,7 +38,14 @@ export interface WeightTensor {
   data: Float32Array;
 }
 
-export const INPUT_NAMES = ["board.self", "board.enemy", "board.food", "extras"] as const;
+export const INPUT_NAMES = [
+  "board.self",
+  "board.enemy",
+  "board.food",
+  "board.head",
+  "board.walls",
+  "extras",
+] as const;
 export const OUTPUT_ORDER = [
   [0, -1],
   [1, 0],
@@ -355,6 +362,7 @@ export function forward(
       const weight = np.transpose(params[id].weight);
       const product = np.dot(args[0], weight);
       result = np.add(product, params[id].bias);
+
     } else if (node.kind === "conv2d") {
       result = conv2d(args[0], params[id], config);
     } else if (node.kind === "max_pool2d") {

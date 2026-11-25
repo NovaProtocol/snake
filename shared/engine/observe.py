@@ -42,6 +42,24 @@ def build_inputs(
         fx, fy = arena.food
         food[fy * width + fx] = 1.0
 
+    # 1.0 on the head only. The `own` plane fades from head to tail, so at short lengths the
+    # head and neck are both positive and close in value; this makes the head unambiguous.
+    head_plane = [0.0] * cells
+    if me.cells:
+        hx, hy = me.cells[0]
+        head_plane[hy * width + hx] = 1.0
+
+    # 1.0 on every wall cell, which is exactly the border a move cannot enter. Information
+    # only: the engine still decides what is fatal, and a model that ignores this dies the
+    # same way it did before.
+    walls = [0.0] * cells
+    for x in range(width):
+        walls[x] = 1.0
+        walls[(height - 1) * width + x] = 1.0
+    for y in range(height):
+        walls[y * width] = 1.0
+        walls[y * width + width - 1] = 1.0
+
     facing = (
         1.0 if me.direction == (0, -1) else 0.0,
         1.0 if me.direction == (1, 0) else 0.0,
@@ -73,6 +91,8 @@ def build_inputs(
             "board.self": (own, [1, height, width]),
             "board.enemy": (foe, [1, height, width]),
             "board.food": (food, [1, height, width]),
+            "board.head": (head_plane, [1, height, width]),
+            "board.walls": (walls, [1, height, width]),
             "extras": (extras, [10]),
         }
 
@@ -81,6 +101,8 @@ def build_inputs(
         "board.self": (pad_plane(own, arena, frame), [1, frame.height, frame.width]),
         "board.enemy": (pad_plane(foe, arena, frame), [1, frame.height, frame.width]),
         "board.food": (pad_plane(food, arena, frame), [1, frame.height, frame.width]),
+        "board.head": (pad_plane(head_plane, arena, frame), [1, frame.height, frame.width]),
+        "board.walls": (pad_plane(walls, arena, frame), [1, frame.height, frame.width]),
         "extras": (extras, [10]),
     }
 
