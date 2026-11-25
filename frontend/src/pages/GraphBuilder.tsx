@@ -183,6 +183,7 @@ function Builder() {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [graphError, setGraphError] = useState<{
     node_id: string | null;
@@ -297,6 +298,44 @@ function Builder() {
         event.preventDefault();
         const next = history.redo();
         if (next) { setNodes(next.nodes); setEdges(next.edges); }
+      } else if (event.key === "Delete" || event.key === "Backspace") {
+        if (selectedEdgeId) {
+          event.preventDefault();
+          history.commit(nodes, edges);
+          const next = edges.filter((edge) => edge.id !== selectedEdgeId);
+          setEdges(next);
+          history.adopt(nodes, next);
+          setSelectedEdgeId(null);
+        } else if (selectedIds.length) {
+          event.preventDefault();
+          const doomed = new Set(selectedIds);
+          const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+          const nextEdges = edges.filter(
+            (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+          );
+          history.commit(nodes, edges);
+          setNodes(nextNodes);
+          setEdges(nextEdges);
+          history.adopt(nextNodes, nextEdges);
+        }
+      } else if (event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        setSelectedIds(nodes.map((node) => node.id));
+        setNodes((existing) => existing.map((node) => ({ ...node, selected: true })));
+      } else if (event.key.toLowerCase() === "x") {
+        const count = copySelection(nodes, edges, selectedIds);
+        if (!count) return;
+        event.preventDefault();
+        const doomed = new Set(selectedIds);
+        const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+        const nextEdges = edges.filter(
+          (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+        );
+        history.commit(nodes, edges);
+        setNodes(nextNodes);
+        setEdges(nextEdges);
+        history.adopt(nextNodes, nextEdges);
+        setSaved(`cut ${count} node(s)`);
       } else if (event.key.toLowerCase() === "c") {
         const count = copySelection(nodes, edges, selectedIds);
         if (count) setSaved(`copied ${count} node${count === 1 ? "" : "s"}`);
@@ -315,7 +354,7 @@ function Builder() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [history, nodes, edges, selectedIds, setNodes, setEdges]);
+  }, [history, nodes, edges, selectedIds, selectedEdgeId, setNodes, setEdges]);
 
   async function importString() {
     const text = await readText();
@@ -538,6 +577,22 @@ function Builder() {
           >
             Paste
           </button>
+          <button
+            disabled={!selectedEdgeId}
+            className="danger"
+            title="Remove the selected wire"
+            onClick={() => {
+              if (!selectedEdgeId) return;
+              history.commit(nodes, edges);
+              const next = edges.filter((edge) => edge.id !== selectedEdgeId);
+              setEdges(next);
+              history.adopt(nodes, next);
+              setSelectedEdgeId(null);
+              setSaved("removed one wire");
+            }}
+          >
+            Cut wire
+          </button>
           <button onClick={() => void exportString()}>Share string</button>
           <button onClick={() => void importString()}>Import string</button>
           <button onClick={() => addNode("output", {})}>+ Output</button>
@@ -648,8 +703,10 @@ function Builder() {
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             onNodeClick={(_, node) => setSelected(node.id)}
-            onPaneClick={() => setSelected(null)}
-            onSelectionChange={(params) => setSelectedIds(params.nodes.map((n) => n.id))}
+            onSelectionChange={(params) => {
+              setSelectedIds(params.nodes.map((n) => n.id));
+              setSelectedEdgeId(params.edges.length === 1 ? params.edges[0].id : null);
+            }}
             onDragOver={(event) => {
               if (event.dataTransfer.types.includes("application/x-snake-block")) {
                 event.preventDefault();
@@ -667,10 +724,17 @@ function Builder() {
                 dropPosition(event, { screenToFlowPosition, getViewport } as never),
               );
             }}
-            selectionOnDrag
+            /* Factorio-style: plain left drag always pans. A selection box only exists
+               while Ctrl or Cmd is held, so the common action never fights the rare one.
+               Shift-drag also selects, for the habit. */
+            selectionOnDrag={false}
             selectionMode={SelectionMode.Partial}
-            panOnDrag={[1, 2]}
-            multiSelectionKeyCode={["Shift", "Meta", "Control"]}
+            selectionKeyCode={["Control", "Meta"]}
+            panOnDrag={[0, 1, 2]}
+            multiSelectionKeyCode={["Control", "Meta", "Shift"]}
+            deleteKeyCode={["Delete", "Backspace"]}
+            onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
+            onPaneClick={() => setSelectedEdgeId(null)}
             nodeTypes={nodeTypes}
             fitView
             fitViewOptions={{ padding: 0.12, minZoom: 0.25, maxZoom: 1 }}

@@ -43,6 +43,7 @@ import { createSolo } from "../game/spawn";
 import { useHistory, copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
 import { usePaletteDrag, readDrop, dropPosition } from "../graphKit/drag";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
+import { ContextMenu } from "../components/ContextMenu";
 
 /* Reward-program editor.
 
@@ -57,6 +58,7 @@ const TYPE_COLOR: Record<ValueType, string> = {
   position: "#f0b429",
   bool: "#63d471",
   areaList: "#c084fc",
+  string: "#e879f9",
 };
 
 const TYPE_LABEL: Record<ValueType, string> = {
@@ -64,6 +66,7 @@ const TYPE_LABEL: Record<ValueType, string> = {
   position: "pos",
   bool: "bool",
   areaList: "areas",
+  string: "text",
 };
 
 interface BlockData extends Record<string, unknown> {
@@ -185,6 +188,8 @@ function RewardBuilderInner() {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -297,6 +302,45 @@ function RewardBuilderInner() {
           setNodes(next.nodes);
           setEdges(next.edges);
         }
+      } else if (event.key === "Delete" || event.key === "Backspace") {
+        if (selectedEdgeId) {
+          event.preventDefault();
+          history.commit(nodes, edges);
+          const next = edges.filter((edge) => edge.id !== selectedEdgeId);
+          setEdges(next);
+          history.adopt(nodes, next);
+          setSelectedEdgeId(null);
+        } else if (selectedIds.length) {
+          event.preventDefault();
+          const doomed = new Set(selectedIds);
+          const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+          const nextEdges = edges.filter(
+            (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+          );
+          history.commit(nodes, edges);
+          setNodes(nextNodes);
+          setEdges(nextEdges);
+          history.adopt(nextNodes, nextEdges);
+        }
+      } else if (event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        const all = nodes.filter((node) => node.id !== "__never__");
+        setSelectedIds(all.map((node) => node.id));
+        setNodes((existing) => existing.map((node) => ({ ...node, selected: true })));
+      } else if (event.key.toLowerCase() === "x") {
+        const count = copySelection(nodes, edges, selectedIds);
+        if (!count) return;
+        event.preventDefault();
+        const doomed = new Set(selectedIds);
+        const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+        const nextEdges = edges.filter(
+          (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+        );
+        history.commit(nodes, edges);
+        setNodes(nextNodes);
+        setEdges(nextEdges);
+        history.adopt(nextNodes, nextEdges);
+        setStatus(`cut ${count} block(s)`);
       } else if (event.key.toLowerCase() === "c") {
         const count = copySelection(nodes, edges, selectedIds);
         if (count) setStatus(`copied ${count} block${count === 1 ? "" : "s"}`);
@@ -319,7 +363,7 @@ function RewardBuilderInner() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [history, nodes, edges, selectedIds, setNodes, setEdges]);
+  }, [history, nodes, edges, selectedIds, selectedEdgeId, setNodes, setEdges]);
 
   const issues = useMemo(() => validateProgram(current), [current]);
   const fatal = issues.filter((issue) => issue.fatal);
@@ -540,6 +584,70 @@ function RewardBuilderInner() {
 
   return (
     <div>
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          blocks={BLOCKS.map((block) => ({
+            kind: block.kind,
+            label: block.label,
+            category: block.category,
+          }))}
+          selection={
+            selectedIds.length
+              ? {
+                  count: selectedIds.length,
+                  onCopy: () => {
+                    const count = copySelection(nodes, edges, selectedIds);
+                    setStatus(`copied ${count} block(s)`);
+                  },
+                  onCut: () => {
+                    const count = copySelection(nodes, edges, selectedIds);
+                    const doomed = new Set(selectedIds);
+                    const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+                    const nextEdges = edges.filter(
+                      (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+                    );
+                    history.commit(nodes, edges);
+                    setNodes(nextNodes);
+                    setEdges(nextEdges);
+                    history.adopt(nextNodes, nextEdges);
+                    setStatus(`cut ${count} block(s)`);
+                  },
+                  onDelete: () => {
+                    const doomed = new Set(selectedIds);
+                    const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+                    const nextEdges = edges.filter(
+                      (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+                    );
+                    history.commit(nodes, edges);
+                    setNodes(nextNodes);
+                    setEdges(nextEdges);
+                    history.adopt(nextNodes, nextEdges);
+                  },
+                  onDuplicate: () => {
+                    const count = copySelection(nodes, edges, selectedIds);
+                    if (!count) return;
+                    const pasted = pasteClipboard();
+                    if (!pasted) return;
+                    const nextNodes = [
+                      ...nodes.map((node) => ({ ...node, selected: false })),
+                      ...pasted.nodes,
+                    ];
+                    const nextEdges = [...edges, ...pasted.edges];
+                    history.commit(nodes, edges);
+                    setNodes(nextNodes);
+                    setEdges(nextEdges);
+                    history.adopt(nextNodes, nextEdges);
+                  },
+                }
+              : null
+          }
+          onInsert={(kind) => spawnBlock(kind, undefined, { x: 240, y: 200 })}
+          onClose={() => setMenu(null)}
+        />
+      )}
+
       <div className="row row--between">
         <div>
           <h1>{programName || "Reward program"}</h1>
@@ -586,6 +694,22 @@ function RewardBuilderInner() {
             }}
           >
             Paste
+          </button>
+          <button
+            disabled={!selectedEdgeId}
+            className="danger"
+            title="Remove the selected wire"
+            onClick={() => {
+              if (!selectedEdgeId) return;
+              history.commit(nodes, edges);
+              const next = edges.filter((edge) => edge.id !== selectedEdgeId);
+              setEdges(next);
+              history.adopt(nodes, next);
+              setSelectedEdgeId(null);
+              setStatus("removed one wire");
+            }}
+          >
+            Cut wire
           </button>
           <button
             disabled={!selectedIds.length}
@@ -698,10 +822,24 @@ function RewardBuilderInner() {
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             onNodeClick={(_, node) => setSelected(node.id)}
-            onPaneClick={() => setSelected(null)}
-            onSelectionChange={(params: OnSelectionChangeParams) =>
-              setSelectedIds(params.nodes.map((node) => node.id))
-            }
+            onSelectionChange={(params: OnSelectionChangeParams) => {
+              setSelectedIds(params.nodes.map((node) => node.id));
+              // A click on a connector selects it on its own, so one wire can be removed
+              // without touching the blocks at either end.
+              setSelectedEdgeId(params.edges.length === 1 ? params.edges[0].id : null);
+            }}
+            onPaneContextMenu={(event) => {
+              event.preventDefault();
+              const bounds = (event.target as HTMLElement)
+                .closest(".graph-canvas")
+                ?.getBoundingClientRect();
+              setMenu({ x: event.clientX, y: event.clientY });
+              void bounds;
+            }}
+            onNodeContextMenu={(event) => {
+              event.preventDefault();
+              setMenu({ x: event.clientX, y: event.clientY });
+            }}
             onDragOver={(event) => {
               // Only claim the drop when a palette item is actually in flight, so a file
               // dragged over the canvas still behaves normally.
@@ -718,10 +856,17 @@ function RewardBuilderInner() {
               const at = dropPosition(event, { screenToFlowPosition, getViewport } as never);
               spawnBlock(payload.kind, payload.config, at);
             }}
-            selectionOnDrag
+            /* Factorio-style: plain left drag always pans. A selection box only exists
+               while Ctrl or Cmd is held, so the common action never fights the rare one.
+               Shift-drag also selects, for the habit. */
+            selectionOnDrag={false}
             selectionMode={SelectionMode.Partial}
-            panOnDrag={[1, 2]}
-            multiSelectionKeyCode={["Shift", "Meta", "Control"]}
+            selectionKeyCode={["Control", "Meta"]}
+            panOnDrag={[0, 1, 2]}
+            multiSelectionKeyCode={["Control", "Meta", "Shift"]}
+            deleteKeyCode={["Delete", "Backspace"]}
+            onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
+            onPaneClick={() => setSelectedEdgeId(null)}
             nodeTypes={nodeTypes}
             fitView
             fitViewOptions={{ padding: 0.12, minZoom: 0.25, maxZoom: 1 }}

@@ -7,7 +7,7 @@
    Everything here is shared by the editor (to build the palette and validate wiring), the
    evaluator (to compute), and the server (to check a saved program before training on it). */
 
-export type ValueType = "number" | "position" | "bool" | "areaList";
+export type ValueType = "number" | "position" | "bool" | "areaList" | "string";
 
 export interface PortSpec {
   name: string;
@@ -196,6 +196,72 @@ export const BLOCKS: BlockSpec[] = [
 
   /* ---- comparison ---- */
   {
+    kind: "min",
+    label: "Min",
+    category: "math",
+    description: "The smaller of the numbers wired in.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+    variadic: true,
+  },
+  {
+    kind: "max",
+    label: "Max",
+    category: "math",
+    description: "The larger of the numbers wired in.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+    variadic: true,
+  },
+  {
+    kind: "mod",
+    label: "Remainder",
+    category: "math",
+    description:
+      "The remainder of the first number divided by the second. Useful for acting every N ticks without a counter.",
+    inputs: [
+      { name: "a", type: "number" },
+      { name: "b", type: "number" },
+    ],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "floor",
+    label: "Round down",
+    category: "math",
+    description: "The nearest whole number at or below the value.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "round",
+    label: "Round",
+    category: "math",
+    description: "The nearest whole number.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "negate",
+    label: "Negate",
+    category: "math",
+    description: "Flips the sign.",
+    inputs: [{ name: "a", type: "number" }],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "power",
+    label: "Power",
+    category: "math",
+    description: "The first number raised to the second.",
+    inputs: [
+      { name: "a", type: "number" },
+      { name: "b", type: "number" },
+    ],
+    outputs: [{ name: "value", type: "number" }],
+  },
+
+  {
     kind: "compare",
     label: "Compare",
     category: "logic",
@@ -305,6 +371,45 @@ export const BLOCKS: BlockSpec[] = [
     ],
   },
 
+  {
+    kind: "positionX",
+    label: "Position x",
+    category: "geometry",
+    description: "The x part of a position.",
+    inputs: [{ name: "a", type: "position" }],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "positionY",
+    label: "Position y",
+    category: "geometry",
+    description: "The y part of a position.",
+    inputs: [{ name: "a", type: "position" }],
+    outputs: [{ name: "value", type: "number" }],
+  },
+  {
+    kind: "makePosition",
+    label: "Make position",
+    category: "geometry",
+    description: "Builds a position from an x and a y.",
+    inputs: [
+      { name: "x", type: "number" },
+      { name: "y", type: "number" },
+    ],
+    outputs: [{ name: "value", type: "position" }],
+  },
+  {
+    kind: "samePosition",
+    label: "Same position",
+    category: "geometry",
+    description: "True when two positions are the same cell.",
+    inputs: [
+      { name: "a", type: "position" },
+      { name: "b", type: "position" },
+    ],
+    outputs: [{ name: "value", type: "bool" }],
+  },
+
   /* ---- board ---- */
   {
     kind: "countAreas",
@@ -336,12 +441,39 @@ export const BLOCKS: BlockSpec[] = [
   },
 
   {
+    kind: "format",
+    label: "Format text",
+    category: "output",
+    description:
+      "Builds a line of text. Put {name} in the template and an input called name appears; wire anything into it and its value is substituted. A placeholder left unconnected prints NULL.",
+    inputs: [],
+    outputs: [{ name: "value", type: "string" }],
+    settings: [
+      {
+        key: "template",
+        label: "Template",
+        type: "text",
+        default: "tick {tick}",
+        help: "Text with {name} placeholders. Each placeholder becomes its own input.",
+      },
+    ],
+  },
+
+  {
     kind: "log",
     label: "Log",
     category: "output",
     description:
       "Writes a line to the training log when the condition is true. Use it to see what your program is deciding while the run happens: log when it is enclosed, when it has gone a long time without food, when it is close.",
-    inputs: [{ name: "condition", type: "bool" }],
+    inputs: [
+      { name: "condition", type: "bool" },
+      {
+        name: "message",
+        type: "string",
+        optional: true,
+        label: "message",
+      },
+    ],
     outputs: [],
     settings: [
       {
@@ -349,7 +481,7 @@ export const BLOCKS: BlockSpec[] = [
         label: "Message",
         type: "text",
         default: "logged",
-        help: "What appears in the log. The tick is added automatically.",
+        help: "Used when nothing is wired into message. Wire a Format text block to build the line from values.",
       },
     ],
   },
@@ -429,9 +561,29 @@ export function outputsOf(block: BlockInstance): PortSpec[] {
 }
 
 /** The input ports a block exposes. Variadic blocks grow with their edges. */
+/** Placeholder names in a format template, in order and unique. */
+export function formatNames(template: string): string[] {
+  const names: string[] = [];
+  for (const match of template.matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+    if (!names.includes(match[1])) names.push(match[1]);
+  }
+  return names;
+}
+
 export function inputsOf(block: BlockInstance, edges: ProgramEdge[]): PortSpec[] {
   const spec = BLOCK_BY_KIND.get(block.kind);
   if (!spec) return [];
+
+  // A format block's inputs are whatever its template asks for.
+  if (block.kind === "format") {
+    return formatNames(String(block.config.template ?? "")).map((name) => ({
+      name,
+      type: "number" as ValueType,
+      label: name,
+      optional: true,
+    }));
+  }
+
   if (!spec.variadic) return spec.inputs;
 
   const wired = edges.filter((edge) => edge.to === block.id).length;

@@ -20,7 +20,7 @@ import {
   inputsOf,
 } from "./blocks.ts";
 
-export type Value = number | boolean | Position | Position[] | number[];
+export type Value = number | boolean | string | Position | Position[] | number[];
 export interface Position {
   x: number;
   y: number;
@@ -355,6 +355,45 @@ export function evaluate(
       case "abs":
         set("value", Math.abs(asNumber(input(block.id, "a"))));
         break;
+      case "min":
+        set(
+          "value",
+          variadicInputs(block).reduce<number>(
+            (lowest, v) => Math.min(lowest, asNumber(v)),
+            Number.POSITIVE_INFINITY,
+          ),
+        );
+        break;
+      case "max":
+        set(
+          "value",
+          variadicInputs(block).reduce<number>(
+            (highest, v) => Math.max(highest, asNumber(v)),
+            Number.NEGATIVE_INFINITY,
+          ),
+        );
+        break;
+      case "mod": {
+        const divisor = asNumber(input(block.id, "b"));
+        // Zero would produce NaN, which poisons every later term.
+        set("value", divisor === 0 ? 0 : asNumber(input(block.id, "a")) % divisor);
+        break;
+      }
+      case "floor":
+        set("value", Math.floor(asNumber(input(block.id, "a"))));
+        break;
+      case "round":
+        set("value", Math.round(asNumber(input(block.id, "a"))));
+        break;
+      case "negate":
+        set("value", -asNumber(input(block.id, "a")));
+        break;
+      case "power":
+        set(
+          "value",
+          Math.pow(asNumber(input(block.id, "a")), asNumber(input(block.id, "b"))),
+        );
+        break;
       case "clamp": {
         const min = Number(config.min ?? -1);
         const max = Number(config.max ?? 1);
@@ -419,6 +458,47 @@ export function evaluate(
         break;
       }
 
+      case "positionX":
+        set("value", asPosition(input(block.id, "a")).x);
+        break;
+      case "positionY":
+        set("value", asPosition(input(block.id, "a")).y);
+        break;
+      case "makePosition":
+        set("value", {
+          x: Math.round(asNumber(input(block.id, "x"))),
+          y: Math.round(asNumber(input(block.id, "y"))),
+        });
+        break;
+      case "samePosition": {
+        const a = asPosition(input(block.id, "a"));
+        const b = asPosition(input(block.id, "b"));
+        set("value", a.x === b.x && a.y === b.y);
+        break;
+      }
+
+      case "format": {
+        const template = String(config.template ?? "");
+        // A placeholder with nothing wired prints NULL rather than crashing or printing NaN,
+        // so a half-built message still shows up and the gap is obvious.
+        set(
+          "value",
+          template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => {
+            const value = input(block.id, name);
+            if (value === undefined) return "NULL";
+            if (typeof value === "number") {
+              return Number.isInteger(value) ? String(value) : value.toFixed(3);
+            }
+            if (typeof value === "boolean") return value ? "true" : "false";
+            if (value && typeof value === "object" && "x" in value) {
+              return `(${(value as Position).x},${(value as Position).y})`;
+            }
+            return String(value);
+          }),
+        );
+        break;
+      }
+
       case "countAreas": {
         const areas = input(block.id, "areas");
         const count = Array.isArray(areas) ? (areas as number[]).length : 0;
@@ -460,7 +540,12 @@ export function evaluate(
   for (const block of program.blocks) {
     if (block.kind !== "log") continue;
     if (!asBool(input(block.id, "condition"))) continue;
-    logs.push(String(block.config.message ?? "logged"));
+    const wired = input(block.id, "message");
+    const message =
+      typeof wired === "string" && wired.length
+        ? wired
+        : String(block.config.message ?? "logged");
+    logs.push(message);
   }
 
   return { values, reward, kill, logs };
