@@ -272,6 +272,11 @@ export class BrowserTrainer {
     this.rateStartedAt = performance.now();
   }
 
+  /** Episodes completed including earlier sessions, for numbering in a worker. */
+  get episodeCount(): number {
+    return this.episode;
+  }
+
   /** Ticks per second since the rate was last reset. */
   get ticksPerSecond(): number {
     const elapsed = (performance.now() - this.rateStartedAt) / 1000;
@@ -308,6 +313,10 @@ export class BrowserTrainer {
   /** Restore a state written by `exportState`. Missing pieces fall back to a fresh start. */
   loadState(state: Partial<TrainerState>): void {
     if (state.tensors?.length) this.loadWeights(state.tensors);
+    // The episode counter has to travel with the weights. A pool merge hands every worker
+    // the same merged state, so dropping this reset each one to zero and the saved total
+    // never rose above the first batch.
+    if (typeof state.episodes === "number") this.episode = state.episodes;
     this.step = state.step ?? 0;
     this.baseline = state.baseline ?? 0;
     for (const [name, values] of Object.entries(state.adamM ?? {})) {

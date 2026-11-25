@@ -104,11 +104,20 @@ async def get_program(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """The model's own program, or null when it has none and the built-in terms apply."""
+    """The model's own program, or null when it has none and the built-in terms apply.
+
+    A model can legitimately have several: the starter programs are library entries that
+    attach to the seeded sample model rather than owning one, so more than one row shares
+    its model_id. `scalar_one_or_none` raised on that and turned a working page into a 500.
+    The oldest row wins, which is the one a user would have created first.
+    """
     await _owned(db, model_id, user)
     row = (
         await db.execute(
-            select(RewardProgramRow).where(RewardProgramRow.model_id == model_id)
+            select(RewardProgramRow)
+            .where(RewardProgramRow.model_id == model_id)
+            .order_by(RewardProgramRow.id)
+            .limit(1)
         )
     ).scalar_one_or_none()
     if row is None:
@@ -136,9 +145,14 @@ async def put_program(
     await _owned(db, model_id, user)
     _check(payload.program)
 
+    # Oldest row wins, matching the read route: several library programs may share a
+    # model_id because they attach to the seeded sample model rather than owning one.
     row = (
         await db.execute(
-            select(RewardProgramRow).where(RewardProgramRow.model_id == model_id)
+            select(RewardProgramRow)
+            .where(RewardProgramRow.model_id == model_id)
+            .order_by(RewardProgramRow.id)
+            .limit(1)
         )
     ).scalar_one_or_none()
     if row is None:
@@ -196,9 +210,14 @@ async def delete_program(
 ):
     """Remove the program so the built-in reward terms apply again."""
     await _owned(db, model_id, user)
+    # Oldest row wins, matching the read route: several library programs may share a
+    # model_id because they attach to the seeded sample model rather than owning one.
     row = (
         await db.execute(
-            select(RewardProgramRow).where(RewardProgramRow.model_id == model_id)
+            select(RewardProgramRow)
+            .where(RewardProgramRow.model_id == model_id)
+            .order_by(RewardProgramRow.id)
+            .limit(1)
         )
     ).scalar_one_or_none()
     if row is not None:

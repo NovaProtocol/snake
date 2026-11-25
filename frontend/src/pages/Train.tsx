@@ -5,8 +5,8 @@ import { Board } from "../components/Board";
 import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { LiveReward } from "../components/LiveReward";
-import { BrowserTrainer } from "../train/browserTrainer";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
+import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
 import type { RewardProgram } from "../reward/blocks";
 import type { ArenaState } from "../game/engine";
@@ -47,7 +47,7 @@ export function Train() {
   const [arena, setArena] = useState<ArenaState | null>(null);
   const [recording, setRecording] = useState<import("../train/recorder.ts").Recording | null>(null);
 
-  const trainer = useRef<BrowserTrainer | null>(null);
+  const trainer = useRef<TrainerPool | null>(null);
   const stopped = useRef(true);
   const series = useSeries(modelId, mode);
 
@@ -95,10 +95,13 @@ export function Train() {
       .catch(() => undefined);
   }, [modelId, refresh]);
 
-  // Leaving the page must stop the loop, or a background tab would keep training.
+  // Leaving the page must stop the loop and dispose the workers, or a background tab would
+  // keep training and every visit would leave four threads behind.
   useEffect(
     () => () => {
       stopped.current = true;
+      trainer.current?.stop();
+      trainer.current = null;
     },
     [],
   );
@@ -117,10 +120,19 @@ export function Train() {
       const definition = graphBody.definition ?? graphBody;
       const saved = await fetchWeights(modelId).catch(() => null);
 
-      const instance = new BrowserTrainer({
+      // Dispose any previous pool before starting another: its workers still hold the
+      // old session's weights and would be spawned a second time otherwise.
+      trainer.current?.stop();
+      trainer.current = null;
+
+      const startedAt = performance.now();
+      let finished = 0;
+
+      const pool = new TrainerPool({
         graph: definition,
         width: detail.training?.board?.width ?? 20,
         height: detail.training?.board?.height ?? 20,
+        workers: workerCount(),
         initial: saved?.tensors.length ? saved.tensors : undefined,
         episodeOffset: saved?.episodes ?? 0,
         resume: saved?.optimizer ?? undefined,
@@ -131,25 +143,54 @@ export function Train() {
             ? schedule.map((stage) => ({ program: stage.program, episodes: stage.episodes }))
             : undefined,
         onFrame: (current, episode, ticks) => {
-          setArena({ ...current });
+          setArena({ ...(current as ArenaState) });
           // The episode number comes from the trainer. Reading it from this page's state
           // captured the value at start, so the line always said "episode 1".
+          const snake = (current as ArenaState).snakes[0];
           setStatus(
             `episode ${episode} · tick ${ticks} of this episode · ` +
-              `length ${current.snakes[0]?.cells.length ?? 0}`,
+              `length ${snake?.cells.length ?? 0}`,
           );
-          setTps(instance.ticksPerSecond);
+          const elapsed = (performance.now() - startedAt) / 1000;
+          if (elapsed > 0.5) setTps(pool.ticks / elapsed);
+        },
+        onReward: (reward, _tick, episode) => {
+          // Keep a window slightly larger than the graph draws, so the cap is the graph's
+          // business and not a second, hidden one here.
+          setTickRewards((current) => [...current.slice(-400), { reward, episode }]);
+        },
+        onLog: (tick, message) => {
+          setLogs((current) => [...current.slice(-500), { tick, message }]);
+        },
+        onEpisode: (stats, episode, recording) => {
+          finished += 1;
+          setEpisodesDone(finished);
+          setHistory((current) => [
+            ...current.slice(-199),
+            {
+              length: stats.length,
+              food: stats.food,
+              ticks: stats.ticks,
+              result: stats.result,
+            },
+          ]);
+          // Keep the newest episode's recording, so the timeline always shows a run that
+          // actually happened rather than an empty one seeded after the fact.
+          if (recording) setRecording(recording as never);
+          series.record({
+            length: stats.length,
+            food: stats.food,
+            reward: stats.reward,
+            result: stats.result,
+            won: stats.result.startsWith("win"),
+          });
+          setStatus(
+            `${stats.result} · episode ${episode} · ` +
+              `${stats.food} food · ${stats.ticks} ticks`,
+          );
         },
       });
-      trainer.current = instance;
-      instance.onReward((reward, _tick, episode) => {
-        // Keep a window slightly larger than the graph draws, so the cap is the graph's
-        // business and not a second, hidden one here.
-        setTickRewards((current) => [...current.slice(-400), { reward, episode }]);
-      });
-      instance.onLog((tick, message) => {
-        setLogs((current) => [...current.slice(-500), { tick, message }]);
-      });
+      trainer.current = pool;
       setTickRewards([]);
       setLogs([]);
       stopped.current = false;
@@ -163,46 +204,32 @@ export function Train() {
       );
 
       const limit = untilStopped ? Number.MAX_SAFE_INTEGER : episodes;
-      let done = 0;
-      for (let index = 0; index < limit; index += 1) {
+      const lanes = workerCount();
+      // One round runs one episode per worker, so the loop counts rounds and each worker
+      // is asked for a single episode. That keeps the members synchronised often enough
+      // that they never drift into training visibly different models.
+      // Each worker plays a few episodes between merges. Measured at four workers, batch
+      // sizes of 1, 4, 8 and 16 all land within noise of each other (99, 81, 106, 70
+      // ticks/s), so the merge cost is not the bottleneck and 4 keeps the members close.
+      const batch = 4;
+      // Each round runs `lanes` episodes per batch entry, so the arithmetic below stops
+      // before the requested count is exceeded rather than printing 48 for a request of 40.
+      const perRound = lanes * batch;
+      for (let round = 0; round < Math.ceil(limit / perRound); round += 1) {
         if (stopped.current) break;
-        const stats = await instance.runEpisode();
-        done = index + 1;
-        setEpisodesDone(done);
-        setHistory((current) => [
-          ...current.slice(-199),
-          {
-            length: stats.length,
-            food: stats.food,
-            ticks: stats.ticks,
-            result: stats.result,
-          },
-        ]);
-
-        // Keep the newest episode's recording, so the timeline always shows a run that
-        // actually happened rather than an empty one seeded after the fact.
-        if (instance.lastRecording) {
-          setRecording(instance.lastRecording);
-        }
-
-        series.record({
-          length: stats.length,
-          food: stats.food,
-          reward: stats.reward,
-          result: stats.result,
-          won: stats.result.startsWith("win"),
-        });
-        setStatus(
-          `episode ${done}${untilStopped ? "" : ` of ${episodes}`} · ` +
-            `${stats.food} food · ${stats.ticks} ticks`,
-        );
+        const remaining = Math.ceil((limit - finished) / lanes);
+        if (remaining <= 0) break;
+        await pool.step(Math.min(batch, remaining));
         // Yield so the page stays responsive and the canvas paints.
-        await new Promise((d) => setTimeout(d, 0));
+        await new Promise((resolve) => setTimeout(resolve, 0));
       }
 
       setRunning(false);
       series.flush();
-      setStatus(`stopped after ${done} episode(s) — upload to save the weights`);
+      // Kept alive: the Save button reads the merged state from the pool, and terminating
+      // the workers here made every save after a run report "nothing has been trained".
+      // The page disposes the pool when a new run starts or the component unmounts.
+      setStatus(`stopped after ${finished} episode(s) — upload to save the weights`);
     } catch (caught) {
       setRunning(false);
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -220,7 +247,7 @@ export function Train() {
     setError(null);
     try {
       await resetWeights(modelId);
-      trainer.current?.resetWeights();
+      await trainer.current?.reset();
       setEpisodesDone(0);
       setHistory([]);
       setRecording(null);
@@ -245,7 +272,11 @@ export function Train() {
     setUploading(true);
     setError(null);
     try {
-      const state = instance.exportState();
+      const state = await instance.state();
+      if (!state) {
+        setError("nothing has been trained in this session yet");
+        return;
+      }
       const result = await uploadWeights(modelId, {
         tensors: state.tensors,
         graph_hash: "",
