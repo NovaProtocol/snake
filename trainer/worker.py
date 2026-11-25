@@ -209,7 +209,7 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
     # inference outside the promotion gate, and it goes through the same single lock so a
     # burst of saves queues rather than stacking into a CPU spike.
     try:
-        from apps.bench_queue import score_training_state
+        from shared.bench.lock import score_training_state
 
         scored = await score_training_state(str(target), graph.board_w, graph.board_h)
         version.metrics = {**(version.metrics or {}), "score": scored}
