@@ -32,7 +32,7 @@ export function Train() {
   const [episodesDone, setEpisodesDone] = useState(0);
   // Training-only diagnostic: how fast this machine simulates ticks. Never sent anywhere.
   const [tps, setTps] = useState(0);
-  const [tickRewards, setTickRewards] = useState<number[]>([]);
+  const [tickRewards, setTickRewards] = useState<Array<{ reward: number; episode: number }>>([]);
   const [logs, setLogs] = useState<Array<{ tick: number; message: string }>>([]);
   const [programName, setProgramName] = useState<string | null>(null);
   const program = useRef<RewardProgram | null>(null);
@@ -128,20 +128,22 @@ export function Train() {
           schedule.length > 0
             ? schedule.map((stage) => ({ program: stage.program, episodes: stage.episodes }))
             : undefined,
-        onFrame: (current) => {
+        onFrame: (current, episode, ticks) => {
           setArena({ ...current });
-          // Cheap enough at the paint rate, and it proves the run is moving before the
-          // first episode has finished.
+          // The episode number comes from the trainer. Reading it from this page's state
+          // captured the value at start, so the line always said "episode 1".
           setStatus(
-            `episode ${episodesDone + 1} · tick ${current.ticks} · ` +
+            `episode ${episode} · tick ${ticks} of this episode · ` +
               `length ${current.snakes[0]?.cells.length ?? 0}`,
           );
           setTps(instance.ticksPerSecond);
         },
       });
       trainer.current = instance;
-      instance.onReward((reward) => {
-        setTickRewards((current) => [...current.slice(-2000), reward]);
+      instance.onReward((reward, _tick, episode) => {
+        // Keep a window slightly larger than the graph draws, so the cap is the graph's
+        // business and not a second, hidden one here.
+        setTickRewards((current) => [...current.slice(-400), { reward, episode }]);
       });
       instance.onLog((tick, message) => {
         setLogs((current) => [...current.slice(-500), { tick, message }]);
@@ -486,7 +488,7 @@ export function Train() {
                 current episode
               </span>
             </div>
-            <LiveReward rewards={tickRewards} running={running} />
+            <LiveReward samples={tickRewards} running={running} />
           </div>
 
           <div style={{ marginTop: "0.75rem" }}>

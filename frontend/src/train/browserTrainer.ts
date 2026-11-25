@@ -52,7 +52,7 @@ export interface TrainOptions {
   /** EMA rate for the reward baseline. Higher tracks recent play more closely. */
   baselineRate?: number;
   /** Called after every resolved tick, so a watcher sees each move as it happens. */
-  onFrame?: (arena: ArenaState) => void;
+  onFrame?: (arena: ArenaState, episode: number, ticks: number) => void;
   onEpisode?: (stats: EpisodeStats, episode: number) => void;
   shouldStop?: () => boolean;
   /** Starting weights, e.g. from a downloaded checkpoint. */
@@ -107,7 +107,7 @@ export class BrowserTrainer {
   /** The arena the last episode was played on, so a watcher can draw real moves. */
   lastArena: ArenaState | null = null;
   /** Called with every tick's reward, so a watcher can plot it live. */
-  onReward(listener: (reward: number, tick: number) => void): void {
+  onReward(listener: (reward: number, tick: number, episode: number) => void): void {
     this.rewardListener = listener;
   }
 
@@ -125,10 +125,10 @@ export class BrowserTrainer {
   recentRewards: number[] = [];
   /** Lines the program asked for, newest last. Only the current episode is kept. */
   logs: Array<{ tick: number; message: string }> = [];
-  private rewardListener?: (reward: number, tick: number) => void;
+  private rewardListener?: (reward: number, tick: number, episode: number) => void;
   private logListener?: (tick: number, message: string) => void;
   private rateStartedAt = performance.now();
-  private onFrame?: (arena: ArenaState) => void;
+  private onFrame?: (arena: ArenaState, episode: number, ticks: number) => void;
   private program?: RewardProgram;
   private schedule?: Array<{ program: RewardProgram | null; episodes: number }>;
   private episodeInSchedule = 0;
@@ -408,7 +408,7 @@ export class BrowserTrainer {
       // state update per tick was most of the cost of a run.
       if (performance.now() - lastPaint >= PAINT_INTERVAL_MS) {
         lastPaint = performance.now();
-        this.onFrame?.(arena);
+        this.onFrame?.(arena, this.episode, this.ticksRun);
       }
 
       const snake = arena.snakes[0];
@@ -435,7 +435,7 @@ export class BrowserTrainer {
       const reward = evaluated.reward;
       rewards.push(reward);
       this.recentRewards.push(reward);
-      this.rewardListener?.(reward, arena.ticks);
+      this.rewardListener?.(reward, arena.ticks, this.episode);
 
       // Log lines are per tick, so only this episode's are kept; a run can last thousands.
       for (const message of evaluated.logs) {
