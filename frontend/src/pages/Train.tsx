@@ -6,7 +6,7 @@ import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { LiveReward } from "../components/LiveReward";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
-import { TrainerPool, laneLimit, workerCount } from "../train/trainerPool";
+import { TrainerPool, coreSummary, laneLimit, workerCount } from "../train/trainerPool";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
 import type { RewardProgram } from "../reward/blocks";
 import type { ArenaState } from "../game/engine";
@@ -400,7 +400,14 @@ export function Train() {
                 style={untilStopped ? { opacity: 0.5 } : undefined}
               />
             </label>
-            <label className="field" title="Each lane trains its own copy of the model, and the pool averages them together. More lanes use more cores.">
+            <label
+              className="field"
+              title={
+                "Each lane trains its own copy and the pool averages them together. " +
+                `This machine has ${coreSummary()}. One lane per physical core is the ` +
+                "default; more lanes oversubscribe the cores and mostly add contention."
+              }
+            >
               Parallel
               <input
                 type="number"
@@ -476,7 +483,9 @@ export function Train() {
             </div>
             {schedule.length === 0 ? (
               <p className="muted" style={{ fontSize: "0.7rem", margin: 0 }}>
-                One program for the whole run. Add a stage to switch part-way.
+                One program for the whole run. Add a stage to switch part-way. This machine
+                has {coreSummary()}, so it runs {workerCount()} lane
+                {workerCount() === 1 ? "" : "s"} by default.
               </p>
             ) : (
               <div className="schedule">

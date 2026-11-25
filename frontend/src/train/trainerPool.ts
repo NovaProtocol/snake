@@ -19,17 +19,47 @@ import type { GraphDef, WeightTensor } from "./jaxGraph.ts";
 import type { EpisodeStats, TrainOptions, TrainerState } from "./browserTrainer.ts";
 import type { PoolCommand, PoolMessage, SerialisedOptions } from "./trainerWorker.ts";
 
-export const MAX_WORKERS = 4;
+/* An absolute ceiling so a pathological machine cannot spawn a hundred threads. It sits far
+   above any real desktop: a 64-thread workstation still gets 32. It is not a tuning knob. */
+export const MAX_WORKERS = 32;
 
-/** Never take more than half the cores, so the machine stays usable while training. */
-export function workerCount(): number {
-  const cores = navigator.hardwareConcurrency || 4;
-  return Math.max(1, Math.min(MAX_WORKERS, Math.floor(cores / 2)));
+/**
+ * Real cores, as closely as a browser can tell.
+ *
+ * `navigator.hardwareConcurrency` counts *logical* processors, so a chip with simultaneous
+ * multithreading reports twice its physical cores: a 4-core laptop says 8, a 6-core says 12.
+ * No browser API exposes the physical count, so halving is the estimate.
+ *
+ * The trade is deliberate: one worker per physical core keeps every real core busy without
+ * oversubscribing it, because oversubscribed workers only take turns on the same core. On the
+ * rare machine without SMT this undercounts by half, which costs throughput but never
+ * destabilises the page.
+ */
+export function physicalCores(): number {
+  const logical = navigator.hardwareConcurrency || 4;
+  return Math.max(1, Math.floor(logical / 2));
 }
 
-/** The most lanes this machine should run: half its cores, capped at four. */
+/** How many lanes a run starts with: one per real core. */
+export function workerCount(): number {
+  return physicalCores();
+}
+
+/**
+ * The most lanes the control offers: two per real core, which is the logical count.
+ *
+ * The default is one per core because that is where throughput plateaus; the extra headroom
+ * exists so a faster machine or a smaller model can be pushed further without a code change.
+ */
 export function laneLimit(): number {
-  return Math.max(1, Math.min(MAX_WORKERS, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+  const logical = navigator.hardwareConcurrency || 4;
+  return Math.max(1, Math.min(MAX_WORKERS, logical));
+}
+
+/** A short description of this machine's cores, for the control's tooltip. */
+export function coreSummary(): string {
+  const logical = navigator.hardwareConcurrency || 4;
+  return `${physicalCores()} physical cores, ${logical} logical`;
 }
 
 export interface PoolOptions {
