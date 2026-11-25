@@ -12,6 +12,12 @@ export default defineConfig({
     manifest: true,
     sourcemap: false,
     rollupOptions: {
+      // Two entries: the app under /app, and the front page at /. The landing page is
+      // deliberately not inside the router, so it carries none of the editor.
+      input: {
+        app: "index.html",
+        landing: "landing.html",
+      },
       output: {
         manualChunks: {
           vendor: ["react", "react-dom", "react-router-dom"],

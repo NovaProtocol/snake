@@ -101,6 +101,59 @@ def measure_tick(path: str, width: int, height: int) -> dict[str, Any]:
     }
 
 
+def score_solo(path: str, width: int, height: int, seed: int = EVAL_SEED) -> dict[str, Any]:
+    """Ticks spent per unit of length gained, on one fixed game.
+
+    Length alone stops being a ranking once a model can fill the board: everything that
+    finishes scores the same. What still separates them is how quickly they grew, so the
+    metric is ticks divided by blocks gained. Lower is better, and it keeps improving after
+    a fill.
+
+    One seed, not twenty: this runs on every save, and it is a rate rather than a record, so
+    a single standard game is enough to compare. The seed is fixed so two models are always
+    measured on the same board.
+    """
+    policy = Artifact(path)
+    cells = width * height
+    # A model that never eats would otherwise run until the cap; the cap keeps a save bounded.
+    cap = 4 * cells
+    arena = create_solo(width, height, seed, step_cap=cap)
+    while not arena.done:
+        resolve_tick(arena, [policy.decide(arena, 0, width, height)])
+
+    snake = arena.snakes[0]
+    ticks = arena.ticks
+
+    # A model that never eats has no growth rate to measure. Scoring it as ticks / 1 would
+    # reward dying early - ten ticks to die is "ten ticks per block", which beats a snake
+    # that survived the whole cap - so an unfed run is ranked last instead.
+    if snake.food_eaten == 0:
+        return {
+            "seed": seed,
+            "ticks": ticks,
+            "length": snake.length,
+            "food": 0,
+            "gained": 0,
+            "ticks_per_length": None,
+            "scored": False,
+            "filled": False,
+            "result": arena.result or "ended",
+        }
+
+    gained = snake.length - 3  # a solo snake starts at three blocks
+    return {
+        "seed": seed,
+        "ticks": ticks,
+        "length": snake.length,
+        "food": snake.food_eaten,
+        "gained": gained,
+        "ticks_per_length": round(ticks / gained, 3),
+        "scored": True,
+        "filled": snake.length >= cells,
+        "result": arena.result or "ended",
+    }
+
+
 def evaluate_solo(
     path: str,
     width: int,

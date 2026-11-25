@@ -792,3 +792,97 @@ a.button:hover {
   border: 1px solid var(--line-strong);
   padding: 0.25rem 0;
 }
+
+/* The front page. One column of copy beside a live board, deliberately plain: this is a
+   small project, not a product launch. */
+.landing {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 3.5rem 1.25rem 4rem;
+}
+
+.landing__head h1 {
+  font-size: 2.6rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  margin: 0 0 0.5rem;
+}
+
+.landing__lede {
+  max-width: 54ch;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.6;
+  margin: 0;
+}
+
+.landing__stage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2rem;
+  align-items: flex-start;
+  margin: 2.5rem 0;
+}
+
+.landing__board {
+  border: 1px solid var(--line-strong);
+  padding: 0.75rem;
+  background: #000;
+  display: grid;
+  place-items: center;
+  min-height: 220px;
+}
+
+.landing__meta {
+  min-width: 220px;
+  flex: 1;
+}
+
+.landing__label {
+  font-size: 0.65rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 0.15rem;
+}
+
+.landing__name {
+  font-size: 1.3rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 0 0 0.6rem;
+}
+
+.landing__stat {
+  font-size: 0.75rem;
+  line-height: 1.7;
+  margin: 0;
+}
+
+.landing__note {
+  max-width: 62ch;
+  border-top: 1px solid var(--line-strong);
+  padding-top: 1.5rem;
+}
+
+.landing__note p {
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.7;
+}
+
+.landing__cta {
+  display: inline-block;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  padding: 0.5rem 1.1rem;
+  font-size: 0.8rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-decoration: none;
+}
+
+.landing__cta:hover {
+  background: var(--accent);
+  color: #000;
+}

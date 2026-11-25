@@ -204,6 +204,19 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
     version.board_h = graph.board_h
     version.metrics = {**(version.metrics or {}), "weights": report}
     await db.commit()
+
+    # Score the model on a fixed game, right after it is compiled. This is the only server
+    # inference outside the promotion gate, and it goes through the same single lock so a
+    # burst of saves queues rather than stacking into a CPU spike.
+    try:
+        from apps.bench_queue import score_training_state
+
+        scored = await score_training_state(str(target), graph.board_w, graph.board_h)
+        version.metrics = {**(version.metrics or {}), "score": scored}
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001 - a scoring fault must not fail the compile
+        log.warning("scoring failed for model %s: %s", model.id, exc)
+
     return version
 
 

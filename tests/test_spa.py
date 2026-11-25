@@ -7,10 +7,14 @@ def test_health(client):
     assert response.json() == {"status": "ok"}
 
 
-def test_root_redirects_to_the_app(client):
+def test_root_serves_the_landing_page(client):
+    """The front page plays the best model, so `/` renders its own shell rather than
+    redirecting into the app."""
     response = client.get("/", follow_redirects=False)
-    assert response.status_code == 307
-    assert response.headers["location"] == "/app"
+    assert response.status_code == 200
+    assert "<title>Snake" in response.text
+    # It must not be the app's entry, or the page would download the whole editor.
+    assert "landing-" in response.text
 
 
 def test_app_shell_is_served(client):

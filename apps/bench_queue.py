@@ -49,3 +49,18 @@ async def benchmark_training_state(onnx_path: str, width: int, height: int) -> d
         return await asyncio.to_thread(evaluate_solo, onnx_path, width, height)
 
     return await run_exclusive(work)
+
+
+async def score_training_state(onnx_path: str, width: int, height: int) -> dict[str, Any]:
+    """Ticks per block gained, on one fixed game, serialised like the promotion benchmark.
+
+    Runs on the same single lock, so a burst of saves queues instead of stacking into a CPU
+    spike. It is one short game rather than the twenty the promotion gate plays, so a save
+    costs a fraction of a promotion.
+    """
+    from shared.bench.evaluate import score_solo
+
+    async def work() -> dict[str, Any]:
+        return await asyncio.to_thread(score_solo, onnx_path, width, height)
+
+    return await run_exclusive(work)

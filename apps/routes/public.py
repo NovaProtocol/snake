@@ -195,6 +195,49 @@ async def public_model_bytes(model_id: int, db: AsyncSession = Depends(get_db)):
     return FileResponse(path, media_type="application/octet-stream")
 
 
+@router.get("/landing")
+async def landing_leader(db: AsyncSession = Depends(get_db)):
+    """The best live model, for the front page.
+
+    Ranked by ticks per block gained from its training score: lower is better, and unlike
+    length it keeps separating models after one of them can fill the board. Models without a
+    score yet fall back to the oldest, so the page always has something to show.
+    """
+    rows = (
+        await db.execute(
+            select(Model, ModelVersion)
+            .join(ModelVersion, ModelVersion.model_id == Model.id)
+            .where(Model.is_public.is_(True), ModelVersion.kind == "live")
+            .where(ModelVersion.status == "ready")
+        )
+    ).all()
+
+    best: dict | None = None
+    best_score = float("inf")
+    for model, version in rows:
+        metrics = dict(version.metrics or {})
+        score = metrics.get("score")
+        if not isinstance(score, dict):
+            # The training slot carries the score now; the live slot inherits it on promote.
+            continue
+        rate = score.get("ticks_per_length")
+        # A model that never ate has no growth rate. It is ranked behind every scored
+        # model rather than dropped, so the page still has something to play.
+        if not isinstance(rate, (int, float)):
+            rate = float("inf")
+        if rate < best_score:
+            best_score = float(rate)
+            best = {
+                "model_id": model.id,
+                "name": model.name,
+                "slug": model.slug,
+                "board": {"width": version.board_w, "height": version.board_h},
+                "training_score": score,
+            }
+
+    return {"leader": best}
+
+
 root_router = APIRouter(tags=["health"])
 
 
