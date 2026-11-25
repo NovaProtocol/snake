@@ -95,7 +95,10 @@ def merge_browser_weights(module, artifact: Path) -> dict[str, Any]:
             target.copy_(torch.tensor(values, dtype=torch.float32).reshape(shape))
         updated += 1
 
-    source.unlink(missing_ok=True)
+    # Leave the handoff file alone. The web process serves it to the browser, which has no
+    # torch, so it cannot read the .pt. Deleting it made a reload look like a fresh model.
+    # It is deliberately not rewritten from `state_dict`: that would re-serialise in torch's
+    # layout, and the browser must get back exactly what it wrote.
     log.info("applied %d browser-trained tensors", updated)
     return {"tensors": updated, "meta": payload.get("meta") or {}}
 

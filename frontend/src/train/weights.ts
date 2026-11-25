@@ -13,6 +13,13 @@ export interface WeightPayload {
   tensors: WeightTensor[];
   graph_hash: string;
   episodes: number;
+  /** Adam's moments and the advantage baseline, so a resume continues rather than restarts. */
+  optimizer?: {
+    step?: number;
+    baseline?: number;
+    adamM?: Record<string, number[]>;
+    adamV?: Record<string, number[]>;
+  } | null;
 }
 
 /** Fetch the training weights for a model, or null when it has none yet. */
@@ -30,6 +37,7 @@ export async function fetchWeights(
     tensors: Array<{ name: string; shape: number[]; data: number[] }>;
     graph_hash: string;
     episodes: number;
+    optimizer?: WeightPayload["optimizer"];
   };
   return {
     tensors: body.tensors.map((tensor) => ({
@@ -38,6 +46,7 @@ export async function fetchWeights(
       data: new Float32Array(tensor.data),
     })),
     graph_hash: body.graph_hash ?? "",
+    optimizer: body.optimizer ?? null,
     episodes: body.episodes ?? 0,
   };
 }
@@ -54,6 +63,7 @@ export async function uploadWeights(
     body: JSON.stringify({
       graph_hash: payload.graph_hash,
       episodes: payload.episodes,
+      optimizer: payload.optimizer ?? null,
       tensors: payload.tensors.map((tensor) => ({
         name: tensor.name,
         shape: tensor.shape,

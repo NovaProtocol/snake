@@ -43,6 +43,16 @@ export interface EpisodeStats {
   result: string;
 }
 
+export interface TrainerState {
+  tensors: WeightTensor[];
+  /** Total episodes including earlier sessions, so the count never restarts. */
+  episodes: number;
+  step: number;
+  baseline: number;
+  adamM: Record<string, number[]>;
+  adamV: Record<string, number[]>;
+}
+
 export interface TrainOptions {
   graph: GraphDef;
   width: number;
@@ -57,6 +67,16 @@ export interface TrainOptions {
   shouldStop?: () => boolean;
   /** Starting weights, e.g. from a downloaded checkpoint. */
   initial?: WeightTensor[];
+  /** Episodes already completed before this session, so numbering continues instead of
+   *  showing "episode 1" on every reload. */
+  episodeOffset?: number;
+  /** Optimiser state from a saved run, so continuing does not restart Adam from zero. */
+  resume?: {
+    step?: number;
+    baseline?: number;
+    adamM?: Record<string, number[]>;
+    adamV?: Record<string, number[]>;
+  };
   /**
    * A reward program. When present it replaces the built-in reward terms, so the owner can
    * shape behaviour without editing the trainer.
@@ -98,7 +118,9 @@ export class BrowserTrainer {
   private height: number;
   private lr: number;
   private seed: number;
+  /** Continues from the saved run, so the number a student sees never resets. */
   private episode = 0;
+  private episodeOffset = 0;
   // A running average of recent rewards. Without a baseline the raw reward has huge
   // variance: every tick is scaled by an absolute number, so a good policy still takes
   // large steps on ticks that happened to be ordinary.
@@ -175,6 +197,9 @@ export class BrowserTrainer {
       this.adamV.set(spec.name, new Float32Array(size));
     }
 
+    this.episodeOffset = options.episodeOffset ?? 0;
+    this.episode = this.episodeOffset;
+    if (options.resume) this.loadState(options.resume as Partial<TrainerState>);
     this.gradient = this.compile();
   }
 
@@ -259,6 +284,40 @@ export class BrowserTrainer {
       shape: spec.shape,
       data: this.params.get(spec.name)!.slice(),
     }));
+  }
+
+  /**
+   * The whole resumable state: weights plus what Adam and the advantage baseline had
+   * learned. Weights alone are not enough to continue a run.
+   */
+  exportState(): TrainerState {
+    return {
+      tensors: this.exportWeights(),
+      episodes: this.episode,
+      step: this.step,
+      baseline: this.baseline,
+      adamM: Object.fromEntries(
+        [...this.adamM].map(([name, values]) => [name, Array.from(values)]),
+      ),
+      adamV: Object.fromEntries(
+        [...this.adamV].map(([name, values]) => [name, Array.from(values)]),
+      ),
+    };
+  }
+
+  /** Restore a state written by `exportState`. Missing pieces fall back to a fresh start. */
+  loadState(state: Partial<TrainerState>): void {
+    if (state.tensors?.length) this.loadWeights(state.tensors);
+    this.step = state.step ?? 0;
+    this.baseline = state.baseline ?? 0;
+    for (const [name, values] of Object.entries(state.adamM ?? {})) {
+      const target = this.adamM.get(name);
+      if (target && values.length === target.length) target.set(values);
+    }
+    for (const [name, values] of Object.entries(state.adamV ?? {})) {
+      const target = this.adamV.get(name);
+      if (target && values.length === target.length) target.set(values);
+    }
   }
 
   /** The raw observation for this tick, as plain arrays that survive the arena moving on. */
@@ -408,7 +467,7 @@ export class BrowserTrainer {
       // state update per tick was most of the cost of a run.
       if (performance.now() - lastPaint >= PAINT_INTERVAL_MS) {
         lastPaint = performance.now();
-        this.onFrame?.(arena, this.episode, this.ticksRun);
+        this.onFrame?.(arena, this.episode, arena.ticks);
       }
 
       const snake = arena.snakes[0];

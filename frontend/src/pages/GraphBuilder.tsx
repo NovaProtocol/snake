@@ -29,6 +29,7 @@ import { fillBoard, helpFor } from "../graphHelp";
 import { useHistory, copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
 import { usePaletteDrag, readDrop, dropPosition } from "../graphKit/drag";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
+import { ContextMenu } from "../components/ContextMenu";
 import { layoutGraph } from "../graphLayout";
 
 interface NodeData extends Record<string, unknown> {
@@ -42,23 +43,25 @@ interface NodeData extends Record<string, unknown> {
 const CATALOGUE: Array<{
   kind: string;
   label: string;
+  category: string;
   defaults?: Record<string, number | string>;
 }> = [
-  { kind: "linear", label: "Dense", defaults: { units: 64 } },
+  { kind: "linear", label: "Dense", category: "core", defaults: { units: 64 } },
   {
     kind: "conv2d",
     label: "Conv2D",
+    category: "core",
     defaults: { filters: 16, kernel: 3, padding: 1, stride: 1 },
   },
-  { kind: "relu", label: "ReLU" },
-  { kind: "leaky_relu", label: "LeakyReLU", defaults: { negative_slope: 0.01 } },
-  { kind: "gelu", label: "GELU" },
-  { kind: "tanh", label: "Tanh" },
-  { kind: "sigmoid", label: "Sigmoid" },
-  { kind: "concat", label: "Concatenate", defaults: { axis: -1 } },
-  { kind: "flatten", label: "Flatten" },
-  { kind: "global_avg_pool", label: "Global Avg Pool" },
-  { kind: "max_pool2d", label: "MaxPool2D", defaults: { kernel: 2, stride: 2 } },
+  { kind: "relu", label: "ReLU", category: "activation" },
+  { kind: "leaky_relu", label: "LeakyReLU", category: "activation", defaults: { negative_slope: 0.01 } },
+  { kind: "gelu", label: "GELU", category: "activation" },
+  { kind: "tanh", label: "Tanh", category: "activation" },
+  { kind: "sigmoid", label: "Sigmoid", category: "activation" },
+  { kind: "concat", label: "Concatenate", category: "merge", defaults: { axis: -1 } },
+  { kind: "flatten", label: "Flatten", category: "reshape" },
+  { kind: "global_avg_pool", label: "Global Avg Pool", category: "reshape" },
+  { kind: "max_pool2d", label: "MaxPool2D", category: "reshape", defaults: { kernel: 2, stride: 2 } },
 ];
 
 const INPUT_LABELS: Record<string, string> = {
@@ -184,6 +187,7 @@ function Builder() {
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [graphError, setGraphError] = useState<{
     node_id: string | null;
@@ -519,6 +523,70 @@ function Builder() {
 
   return (
     <div>
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          blocks={CATALOGUE.map((item) => ({
+            kind: item.kind,
+            label: item.label,
+            category: item.category,
+          }))}
+          selection={
+            selectedIds.length
+              ? {
+                  count: selectedIds.length,
+                  onCopy: () => {
+                    const count = copySelection(nodes, edges, selectedIds);
+                    setSaved(`copied ${count} node(s)`);
+                  },
+                  onCut: () => {
+                    const count = copySelection(nodes, edges, selectedIds);
+                    const doomed = new Set(selectedIds);
+                    const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+                    const nextEdges = edges.filter(
+                      (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+                    );
+                    history.commit(nodes, edges);
+                    setNodes(nextNodes);
+                    setEdges(nextEdges);
+                    history.adopt(nextNodes, nextEdges);
+                    setSaved(`cut ${count} node(s)`);
+                  },
+                  onDelete: () => {
+                    const doomed = new Set(selectedIds);
+                    const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+                    const nextEdges = edges.filter(
+                      (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+                    );
+                    history.commit(nodes, edges);
+                    setNodes(nextNodes);
+                    setEdges(nextEdges);
+                    history.adopt(nextNodes, nextEdges);
+                  },
+                  onDuplicate: () => {
+                    const count = copySelection(nodes, edges, selectedIds);
+                    if (!count) return;
+                    const pasted = pasteClipboard();
+                    if (!pasted) return;
+                    const nextNodes = [...nodes, ...pasted.nodes];
+                    const nextEdges = [...edges, ...pasted.edges];
+                    history.commit(nodes, edges);
+                    setNodes(nextNodes);
+                    setEdges(nextEdges);
+                    history.adopt(nextNodes, nextEdges);
+                  },
+                }
+              : null
+          }
+          onInsert={(kind) => {
+            const item = CATALOGUE.find((entry) => entry.kind === kind);
+            addNode(kind, item?.defaults);
+          }}
+          onClose={() => setMenu(null)}
+        />
+      )}
+
       <div className="row row--between">
         <div>
           <h1>{model?.name ?? "Graph"}</h1>
@@ -706,6 +774,14 @@ function Builder() {
             onSelectionChange={(params) => {
               setSelectedIds(params.nodes.map((n) => n.id));
               setSelectedEdgeId(params.edges.length === 1 ? params.edges[0].id : null);
+            }}
+            onPaneContextMenu={(event) => {
+              event.preventDefault();
+              setMenu({ x: event.clientX, y: event.clientY });
+            }}
+            onNodeContextMenu={(event) => {
+              event.preventDefault();
+              setMenu({ x: event.clientX, y: event.clientY });
             }}
             onDragOver={(event) => {
               if (event.dataTransfer.types.includes("application/x-snake-block")) {

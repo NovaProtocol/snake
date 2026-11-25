@@ -31,6 +31,9 @@ class WeightUpload(BaseModel):
     # belongs to a different model definition, which must not overwrite this one.
     graph_hash: str = ""
     episodes: int = Field(default=0, ge=0)
+    # Adam's moments and the advantage baseline, so a reloaded run continues from the same
+    # place instead of taking one full-size step and undoing what it learned.
+    optimizer: dict[str, Any] | None = None
 
 
 @router.post("/{model_id}/weights")
@@ -116,7 +119,19 @@ async def upload_weights(
         json.dumps(
             {
                 "tensors": merged,
-                "meta": {**previous_meta, "source": "browser", "episodes": payload.episodes},
+                "meta": {
+                    **previous_meta,
+                    "source": "browser",
+                    # The client sends the absolute total, counting earlier sessions. Taking
+                    # the larger of the two keeps a save idempotent while still letting a
+                    # reset lower it deliberately through the delete endpoint.
+                    "episodes": max(
+                        int(previous_meta.get("episodes", 0) or 0), int(payload.episodes)
+                    ),
+                    "optimizer": payload.optimizer
+                    if payload.optimizer is not None
+                    else previous_meta.get("optimizer"),
+                },
             }
         )
     )
@@ -265,6 +280,9 @@ async def download_weights(
         "tensors": tensors,
         "graph_hash": graph.graph_hash if graph else "",
         "episodes": int(meta.get("episodes", 0) or 0),
+        # Adam's moments and the advantage baseline. Without these a resumed run takes one
+        # full-size step before Adam catches up, which visibly undoes a trained policy.
+        "optimizer": meta.get("optimizer"),
         "version": version.version if version else 0,
     }
 

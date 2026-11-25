@@ -122,6 +122,8 @@ export function Train() {
         width: detail.training?.board?.width ?? 20,
         height: detail.training?.board?.height ?? 20,
         initial: saved?.tensors.length ? saved.tensors : undefined,
+        episodeOffset: saved?.episodes ?? 0,
+        resume: saved?.optimizer ?? undefined,
         seed: Math.floor(Math.random() * 100000),
         program: program.current ?? undefined,
         schedule:
@@ -243,10 +245,19 @@ export function Train() {
     setUploading(true);
     setError(null);
     try {
+      const state = instance.exportState();
       const result = await uploadWeights(modelId, {
-        tensors: instance.exportWeights(),
+        tensors: state.tensors,
         graph_hash: "",
-        episodes: episodesDone,
+        // The absolute total, counting earlier sessions. Saving twice sends the same
+        // number, so the stored count cannot drift.
+        episodes: state.episodes,
+        optimizer: {
+          step: state.step,
+          baseline: state.baseline,
+          adamM: state.adamM,
+          adamV: state.adamV,
+        },
       });
       setStatus(result.message ?? "weights uploaded");
       void refresh();
