@@ -266,11 +266,34 @@ async def claim_compile(stop: asyncio.Event) -> bool:
         model = await db.get(Model, version.model_id)
         if model is None:
             return False
+        requested = bool((version.metrics or {}).get("publish_requested"))
         try:
             await compile_training_version(db, model)
             log.info("compiled model %s", model.id)
         except Exception as exc:  # noqa: BLE001 - a bad graph must not kill the worker
             log.warning("compile failed for model %s: %s", model.id, exc)
+            return True
+
+        if requested:
+            # One action from the page: compile, benchmark, go live. Done here rather than
+            # in the request because the whole thing outlasts the proxy's timeout.
+            try:
+                from shared.promotion import promote_training_state
+
+                await promote_training_state(db, model)
+                log.info("published model %s", model.id)
+            except Exception as exc:  # noqa: BLE001 - a failed publish must not kill the worker
+                log.warning("publish failed for model %s: %s", model.id, exc)
+            finally:
+                # Clear the flag either way: a stuck request must not re-publish on every
+                # later compile of this model.
+                async with session_factory()() as fresh:
+                    row = await fresh.get(ModelVersion, version.id)
+                    if row is not None:
+                        metrics = dict(row.metrics or {})
+                        metrics.pop("publish_requested", None)
+                        row.metrics = metrics
+                        await fresh.commit()
         return True
 
 

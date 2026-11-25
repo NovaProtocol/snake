@@ -347,13 +347,33 @@ export function Train() {
       });
       // Saving weights only stores them. Publishing compiles them, benchmarks them and
       // makes them the public model, which is what "save" means to someone training here.
-      setStatus("weights uploaded, publishing…");
-      const published = await api.publish(modelId);
-      setStatus(
-        `published as live version ${published.version} · ` +
-          `${state.episodes} episode(s) of training`,
-      );
-      void refresh();
+      // The work happens in the trainer worker, so this polls rather than waiting on the
+      // request: the whole thing outlasts the proxy timeout otherwise.
+      const wasPromoted = model?.live?.promoted_at ?? null;
+      await api.publish(modelId);
+      setStatus("uploaded. compiling and benchmarking…");
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const fresh = await api.model(modelId);
+        if (fresh.training?.status === "error") {
+          setError(fresh.training.error ?? "the compile failed");
+          return;
+        }
+        if (
+          fresh.live?.status === "ready" &&
+          fresh.live.promoted_at &&
+          fresh.live.promoted_at !== wasPromoted
+        ) {
+          setStatus(
+            `published as live version ${fresh.live.version} · ` +
+              `${state.episodes} episode(s) of training`,
+          );
+          void refresh();
+          return;
+        }
+      }
+      setStatus("uploaded, but the trainer did not finish publishing");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {

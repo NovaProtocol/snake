@@ -68,14 +68,39 @@ export function ModelDetail() {
   /* One action: compile, benchmark, go live. The two old buttons were a trap. Compile
      queued work for the worker and returned before it finished, so the page said "queued"
      and never updated; and nothing told you whether the result was public or not. */
+  /* Queue the publish, then poll. The work runs in the trainer worker, not in this
+     request: doing it inline outlasted the proxy's 100-second timeout, so the browser got
+     an HTML 504 while the server finished the job and the page never said so. */
   async function publish() {
     setError(null);
-    setNotice("Compiling and benchmarking. This takes a few seconds…");
+    setNotice("Queued. Compiling and benchmarking…");
     setPublishing(true);
     try {
-      const result = await api.publish(modelId);
-      setNotice(`Published as live version ${result.version}.`);
-      await refresh();
+      const wasPromoted = model?.live?.promoted_at ?? null;
+      await api.publish(modelId);
+
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const fresh = await api.model(modelId);
+        const training = fresh.training;
+        const live = fresh.live;
+        if (training?.status === "error") {
+          setNotice(null);
+          setError(training.error ?? "the compile failed");
+          return;
+        }
+        // The live slot is rewritten once the worker promotes it. A version number is not
+        // a reliable signal - the live slot mirrors the training version, so a recompile
+        // without a new version leaves it unchanged - but the promotion timestamp is.
+        if (live?.status === "ready" && live.promoted_at && live.promoted_at !== wasPromoted) {
+          setNotice(`Published as live version ${live.version}.`);
+          await refresh();
+          return;
+        }
+      }
+      setNotice(null);
+      setError("the trainer did not finish publishing. Is it running?");
     } catch (caught) {
       setNotice(null);
       setError(caught instanceof Error ? caught.message : String(caught));

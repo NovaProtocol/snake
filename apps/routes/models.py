@@ -511,17 +511,16 @@ async def publish(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Compile the training state, benchmark it, and put it live - in one step.
+    """Queue "compile, benchmark, go live" and return immediately.
 
-    Compiling needs torch, which only the trainer image has, so this queues the compile and
-    waits for the worker before benchmarking. That wait is why the two old buttons looked
-    broken: Compile queued the work and never checked back, so the page said "queued"
-    forever while the worker had already finished.
+    The worker does all three, so this never holds an HTTP request open. An earlier version
+    waited inline for the compile, which took longer than Cloudflare's 100-second proxy
+    timeout: the browser got an HTML 504 while the server quietly finished the work, so the
+    page reported nothing and the model had actually gone live.
 
-    The benchmark stays a gate. Nothing goes live unmeasured.
+    The flag rides in `metrics` rather than a new column, because adding columns to this
+    MySQL schema has bitten the project twice and the payload is small.
     """
-    import asyncio
-
     model = await load_owned(db, model_id, user)
     width, height = await _board(db)
     graph = (
@@ -541,27 +540,11 @@ async def publish(
     training.board_h = height
     training.status = "pending"
     training.error = None
+    metrics = dict(training.metrics or {})
+    metrics["publish_requested"] = True
+    training.metrics = metrics
     await db.commit()
-
-    # Wait for the worker. A compile is seconds of work; two minutes covers a busy box
-    # without holding the request open indefinitely.
-    deadline = asyncio.get_event_loop().time() + 120
-    while asyncio.get_event_loop().time() < deadline:
-        await asyncio.sleep(0.4)
-        await db.refresh(training)
-        if training.status == "ready":
-            break
-        if training.status == "error":
-            raise HTTPException(
-                status_code=422, detail=training.error or "the compile failed"
-            )
-    else:
-        raise HTTPException(
-            status_code=504,
-            detail="The trainer did not pick this up in time. Is it running?",
-        )
-
-    return await _promote_training(db, model)
+    return {"ok": True, "status": "pending"}
 
 
 @router.post("/{model_id}/promote")
@@ -576,71 +559,17 @@ async def promote(
 
 
 async def _promote_training(db, model):
-    """Benchmark the training state and copy it onto the live slot."""
-    import shutil
-    from pathlib import Path
+    """Benchmark the training state and copy it onto the live slot.
 
-    from shared.models import utcnow
-
-    training = await _version(db, model.id, "training")
-    if training.status != "ready" or not training.onnx_path:
-        raise HTTPException(
-            status_code=409,
-            detail="The training state has not been compiled yet",
-        )
-
-    # The public version is never updated without a fresh benchmark. It goes through the
-    # single-slot queue: this is the one place the server still executes a model, and two
-    # at once would spike the box.
-    from apps.bench_queue import benchmark_training_state
+    The work lives in `shared/promotion.py` because the trainer worker runs the same steps
+    when a publish is queued, and the trainer image cannot import from `apps/`.
+    """
+    from shared.promotion import PromotionError, promote_training_state
 
     try:
-        report = await benchmark_training_state(
-            training.onnx_path,
-            training.board_w,
-            training.board_h,
-        )
-    except Exception as exc:  # noqa: BLE001 - a broken artifact must not go live
-        raise HTTPException(
-            status_code=422, detail=f"could not benchmark the training state: {exc}"
-        ) from exc
-
-    live = await _version(db, model.id, "live")
-    # The training state is always the newest work, so the live slot mirrors its version
-    # rather than inventing a new number.
-    live.version = training.version
-    live.graph_hash = training.graph_hash
-    live.board_w = training.board_w
-    live.board_h = training.board_h
-    live.status = "ready"
-    live.error = None
-    metrics = dict(training.metrics or {})
-    metrics["evaluation"] = report
-    live.metrics = metrics
-    live.promoted_at = utcnow()
-
-    if training.onnx_path:
-        source = Path(training.onnx_path)
-        target = source.parent.parent / "live" / f"v{live.version}" / "model.onnx"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-        live.onnx_path = str(target)
-
-        # Carry the weights as well, so this version stays trainable later.
-        state = state_path_for(source)
-        if state.is_file():
-            copied = state_path_for(target)
-            shutil.copy2(state, copied)
-            live.state_path = str(copied)
-
-        # And the JSON mirror beside them. The web image serves that file to browsers and
-        # has no torch, so without this a promoted model has nothing the arena can load.
-        mirror = source.parent / "weights.json"
-        if mirror.is_file():
-            shutil.copy2(mirror, target.parent / "weights.json")
-
-    await db.commit()
-    return {"ok": True, "version": live.version, "evaluation": report}
+        return await promote_training_state(db, model)
+    except PromotionError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 async def _version(db: AsyncSession, model_id: int, kind: str) -> ModelVersion:
