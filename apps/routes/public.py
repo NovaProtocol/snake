@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fastapi import APIRouter, Depends
@@ -279,20 +280,28 @@ async def public_model_weights(model_id: int, db: AsyncSession = Depends(get_db)
     if graph is None:
         raise HTTPException(status_code=404, detail="No graph for that model")
 
-    source = state_path_for(Path(version.onnx_path))
-    if not source.is_file():
-        raise HTTPException(status_code=404, detail="No weights for that model")
-
-    import torch
+    # The JSON mirror the worker writes at compile time. A `.pt` is torch's format, and this
+    # image deliberately does not carry torch: importing it here 500'd every request, which
+    # is what left the front page with no model to play.
+    mirror = Path(version.onnx_path).parent / "weights.json"
+    if not mirror.is_file():
+        # Fall back to the training slot, which is where a compile writes before promotion
+        # copies it, so a model that has only been compiled still plays.
+        mirror = state_path_for(Path(version.onnx_path)).parent / "weights.json"
+    if not mirror.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="This model has no compiled weights yet. Compile it first.",
+        )
 
     try:
-        payload = torch.load(source, map_location="cpu", weights_only=False)
-    except (OSError, RuntimeError, ValueError) as exc:
+        payload = json.loads(mirror.read_text())
+    except (OSError, ValueError) as exc:
         raise HTTPException(
             status_code=500, detail=f"could not read the saved weights: {exc}"
         ) from exc
 
-    saved = payload.get("state_dict", payload) if isinstance(payload, dict) else {}
+    saved = payload.get("tensors") if isinstance(payload, dict) else None
     if not isinstance(saved, dict):
         raise HTTPException(status_code=500, detail="the saved weights are malformed")
 
@@ -301,11 +310,7 @@ async def public_model_weights(model_id: int, db: AsyncSession = Depends(get_db)
         "board": {"width": version.board_w, "height": version.board_h},
         "version": version.version,
         "tensors": [
-            {
-                "name": name,
-                "shape": list(tensor.shape),
-                "data": tensor.flatten().tolist(),
-            }
-            for name, tensor in saved.items()
+            {"name": name, "shape": list(item["shape"]), "data": list(item["data"])}
+            for name, item in saved.items()
         ],
     }

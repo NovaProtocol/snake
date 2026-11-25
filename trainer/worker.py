@@ -196,6 +196,27 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
         await db.commit()
         raise
 
+    # A JSON mirror of the compiled weights. The web image serves the model to browsers and
+    # has no torch, so it cannot read the `.pt`; writing the tensors here once means the
+    # public weights endpoint is a file read rather than a torch import that would 500.
+    try:
+        (target.parent / "weights.json").write_text(
+            json.dumps(
+                {
+                    "tensors": {
+                        name: {
+                            "shape": list(tensor.shape),
+                            "data": tensor.detach().flatten().tolist(),
+                        }
+                        for name, tensor in module.state_dict().items()
+                    },
+                    "meta": {"source": "compile"},
+                }
+            )
+        )
+    except (OSError, AttributeError) as exc:
+        log.warning("could not write the weight mirror for model %s: %s", model.id, exc)
+
     version.status = "ready"
     version.onnx_path = str(target)
     version.state_path = str(state_path_for(target))

@@ -569,6 +569,12 @@ async def promote(
             shutil.copy2(state, copied)
             live.state_path = str(copied)
 
+        # And the JSON mirror beside them. The web image serves that file to browsers and
+        # has no torch, so without this a promoted model has nothing the arena can load.
+        mirror = source.parent / "weights.json"
+        if mirror.is_file():
+            shutil.copy2(mirror, target.parent / "weights.json")
+
     await db.commit()
     return {"ok": True, "version": live.version, "evaluation": report}
 
