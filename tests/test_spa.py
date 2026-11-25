@@ -24,6 +24,36 @@ def test_app_shell_is_served(client):
     assert "/static/app/assets/" in response.text
 
 
+def test_shell_links_every_stylesheet_it_needs(client):
+    """The page must link all of its CSS, including stylesheets on imported chunks.
+
+    Vite attaches shared CSS to a chunk rather than to the entry when two entries import
+    the same file, and lists that chunk under `imports`. Reading only `entry["css"]` linked
+    a small part of the stylesheet and left the app rendering as plain text, which looked
+    like a broken deploy rather than a missing link.
+    """
+    import json
+
+    from apps.spa import MANIFEST
+
+    manifest = json.loads(MANIFEST.read_text())
+    for path, entry_name in (("/app", "index.html"), ("/", "landing.html")):
+        record = manifest.get(entry_name)
+        if record is None:
+            continue
+        expected = set()
+        pending = [entry_name]
+        while pending:
+            key = pending.pop()
+            item = manifest.get(key) or {}
+            expected.update(item.get("css") or [])
+            pending.extend(item.get("imports") or [])
+
+        html = client.get(path).text
+        for sheet in expected:
+            assert sheet in html, f"{path} does not link {sheet}"
+
+
 def test_client_routes_share_one_shell(client):
     for path in ("/app/models", "/app/models/1/graph", "/app/admin", "/app/play"):
         response = client.get(path)

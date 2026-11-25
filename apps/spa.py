@@ -60,31 +60,52 @@ def _manifest() -> dict:
         return {}
 
 
+def _styles_for(entry_key: str, manifest: dict) -> list[str]:
+    """Every stylesheet a page needs, following the entry's imports.
+
+    Vite does not always attach shared CSS to the entry itself: when two entries import the
+    same stylesheet it lands on a shared chunk, and the entry only lists that chunk under
+    `imports`. Reading `entry["css"]` alone therefore yields nothing and the page renders
+    unstyled - the app looked like plain text because its entire stylesheet was in a chunk
+    it imported but never linked. The walk is transitive for the same reason.
+    """
+    collected: list[str] = []
+    seen: set[str] = set()
+
+    def visit(key: str, depth: int = 0) -> None:
+        if key in seen or depth > 8:
+            return
+        seen.add(key)
+        record = manifest.get(key)
+        if not isinstance(record, dict):
+            return
+        for sheet in record.get("css") or []:
+            if sheet not in collected:
+                collected.append(sheet)
+        for child in record.get("imports") or []:
+            visit(child, depth + 1)
+
+    visit(entry_key)
+    return collected
+
+
 def _assets(entry_name: str = "index.html") -> tuple[str, str]:
     """The entry module and its CSS. Imports are loaded by the browser as ES modules."""
     manifest = _manifest()
-    entry = manifest.get(entry_name)
-    if entry is None or not entry.get("isEntry"):
+    entry_key = entry_name
+    if not isinstance(manifest.get(entry_key), dict):
         # Fall back to whatever the build marked as an entry, so a renamed file does not
         # take the page down.
-        entry = None
-        for value in manifest.values():
-            if value.get("isEntry"):
-                entry = value
-                break
-    entry_key = entry_name if entry is not None else None
-    if entry_key is None:
+        entry_key = next(
+            (key for key, value in manifest.items() if value.get("isEntry")), ""
+        )
+    if not entry_key:
         raise HTTPException(status_code=503, detail="The client bundle is not built")
 
-    # Both entries import the same stylesheet, and Vite assigns a shared stylesheet to
-    # whichever entry it processes first. Falling back to every entry's CSS means the
-    # landing page still gets the theme when its own entry lists none.
-    sheets = list(entry.get("css", []))
-    if not sheets:
-        for other in manifest.values():
-            sheets.extend(other.get("css", []))
+    entry = manifest[entry_key]
     styles = "\n".join(
-        f'<link rel="stylesheet" href="/static/app/{css}">' for css in dict.fromkeys(sheets)
+        f'<link rel="stylesheet" href="/static/app/{css}">'
+        for css in _styles_for(entry_key, manifest)
     )
     return f"/static/app/{entry['file']}", styles
 
