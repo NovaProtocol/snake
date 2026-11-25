@@ -214,28 +214,30 @@ async def landing_leader(db: AsyncSession = Depends(get_db)):
 
     best: dict | None = None
     best_score = float("inf")
+    # Kept separately so an unscored model can still be shown. A page with nothing to play
+    # reads like a broken deploy, and "no model has scored yet" is a worse first impression
+    # than watching the current best attempt.
+    fallback: dict | None = None
+
     for model, version in rows:
-        metrics = dict(version.metrics or {})
-        score = metrics.get("score")
-        if not isinstance(score, dict):
-            # The training slot carries the score now; the live slot inherits it on promote.
-            continue
-        rate = score.get("ticks_per_length")
-        # A model that never ate has no growth rate. It is ranked behind every scored
-        # model rather than dropped, so the page still has something to play.
+        entry = {
+            "model_id": model.id,
+            "name": model.name,
+            "slug": model.slug,
+            "board": {"width": version.board_w, "height": version.board_h},
+            "training_score": dict(version.metrics or {}).get("score"),
+        }
+        score = entry["training_score"]
+        rate = score.get("ticks_per_length") if isinstance(score, dict) else None
         if not isinstance(rate, (int, float)):
-            rate = float("inf")
+            # Never ate on the fixed seed, so it has no growth rate to rank on.
+            fallback = fallback or entry
+            continue
         if rate < best_score:
             best_score = float(rate)
-            best = {
-                "model_id": model.id,
-                "name": model.name,
-                "slug": model.slug,
-                "board": {"width": version.board_w, "height": version.board_h},
-                "training_score": score,
-            }
+            best = entry
 
-    return {"leader": best}
+    return {"leader": best or fallback}
 
 
 root_router = APIRouter(tags=["health"])
