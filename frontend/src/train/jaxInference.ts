@@ -9,7 +9,7 @@
    hardware for a fair time measurement. */
 
 import * as jax from "@jax-js/jax";
-import { type ArenaState, type Direction, legalDirections, OUTPUT_ORDER } from "../game/engine.ts";
+import { type ArenaState, type Direction, choosableDirections, OUTPUT_ORDER } from "../game/engine.ts";
 import { buildInputs } from "../game/observe.ts";
 import {
   type GraphDef,
@@ -100,10 +100,13 @@ export function scores(model: LoadedModel, arena: ArenaState, index: number): Fl
   return flat;
 }
 
-/** Greedy legal direction, matching `chooseDirection` on the server. */
+/** Greedy direction over every non-reverse move, matching training.
+ *
+ *  Fatal moves are offered on purpose: a model that was trained knowing a body is
+ *  punishable has to be able to choose one, or it can never die and circles forever. */
 export function decide(model: LoadedModel, arena: ArenaState, index: number): Direction {
   const values = scores(model, arena, index);
-  const legal = legalDirections(arena, index);
+  const legal = choosableDirections(arena, index);
   if (!legal.length) return arena.snakes[index].direction;
 
   let best = legal[0];

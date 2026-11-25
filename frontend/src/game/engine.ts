@@ -90,6 +90,26 @@ export function spawnFood(arena: ArenaState): Cell | null {
   return free[Math.floor(value * free.length) % free.length];
 }
 
+/**
+ * Directions the snake may *choose*, which is every direction except the 180-degree
+ * reversal. A wall or a body is a legal, fatal choice.
+ *
+ * This deliberately does not filter out fatal moves. Training samples all four so the model
+ * can learn that a body is bad; filtering them out at inference made a trained snake
+ * immortal, circling forever in a space it could not leave, because the move that would
+ * have killed it was never offered. The engine enforces death; the model is allowed to
+ * choose it.
+ */
+export function choosableDirections(arena: ArenaState, index: number): Direction[] {
+  const snake = arena.snakes[index];
+  const reverse: Direction = [-snake.direction[0], -snake.direction[1]];
+  return OUTPUT_ORDER.filter(
+    (direction) => !(direction[0] === reverse[0] && direction[1] === reverse[1]),
+  );
+}
+
+/** Directions that do not kill the snake this tick. Used for random spawns and variants
+ *  only; a model's own move is chosen from `choosableDirections`. */
 export function legalDirections(arena: ArenaState, index: number): Direction[] {
   const snake = arena.snakes[index];
   const reverse: Direction = [-snake.direction[0], -snake.direction[1]];

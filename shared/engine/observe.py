@@ -100,8 +100,13 @@ def score_direction(values: list[float]) -> tuple[float, tuple[int, int]]:
 
 
 def choose_direction(arena: Arena, index: int, scores: list[float]) -> tuple[int, int]:
-    """Mask illegal directions, then take the argmax over what is left."""
-    legal = arena.legal_directions(index)
+    """Argmax over every non-reverse direction, fatal ones included.
+
+    Fatal moves are offered on purpose. Filtering them out made an evaluated snake
+    immortal - it circled forever because the killing move was never in the candidate
+    set - while training had taught it to avoid bodies. See `choosable_directions`.
+    """
+    legal = arena.choosable_directions(index)
     if not legal:
         return arena.snakes[index].direction
 

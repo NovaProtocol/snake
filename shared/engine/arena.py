@@ -117,8 +117,23 @@ class Arena:
             return None
         return free[int(self._rng() * len(free)) % len(free)]
 
+    def choosable_directions(self, index: int) -> list[tuple[int, int]]:
+        """Every direction except the 180-degree reversal, fatal ones included.
+
+        A wall or a body is a legal, fatal choice. Filtering them out here made an
+        evaluated snake immortal: it circled forever because the move that would have
+        killed it was never offered, while training had taught it that bodies are bad.
+        The engine enforces death; the model is allowed to pick it.
+        """
+        snake = self.snakes[index]
+        reverse = (-snake.direction[0], -snake.direction[1])
+        return [direction for direction in OUTPUT_ORDER if direction != reverse]
+
     def legal_directions(self, index: int) -> list[tuple[int, int]]:
-        """Never reverse; never step off the board or into a body that stays put."""
+        """Never reverse; never step off the board or into a body that stays put.
+
+        Used for spawning and for variants that must survive, not for a model's own move.
+        """
         snake = self.snakes[index]
         taken = self.occupied()
         legal: list[tuple[int, int]] = []

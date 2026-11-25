@@ -183,11 +183,12 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
         module, _, ordered_names = build(
             graph.definition, graph.board_w, graph.board_h
         )
-        # Browser-trained weights arrive as JSON from the web image, which has no torch.
-        # Fold them into the state file here, before load_state reads it, so a client's
-        # training is what gets compiled.
-        browser = merge_browser_weights(module, target)
+        # Order matters, and it was wrong: `load_state` overwrites the module from the
+        # stored `.pt`, so merging the browser upload first meant every uploaded episode
+        # was discarded and the previous state was compiled again. Restore the old state,
+        # then apply the browser's weights on top of it.
         report = load_state(module, target)
+        browser = merge_browser_weights(module, target)
         save_state(module, target, browser.get("meta") or None)
         export(module, ordered_names, graph.board_w, graph.board_h, target)
     except (GraphShapeError, ValueError, RuntimeError) as exc:

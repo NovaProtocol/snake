@@ -130,3 +130,54 @@ def test_legal_directions_never_reverse():
     for index in (0, 1):
         reverse = (-arena.snakes[index].direction[0], -arena.snakes[index].direction[1])
         assert reverse not in arena.legal_directions(index)
+
+
+def test_choosable_directions_include_fatal_moves():
+    """A model must be able to choose a move that kills it.
+
+    Filtering walls and bodies out of the candidate set made an evaluated snake
+    immortal: it circled forever because the killing move was never offered, while
+    training had taught it that bodies are bad. The engine enforces death; the model
+    chooses from every non-reverse direction.
+    """
+    arena = create_solo(10, 10, 42, step_cap=10_000)
+    snake = arena.snakes[0]
+
+    # Put the head in a corner facing the wall so one direction is fatal.
+    snake.cells = [(0, 5), (1, 5), (2, 5)]
+    snake.direction = (-1, 0)
+
+    choosable = arena.choosable_directions(0)
+    # Reversal is still excluded: that is the rules of the game, not a safety filter.
+    assert (1, 0) not in choosable
+    # Three remain, and one of them walks off the board.
+    assert len(choosable) == 3
+    assert any(
+        not arena.in_bounds((snake.head[0] + d[0], snake.head[1] + d[1])) for d in choosable
+    ), "a fatal move must be offered, or the model can never die"
+
+    # The survival-only list still excludes it, and is what spawning uses.
+    assert len(arena.legal_directions(0)) < len(choosable)
+
+
+def test_choose_direction_can_walk_into_a_wall():
+    """The greedy chooser must offer fatal moves, not just survive.
+
+    This is the path the server uses for evaluation and benchmark play. It filtered
+    walls and bodies out, so a snake whose highest score pointed at a wall simply
+    picked something else and never died, no matter what it had learned.
+    """
+    from shared.engine.observe import choose_direction
+
+    arena = create_solo(10, 10, 7, step_cap=10_000)
+    snake = arena.snakes[0]
+    snake.cells = [(0, 5), (1, 5), (2, 5)]
+    snake.direction = (-1, 0)
+
+    # UP and DOWN are the only moves that survive. Give LEFT (index 2) the highest score.
+    # UP=0, DOWN=1, LEFT=2, RIGHT=3 in the engine's output order.
+    chosen = choose_direction(arena, 0, [0.0, 0.0, 9.0, 0.0])
+    assert chosen == (-1, 0), (
+        "the highest-scoring move is off the board and must be chosen anyway; "
+        f"got {chosen}"
+    )

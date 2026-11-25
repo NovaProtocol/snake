@@ -1,4 +1,4 @@
-import { type ArenaState, type Direction, OUTPUT_ORDER, cells, legalDirections } from "./engine.ts";
+import { type ArenaState, type Direction, OUTPUT_ORDER, cells, choosableDirections } from "./engine.ts";
 
 export interface Inputs {
   self: Float32Array;
@@ -120,7 +120,8 @@ export function chooseDirection(
   index: number,
   scores: Float32Array,
 ): Direction {
-  const legal = legalDirections(arena, index);
+  // Fatal moves are included, matching how the model is trained. See `choosableDirections`.
+  const legal = choosableDirections(arena, index);
   if (!legal.length) return arena.snakes[index].direction;
 
   let best = legal[0];
