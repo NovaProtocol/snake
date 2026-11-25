@@ -31,7 +31,9 @@
 		reverse_proxy snake_main:7091
 	}
 
+	# The front page, served by the app like /app is. A catch-all redirect here silently
+	# swallowed it: the browser followed it, but the response body was already gone.
 	handle {
-		redir /app 307
+		reverse_proxy snake_main:7091
 	}
 }
