@@ -21,8 +21,11 @@ SERIES_KINDS = ("solo", "versus")
 
 class SeriesPoint(BaseModel):
     episode: int
-    length: int = 0
-    food: int = 0
+    # A point now describes one pool merge, so it is the mean over every episode that merge
+    # learned from. Floats, because 7.5 blocks is a real average and rounding it to 8 would
+    # hide that half the lanes did better.
+    length: float = 0
+    food: float = 0
     reward: float = 0.0
     result: str = ""
     won: bool = False

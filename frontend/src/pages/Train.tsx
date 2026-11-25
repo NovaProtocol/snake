@@ -7,6 +7,7 @@ import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { LiveReward } from "../components/LiveReward";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { TrainerPool, coreSummary, laneLimit, workerCount } from "../train/trainerPool";
+import type { EpisodeStats } from "../train/browserTrainer";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
 import type { RewardProgram } from "../reward/blocks";
 import type { ArenaState } from "../game/engine";
@@ -138,6 +139,11 @@ export function Train() {
 
       const startedAt = performance.now();
       let finished = 0;
+      /* Episodes finished in the round in progress. The pool merges the lanes once per
+         round, so a round is the unit that actually updates the model: averaging its
+         episodes gives one point that describes what that merge learned from, instead of
+         a point per lane that mostly reports which lane got lucky. */
+      let roundEpisodes: EpisodeStats[] = [];
 
       const pool = new TrainerPool({
         graph: definition,
@@ -178,6 +184,7 @@ export function Train() {
         },
         onEpisode: (stats, episode, recording) => {
           finished += 1;
+          roundEpisodes.push(stats);
           setEpisodesDone(finished);
           setHistory((current) => [
             ...current.slice(-199),
@@ -191,13 +198,6 @@ export function Train() {
           // Keep the newest episode's recording, so the timeline always shows a run that
           // actually happened rather than an empty one seeded after the fact.
           if (recording) setRecording(recording as never);
-          series.record({
-            length: stats.length,
-            food: stats.food,
-            reward: stats.reward,
-            result: stats.result,
-            won: stats.result.startsWith("win"),
-          });
           setStatus(
             `${stats.result} · episode ${episode} · ` +
               `${stats.food} food · ${stats.ticks} ticks`,
@@ -252,6 +252,24 @@ export function Train() {
         const remaining = Math.ceil((limit - finished) / lanesInRun);
         if (remaining <= 0) break;
         await pool.step(Math.min(batch, remaining));
+
+        /* One point per merge, averaged over every episode that merge learned from. The
+           count is the number of episodes behind the point, not a running episode number:
+           a round covers `lanes x batch` episodes and that varies with the lane count. */
+        if (roundEpisodes.length) {
+          const count = roundEpisodes.length;
+          const mean = (pick: (stats: EpisodeStats) => number) =>
+            roundEpisodes.reduce((total, stats) => total + pick(stats), 0) / count;
+          series.record({
+            length: mean((stats) => stats.length),
+            food: mean((stats) => stats.food),
+            reward: mean((stats) => stats.reward),
+            result: `${count} episodes`,
+            won: roundEpisodes.filter((stats) => stats.result.startsWith("win")).length >= count / 2,
+          });
+          roundEpisodes = [];
+        }
+
         // Yield so the page stays responsive and the canvas paints.
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
@@ -568,7 +586,7 @@ export function Train() {
           <div style={{ marginTop: "0.75rem" }}>
             <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
               <h3 style={{ margin: 0, fontSize: "0.9rem" }}>
-                {mode === "solo" ? "Length over episodes" : "Win rate over episodes"}
+                {mode === "solo" ? "Length over batches" : "Win rate over batches"}
               </h3>
               <span className="muted" style={{ fontSize: "0.7rem" }}>
                 saves every 30 s

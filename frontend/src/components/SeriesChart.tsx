@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/* Episode curve for a model, with client-driven autosave.
+/* Batch curve for a model, with client-driven autosave.
+
+   A "batch" is one pool merge: every lane plays a few episodes, the pool averages their
+   weights, and the point recorded here is the mean over all of those episodes. It is the
+   unit that actually updates the model, so it is what the curve should describe.
 
    Solo is plotted on length, because surviving longer is the thing being learned. Versus is
    plotted on win rate, because length says nothing about whether it beat the other snake.
@@ -123,7 +127,7 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
         }}
       >
         <span className="muted" style={{ fontSize: "0.75rem" }}>
-          Finished episodes appear here as a curve.
+          Finished batches appear here as a curve.
         </span>
       </div>
     );
@@ -134,7 +138,7 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
   );
   const peak = mode === "solo" ? Math.max(1, ...values) : 1;
 
-  // A rolling mean, because one lucky episode is noise and a trend is the point.
+  // A rolling mean, because one lucky batch is noise and a trend is the point.
   const window = Math.max(3, Math.floor(points.length / 20));
   const smoothed = values.map((_, index) => {
     const from = Math.max(0, index - window + 1);
@@ -151,8 +155,12 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
     })
     .join(" ");
 
+  /* Length is a mean over every episode the merge learned from, so it is fractional on
+     purpose: 7.5 means the round averaged seven and a half blocks, which is more honest
+     than rounding to 8 and hiding that half the lanes did better. */
   const lastValue = values[values.length - 1];
-  const best = mode === "solo" ? Math.max(...values) : null;
+  const best = Math.max(...values);
+  const overall = values.reduce((a, b) => a + b, 0) / values.length;
   const winRate =
     mode === "versus"
       ? (values.reduce((a, b) => a + b, 0) / values.length) * 100
@@ -174,11 +182,16 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
         />
       </svg>
       <div className="row" style={{ gap: "1rem", fontSize: "0.75rem", marginTop: "0.25rem" }}>
-        <span className="muted">{points.length} episodes</span>
+        <span className="muted">{points.length} batches</span>
         {mode === "solo" ? (
           <>
-            <span>latest length <strong>{lastValue}</strong></span>
-            <span>best <strong>{best}</strong></span>
+            <span>
+              latest length <strong>{lastValue.toFixed(1)}</strong>
+            </span>
+            <span>
+              best <strong>{best.toFixed(1)}</strong>
+            </span>
+            <span className="muted">mean {overall.toFixed(1)}</span>
           </>
         ) : (
           <span>win rate <strong>{winRate?.toFixed(0)}%</strong></span>
