@@ -332,7 +332,7 @@ export function Train() {
         setError("nothing has been trained in this session yet");
         return;
       }
-      const result = await uploadWeights(modelId, {
+      await uploadWeights(modelId, {
         tensors: state.tensors,
         graph_hash: "",
         // The absolute total, counting earlier sessions. Saving twice sends the same
@@ -345,7 +345,14 @@ export function Train() {
           adamV: state.adamV,
         },
       });
-      setStatus(result.message ?? "weights uploaded");
+      // Saving weights only stores them. Publishing compiles them, benchmarks them and
+      // makes them the public model, which is what "save" means to someone training here.
+      setStatus("weights uploaded, publishing…");
+      const published = await api.publish(modelId);
+      setStatus(
+        `published as live version ${published.version} · ` +
+          `${state.episodes} episode(s) of training`,
+      );
       void refresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -468,8 +475,12 @@ export function Train() {
                 Start training
               </button>
             )}
-            <button onClick={() => void save()} disabled={uploading || episodesDone === 0}>
-              {uploading ? "Uploading…" : "Save weights to server"}
+            <button
+              onClick={() => void save()}
+              disabled={uploading || episodesDone === 0}
+              title="Upload these weights, compile them, benchmark them, and make them the public model"
+            >
+              {uploading ? "Publishing…" : "Save and publish"}
             </button>
             <button
               className="danger"

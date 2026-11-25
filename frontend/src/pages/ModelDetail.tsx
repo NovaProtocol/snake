@@ -29,6 +29,7 @@ export function ModelDetail() {
   const [model, setModel] = useState<ModelSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState(false);
   const [evaluating, setEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const [evalKind, setEvalKind] = useState<"training" | "live">("training");
@@ -64,27 +65,22 @@ export function ModelDetail() {
     }
   }
 
-  async function promote() {
+  /* One action: compile, benchmark, go live. The two old buttons were a trap. Compile
+     queued work for the worker and returned before it finished, so the page said "queued"
+     and never updated; and nothing told you whether the result was public or not. */
+  async function publish() {
     setError(null);
-    setNotice(null);
+    setNotice("Compiling and benchmarking. This takes a few seconds…");
+    setPublishing(true);
     try {
-      const result = await api.promote(modelId);
-      setNotice(`Promoted as live version ${result.version}.`);
+      const result = await api.publish(modelId);
+      setNotice(`Published as live version ${result.version}.`);
       await refresh();
     } catch (caught) {
+      setNotice(null);
       setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  }
-
-  async function compile() {
-    setError(null);
-    setNotice(null);
-    try {
-      await api.compile(modelId);
-      setNotice("Compilation queued. The trainer picks it up shortly.");
-      await refresh();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPublishing(false);
     }
   }
 
@@ -109,13 +105,13 @@ export function ModelDetail() {
         <div className="row">
           <button onClick={() => navigate(`/models/${modelId}/graph`)}>Graph</button>
           <button onClick={() => navigate(`/models/${modelId}/train`)}>Train</button>
-          <button onClick={() => void compile()}>Compile</button>
           <button
             className="primary"
-            onClick={() => void promote()}
-            disabled={training?.status !== "ready"}
+            onClick={() => void publish()}
+            disabled={publishing}
+            title="Compile the training state, benchmark it, and make it the public model"
           >
-            Promote to live
+            {publishing ? "Publishing…" : "Update public state"}
           </button>
         </div>
       </div>

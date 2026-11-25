@@ -505,19 +505,83 @@ async def list_versions(
     return {"data": [model_view(model, [v])[v.kind] for v in versions]}
 
 
+@router.post("/{model_id}/publish")
+async def publish(
+    model_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Compile the training state, benchmark it, and put it live - in one step.
+
+    Compiling needs torch, which only the trainer image has, so this queues the compile and
+    waits for the worker before benchmarking. That wait is why the two old buttons looked
+    broken: Compile queued the work and never checked back, so the page said "queued"
+    forever while the worker had already finished.
+
+    The benchmark stays a gate. Nothing goes live unmeasured.
+    """
+    import asyncio
+
+    model = await load_owned(db, model_id, user)
+    width, height = await _board(db)
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalar_one_or_none()
+    if graph is None:
+        raise HTTPException(status_code=400, detail="Save a graph first")
+
+    try:
+        shape_graph(graph.definition, width, height)
+    except GraphShapeError as exc:
+        raise HTTPException(status_code=422, detail=exc.as_dict()) from exc
+
+    training = await _version(db, model.id, "training")
+    training.graph_hash = graph.graph_hash
+    training.board_w = width
+    training.board_h = height
+    training.status = "pending"
+    training.error = None
+    await db.commit()
+
+    # Wait for the worker. A compile is seconds of work; two minutes covers a busy box
+    # without holding the request open indefinitely.
+    deadline = asyncio.get_event_loop().time() + 120
+    while asyncio.get_event_loop().time() < deadline:
+        await asyncio.sleep(0.4)
+        await db.refresh(training)
+        if training.status == "ready":
+            break
+        if training.status == "error":
+            raise HTTPException(
+                status_code=422, detail=training.error or "the compile failed"
+            )
+    else:
+        raise HTTPException(
+            status_code=504,
+            detail="The trainer did not pick this up in time. Is it running?",
+        )
+
+    return await _promote_training(db, model)
+
+
 @router.post("/{model_id}/promote")
 async def promote(
     model_id: int,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Copy the training state onto the live slot, bumping the version."""
+    """Put an already-compiled training state live. Kept for the API; the UI uses publish."""
+    model = await load_owned(db, model_id, user)
+    return await _promote_training(db, model)
+
+
+async def _promote_training(db, model):
+    """Benchmark the training state and copy it onto the live slot."""
     import shutil
     from pathlib import Path
 
     from shared.models import utcnow
 
-    model = await load_owned(db, model_id, user)
     training = await _version(db, model.id, "training")
     if training.status != "ready" or not training.onnx_path:
         raise HTTPException(
@@ -525,9 +589,9 @@ async def promote(
             detail="The training state has not been compiled yet",
         )
 
-    # Promotion runs the full solo session first, so the public version is never updated
-    # without a fresh benchmark. It goes through the single-slot queue: this is the one
-    # place the server still executes a model, and two at once would spike the box.
+    # The public version is never updated without a fresh benchmark. It goes through the
+    # single-slot queue: this is the one place the server still executes a model, and two
+    # at once would spike the box.
     from apps.bench_queue import benchmark_training_state
 
     try:

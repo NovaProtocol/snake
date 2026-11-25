@@ -21,10 +21,12 @@ All JSON. Session auth uses an `HttpOnly` cookie (`snake_token`, `SameSite=Lax`)
 | GET/PUT | `/api/models/{id}/graph` | graph definition |
 | POST | `/api/models/{id}/graph/validate` | `{ok, error, shapes}` — never refuses a structure |
 | GET | `/api/models/{id}/tensor-spec` | shapes and orders for the current board |
-| GET/PUT | `/api/models/{id}/rewards` | food, death, step, space, win, max_steps_without_food |
-| POST | `/api/models/{id}/compile` | queue a compile |
+| GET/PUT | `/api/models/{id}/rewards` | legacy reward config; the loss now comes from a reward program |
+| POST | `/api/models/{id}/publish` | compile, benchmark and promote in one call; waits for the worker and returns the report |
+| POST | `/api/models/{id}/compile` | queue a compile only; does not affect the public model |
+| POST | `/api/models/{id}/promote` | promote an already-compiled state |
 | GET | `/api/models/{id}/training-weights` | current training weights as JSON, for client training |
-| POST | `/api/models/{id}/weights` | accept browser-trained weights; merges into saved state and queues a compile |
+| POST | `/api/models/{id}/weights` | accept browser-trained weights and queue a compile |
 | POST | `/api/matches/{id}/result` | store a match the browser played |
 | POST | `/api/tournaments/{id}/entries/{entry}/result` | store one pairing's outcome |
 | GET | `/api/public/models/{id}/weights` | graph + tensors for client inference |

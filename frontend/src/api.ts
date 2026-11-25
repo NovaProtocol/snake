@@ -202,6 +202,13 @@ export const api = {
     request<{ ok: boolean; status: string }>(`/api/models/${id}/compile`, {
       method: "POST",
     }),
+  publish: (id: number) =>
+    request<{ ok: boolean; version: number; evaluation: Record<string, unknown> }>(
+      `/api/models/${id}/publish`,
+      {
+        method: "POST",
+      },
+    ),
   promote: (id: number) =>
     request<{ ok: boolean; version: number }>(`/api/models/${id}/promote`, {
       method: "POST",
