@@ -90,6 +90,11 @@ export function ModelDetail() {
           setError(training.error ?? "the compile failed");
           return;
         }
+        if (training?.publish_error) {
+          setNotice(null);
+          setError(`publish failed: ${training.publish_error}`);
+          return;
+        }
         // The live slot is rewritten once the worker promotes it. A version number is not
         // a reliable signal - the live slot mirrors the training version, so a recompile
         // without a new version leaves it unchanged - but the promotion timestamp is.
@@ -100,7 +105,10 @@ export function ModelDetail() {
         }
       }
       setNotice(null);
-      setError("the trainer did not finish publishing. Is it running?");
+      setError(
+        "the trainer did not finish publishing within three minutes. " +
+          "The weights are uploaded; try Update public state again.",
+      );
     } catch (caught) {
       setNotice(null);
       setError(caught instanceof Error ? caught.message : String(caught));

@@ -8,6 +8,8 @@ export interface Version {
   version: number;
   status: string;
   error: string | null;
+  /** Set when a queued publish failed in the worker after the compile succeeded. */
+  publish_error?: string | null;
   metrics: Record<string, unknown>;
   board: { width: number; height: number };
   promoted_at: string | null;

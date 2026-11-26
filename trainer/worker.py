@@ -283,7 +283,17 @@ async def claim_compile(stop: asyncio.Event) -> bool:
                 await promote_training_state(db, model)
                 log.info("published model %s", model.id)
             except Exception as exc:  # noqa: BLE001 - a failed publish must not kill the worker
-                log.warning("publish failed for model %s: %s", model.id, exc)
+                # Recorded on the row, not just logged. The page polls the version and had
+                # no way to distinguish "still working" from "failed and gave up", so a
+                # failed publish looked identical to a stuck one.
+                log.exception("publish failed for model %s", model.id)
+                async with session_factory()() as failed:
+                    row = await failed.get(ModelVersion, version.id)
+                    if row is not None:
+                        metrics = dict(row.metrics or {})
+                        metrics["publish_error"] = str(exc)[:400]
+                        row.metrics = metrics
+                        await failed.commit()
             finally:
                 # Clear the flag either way: a stuck request must not re-publish on every
                 # later compile of this model.

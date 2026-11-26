@@ -360,6 +360,10 @@ export function Train() {
           setError(fresh.training.error ?? "the compile failed");
           return;
         }
+        if (fresh.training?.publish_error) {
+          setError(`publish failed: ${fresh.training.publish_error}`);
+          return;
+        }
         if (
           fresh.live?.status === "ready" &&
           fresh.live.promoted_at &&

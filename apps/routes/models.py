@@ -80,11 +80,16 @@ async def load_owned(db: AsyncSession, model_id: int, user: User) -> Model:
 def model_view(model: Model, versions: list[ModelVersion]) -> dict[str, Any]:
     by_kind: dict[str, dict[str, Any]] = {}
     for version in versions:
+        metrics = version.metrics or {}
         by_kind[version.kind] = {
             "version": version.version,
             "status": version.status,
             "error": version.error,
-            "metrics": version.metrics or {},
+            # A publish can fail after the compile succeeded, in the worker rather than in a
+            # request. Without this the page polls a version that is `ready` but never
+            # promotes, which is indistinguishable from one that is still working.
+            "publish_error": metrics.get("publish_error"),
+            "metrics": metrics,
             "board": {"width": version.board_w, "height": version.board_h},
             "promoted_at": version.promoted_at.isoformat() if version.promoted_at else None,
         }
