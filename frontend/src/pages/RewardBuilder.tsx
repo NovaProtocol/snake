@@ -902,6 +902,44 @@ function RewardBuilderInner() {
               </p>
               <p style={{ fontSize: "0.72rem" }}>{selectedSpec.description}</p>
 
+              {selectedSpec.inputs.length ? (
+                <div style={{ marginBottom: "0.4rem" }}>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>Expected input</div>
+                  {selectedSpec.inputs.map((port) => (
+                    <p key={port.name} style={{ margin: "0.1rem 0", fontSize: "0.7rem" }}>
+                      <span style={{ color: TYPE_COLOR[port.type] }}>
+                        {port.label ?? port.name}
+                      </span>{" "}
+                      <em className="muted" style={{ fontSize: "0.62rem" }}>
+                        {TYPE_LABEL[port.type]}
+                      </em>
+                    </p>
+                  ))}
+                </div>
+              ) : null}
+
+              {selectedSpec.outputs.length ? (
+                <div style={{ marginBottom: "0.4rem" }}>
+                  <div className="muted" style={{ fontSize: "0.65rem" }}>Expected output</div>
+                  {selectedSpec.outputs.map((port) => (
+                    <p key={port.name} style={{ margin: "0.1rem 0", fontSize: "0.7rem" }}>
+                      <span style={{ color: TYPE_COLOR[port.type] }}>
+                        {port.label ?? port.name}
+                      </span>{" "}
+                      <em className="muted" style={{ fontSize: "0.62rem" }}>
+                        {TYPE_LABEL[port.type]}
+                      </em>
+                    </p>
+                  ))}
+                </div>
+              ) : null}
+
+              {(selectedSpec.notes ?? []).map((note) => (
+                <p key={note} className="muted" style={{ margin: "0.1rem 0", fontSize: "0.68rem" }}>
+                  {note}
+                </p>
+              ))}
+
               {(selectedSpec.settings ?? []).map((setting) => (
                 <label className="field" key={setting.key} style={{ marginBottom: "0.5rem" }}>
                   {setting.label}
@@ -982,10 +1020,15 @@ function RewardBuilderInner() {
             </div>
           )}
 
+          {/* The whole-program range only makes sense when nothing is selected. Showing it
+              beside a selected block made it read as that block's output, which is how a
+              Path block ended up described as "produces -0.140 to -0.140". */}
+          {selectedBlock ? null : (
+            <>
           <hr style={{ borderColor: "var(--line-strong)", margin: "0.75rem 0" }} />
 
           <div style={{ fontSize: "0.7rem" }}>
-            <div className="muted">Expected output</div>
+            <div className="muted">Program output</div>
             <p style={{ margin: "0.2rem 0" }}>
               A reward is normally between <strong>{EXPECTED_REWARD_RANGE.low}</strong> and{" "}
               <strong>{EXPECTED_REWARD_RANGE.high}</strong>. Larger values still train, but
@@ -1019,6 +1062,8 @@ function RewardBuilderInner() {
               </div>
             )}
           </div>
+            </>
+          )}
         </aside>
       </div>
     </div>

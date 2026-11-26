@@ -36,6 +36,9 @@ export interface BlockSpec {
     default: string | number;
     help?: string;
   }>;
+  /** Extra lines shown under the ports in the inspector, for behaviour a port name cannot
+   *  carry: default values, what happens when an input is unusable. */
+  notes?: string[];
   /** True when the user can add more inputs by wiring more edges (AND, OR, ...). */
   variadic?: boolean;
   /** Only one of these may exist in a program. */
@@ -338,10 +341,15 @@ export const BLOCKS: BlockSpec[] = [
     description:
       "How far apart two cells are. Choose Euclidean (straight line) or Manhattan (grid steps); only the one you choose is computed.",
     inputs: [
-      { name: "a", type: "position" },
-      { name: "b", type: "position" },
+      { name: "a", type: "position", label: "A: first cell" },
+      { name: "b", type: "position", label: "B: second cell" },
     ],
-    outputs: [{ name: "value", type: "number" }],
+    outputs: [{ name: "value", type: "number", label: "distance A to B" }],
+    notes: [
+      "Straight-line or grid distance. It ignores bodies and walls entirely, so a short " +
+        "distance can still be unreachable.",
+      "Use Path instead when the route has to be legal.",
+    ],
     settings: [
       {
         key: "metric",
@@ -360,14 +368,23 @@ export const BLOCKS: BlockSpec[] = [
     label: "Path",
     category: "geometry",
     description:
-      "Follows the board from one cell to another. `distance` is the number of steps along the shortest open path; `reachable` says whether a path exists at all.",
+      "Shortest route between two cells, walking around every body on the board.",
     inputs: [
-      { name: "from", type: "position" },
-      { name: "to", type: "position" },
+      { name: "from", type: "position", label: "A: start" },
+      { name: "to", type: "position", label: "B: target" },
     ],
     outputs: [
-      { name: "distance", type: "number" },
-      { name: "reachable", type: "bool" },
+      { name: "distance", type: "number", label: "steps A -> B" },
+      { name: "reachable", type: "bool", label: "a route exists" },
+    ],
+    /** Shown under the ports in the inspector. */
+    notes: [
+      "Steps from A to B, moving up, down, left or right around every occupied cell.",
+      "If no route exists, `distance` reads 0 and `reachable` is false. Check " +
+        "`reachable` before using the distance, or an unreachable target looks like the " +
+        "closest one on the board.",
+      "Measuring from the neck gives a route that may be longer than from the head, " +
+        "because the head itself sits in the way.",
     ],
   },
 
