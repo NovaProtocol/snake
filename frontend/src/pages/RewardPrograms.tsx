@@ -1,18 +1,24 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 /* All reward programs.
 
-   The same data the picker shows, but as a page you can browse without starting a run:
-   search, sort, vote, favourite, and open any program in the editor. */
+   Three sections rather than one list, because they answer different questions: what I
+   starred, what I wrote, and what everyone else published. Within a section the sort and
+   the filters apply. The server already orders favourites first, then the caller's own,
+   so the sections match the order the data arrives in.
+
+   Programs are named `owner/name`. Two people may each have an "early-game", and without
+   the owner they would look like duplicates. */
 
 interface Program {
   id: number;
-  model_id: number;
-  model_name: string | null;
   name: string;
+  qualified: string;
+  owner: string | null;
   visibility: string;
   description: string;
+  tags: string[];
   blocks: number;
   edges: number;
   mine: boolean;
@@ -29,13 +35,17 @@ const SORTS = [
   { value: "top", label: "Top voted" },
   { value: "newest", label: "Newest" },
   { value: "name", label: "Name" },
-  { value: "mine", label: "Mine only" },
+  { value: "tags", label: "Most tags" },
 ];
+
+type Section = "favourites" | "mine" | "public";
 
 export function RewardPrograms() {
   const [items, setItems] = useState<Program[]>([]);
+  const [section, setSection] = useState<Section>("favourites");
   const [sort, setSort] = useState("favourites");
   const [search, setSearch] = useState("");
+  const [tag, setTag] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -43,7 +53,6 @@ export function RewardPrograms() {
     setLoading(true);
     try {
       const params = new URLSearchParams({ sort, search });
-      if (sort === "mine") params.set("mine_only", "true");
       const response = await fetch(`/api/reward-programs/browse?${params}`);
       if (!response.ok) throw new Error(`could not load programs (${response.status})`);
       const body = await response.json();
@@ -60,6 +69,34 @@ export function RewardPrograms() {
     const timer = setTimeout(() => void load(), 150);
     return () => clearTimeout(timer);
   }, [load]);
+
+  /* Every tag anyone has used, so the filter offers real choices rather than a free-text
+     box that mostly finds nothing. */
+  const allTags = useMemo(() => {
+    const seen = new Map<string, number>();
+    for (const item of items) {
+      for (const name of item.tags ?? []) seen.set(name, (seen.get(name) ?? 0) + 1);
+    }
+    return [...seen.entries()].sort((a, b) => b[1] - a[1]);
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    return items.filter((item) => {
+      if (tag && !(item.tags ?? []).includes(tag)) return false;
+      if (section === "favourites") return item.favourite;
+      if (section === "mine") return item.mine;
+      return !item.mine;
+    });
+  }, [items, section, tag]);
+
+  const counts = useMemo(
+    () => ({
+      favourites: items.filter((item) => item.favourite).length,
+      mine: items.filter((item) => item.mine).length,
+      public: items.filter((item) => !item.mine).length,
+    }),
+    [items],
+  );
 
   async function mark(program: Program, patch: { vote?: number; favourite?: boolean }) {
     const path = patch.vote !== undefined ? "vote" : "favourite";
@@ -102,12 +139,31 @@ export function RewardPrograms() {
 
       {error && <div className="error">{error}</div>}
 
-      <div className="row" style={{ margin: "0.75rem 0", gap: "0.5rem" }}>
+      <div className="row" style={{ margin: "0.9rem 0 0.5rem", gap: "0.35rem" }}>
+        {(
+          [
+            ["favourites", "Favourites"],
+            ["mine", "Mine"],
+            ["public", "Public"],
+          ] as Array<[Section, string]>
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            className={section === key ? "primary" : undefined}
+            onClick={() => setSection(key)}
+            title={`Programs in ${label.toLowerCase()}`}
+          >
+            {label} <span className="muted">{counts[key]}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="row" style={{ margin: "0 0 0.75rem", gap: "0.5rem", flexWrap: "wrap" }}>
         <input
-          placeholder="Search programs..."
+          placeholder="Search name, description or tag..."
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          style={{ flex: 1, maxWidth: 420 }}
+          style={{ flex: 1, minWidth: 200, maxWidth: 420 }}
         />
         <select value={sort} onChange={(event) => setSort(event.target.value)}>
           {SORTS.map((option) => (
@@ -118,29 +174,69 @@ export function RewardPrograms() {
         </select>
       </div>
 
+      {allTags.length ? (
+        <div className="row" style={{ gap: "0.3rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+          <span className="muted" style={{ fontSize: "0.7rem" }}>
+            tags
+          </span>
+          {allTags.slice(0, 16).map(([name, count]) => (
+            <button
+              key={name}
+              className="small"
+              onClick={() => setTag(tag === name ? null : name)}
+              style={{ opacity: tag === name ? 1 : 0.6 }}
+              title={`${count} program${count === 1 ? "" : "s"} tagged ${name}`}
+            >
+              {name} {count}
+            </button>
+          ))}
+          {tag ? (
+            <button className="small" onClick={() => setTag(null)}>
+              clear
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {loading && <p className="muted">Loading...</p>}
-      {!loading && !items.length && (
+
+      {!loading && !filtered.length ? (
         <p className="muted">
-          No programs yet. Open a model, go to its graph, and build one.
+          {section === "favourites"
+            ? "Nothing starred yet. Favourite a program and it appears here."
+            : section === "mine"
+              ? "You have not saved a program yet. Open a model, build one, and press Save."
+              : "No public programs from other people yet."}
         </p>
-      )}
+      ) : null}
 
       <div className="program-grid">
-        {items.map((program) => (
+        {filtered.map((program) => (
           <section className="panel program-card" key={program.id}>
             <div className="row row--between">
-              <strong>
-                {program.favourite ? "* " : ""}
-                {program.name}
-              </strong>
+              <strong>{program.qualified}</strong>
               <span className="badge">{program.visibility}</span>
             </div>
             <p className="muted" style={{ fontSize: "0.72rem", margin: "0.3rem 0" }}>
               {program.description || "No description."}
             </p>
+            {program.tags?.length ? (
+              <p style={{ margin: "0 0 0.35rem", display: "flex", gap: "0.25rem", flexWrap: "wrap" }}>
+                {program.tags.map((name) => (
+                  <button
+                    key={name}
+                    className="small"
+                    style={{ fontSize: "0.62rem", padding: "0.05rem 0.3rem" }}
+                    onClick={() => setTag(name)}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </p>
+            ) : null}
             <p className="muted" style={{ fontSize: "0.68rem", margin: "0 0 0.4rem" }}>
               {program.blocks} blocks / {program.edges} wires
-              {program.mine ? " / mine" : program.model_name ? ` / ${program.model_name}` : ""}
+              {program.mine ? " / mine" : ""}
             </p>
             <div className="row" style={{ gap: "0.3rem" }}>
               <button
@@ -162,7 +258,7 @@ export function RewardPrograms() {
                 onClick={() => void mark(program, { favourite: !program.favourite })}
                 style={{ opacity: program.favourite ? 1 : 0.55 }}
               >
-                {program.favourite ? "Favourited" : "Favourite"}
+                {program.favourite ? "Starred" : "Star"}
               </button>
               <Link className="button" to={`/reward-program/${program.id}`}>
                 Open

@@ -258,16 +258,20 @@ function Builder() {
   // Shapes follow every edit, not just a save: a beginner should never have to press a
   // button to find out a connection is wrong. The signature guard stops the shape results
   // (which also update nodes) from retriggering validation forever.
-  // The layout lands after mount and the canvas resizes with the window, so the one-shot
-  // fitView React Flow does on mount is always against stale geometry.
-  const nodeCount = nodes.length;
+
+
+  /* Fit once when a graph first loads. Not on every edit: dropping a block used to refit
+     the whole canvas, which on a large graph throws the view out and hides what was just
+     placed. After the first fit the viewport belongs to the user. */
+  const fitted = useRef(false);
   useEffect(() => {
-    if (!nodeCount) return;
+    if (fitted.current || !nodes.length) return;
+    fitted.current = true;
     const timer = setTimeout(() => {
       void fitView({ padding: 0.12, minZoom: 0.25, maxZoom: 1 });
     }, 120);
     return () => clearTimeout(timer);
-  }, [nodeCount, fitView]);
+  }, [nodes.length, fitView]);
 
   const lastValidated = useRef<string>("");
   useEffect(() => {
@@ -446,12 +450,14 @@ function Builder() {
       })),
       edges.map((edge) => ({ from: edge.source, to: edge.target })),
     );
+    history.commit(nodes, edges);
     setNodes((current) =>
       current.map((node) => ({
         ...node,
         position: positions.get(node.id) ?? node.position,
       })),
     );
+    setTimeout(() => void fitView({ padding: 0.12, minZoom: 0.25 }), 120);
   }
 
   function removeSelected() {
@@ -498,19 +504,6 @@ function Builder() {
     }
   }
 
-  async function compile() {
-    setBusy(true);
-    setError(null);
-    try {
-      await save();
-      await api.compile(modelId);
-      setSaved(`queued at ${new Date().toLocaleTimeString()}`);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   const board = model?.training?.board ?? { width: 20, height: 20 };
 
@@ -598,9 +591,17 @@ function Builder() {
         </div>
         <div className="row">
           <span className="muted">
-            {saved ? `saved ${saved}` : "unsaved"}
+            {saved ? `training graph saved ${saved}` : "unsaved"}
           </span>
-          <button onClick={tidy}>Tidy layout</button>
+          <button onClick={tidy} title="Re-arrange the blocks from scratch">
+            Re-format
+          </button>
+          <button
+            onClick={() => void fitView({ padding: 0.12, minZoom: 0.25 })}
+            title="Fit the whole graph in view"
+          >
+            Fit view
+          </button>
           <button
             disabled={!history.canUndo}
             title="Undo (Ctrl+Z)"
@@ -666,11 +667,13 @@ function Builder() {
           <button onClick={() => void exportString()}>Share string</button>
           <button onClick={() => void importString()}>Import string</button>
           <button onClick={() => addNode("output", {})}>+ Output</button>
-          <button onClick={() => void save()} disabled={busy}>
-            Save
-          </button>
-          <button className="primary" onClick={() => void compile()} disabled={busy}>
-            Compile
+          <button
+            className="primary"
+            onClick={() => void save()}
+            disabled={busy}
+            title="Saves the training graph. What the public plays changes only from the model page."
+          >
+            Save training graph
           </button>
         </div>
       </div>

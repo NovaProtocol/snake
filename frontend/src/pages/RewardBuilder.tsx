@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { useAuth } from "../auth";
+import { SaveDialog } from "../components/SaveDialog";
 import {
   Background,
   BackgroundVariant,
@@ -42,6 +44,7 @@ import { evaluate } from "../reward/evaluate";
 import { createSolo } from "../game/spawn";
 import { useHistory, copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
 import { usePaletteDrag, readDrop, dropPosition } from "../graphKit/drag";
+import { layoutGraph } from "../graphLayout";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
 import { ContextMenu } from "../components/ContextMenu";
 
@@ -193,6 +196,10 @@ function RewardBuilderInner() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const owner = user?.username ?? "me";
   const [board, setBoard] = useState({ width: 20, height: 20 });
   const [range, setRange] = useState<{ low: number; high: number } | null>(null);
   /* Two ways in:
@@ -204,9 +211,10 @@ function RewardBuilderInner() {
      /reward-program/26 asked for the program of model 26 and showed the wrong thing. */
   const isLibrary = window.location.pathname.includes("/reward-program/");
   const programId = isLibrary && id ? Number(id) : null;
-  const [modelId, setModelId] = useState<number | null>(
-    isLibrary || !id ? null : Number(id),
-  );
+  /* Kept read-only: a model's own program is still reachable at /models/:id/reward, and
+     the load path needs the id. Reward programs and models are otherwise unrelated, which
+     is why the editor no longer offers a model picker. */
+  const [modelId] = useState<number | null>(isLibrary || !id ? null : Number(id));
   const [canEdit, setCanEdit] = useState(true);
   const [programName, setProgramName] = useState<string>("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -263,16 +271,21 @@ function RewardBuilderInner() {
     else if (modelId != null && Number.isFinite(modelId)) void load({ modelId });
   }, [programId, modelId, load]);
 
-  // The layout lands after mount, so React Flow's one-shot fitView on mount is against
-  // empty geometry and leaves the canvas blank. Refit once nodes exist.
-  const nodeCount = nodes.length;
+  /* Fit the view once, when a graph first loads - not on every edit.
+
+     This used to depend on the node count, so dropping a block refitted the whole canvas
+     and the view jumped out. On a large graph that is disorienting and makes the block you
+     just placed hard to find. `fitted` latches after the first non-empty load; after that
+     the viewport belongs to the user until they press the refit button. */
+  const fitted = useRef(false);
   useEffect(() => {
-    if (!nodeCount) return;
+    if (fitted.current || !nodes.length) return;
+    fitted.current = true;
     const timer = setTimeout(() => {
       void fitView({ padding: 0.12, minZoom: 0.25, maxZoom: 1 });
     }, 120);
     return () => clearTimeout(timer);
-  }, [nodeCount, fitView]);
+  }, [nodes.length, fitView]);
 
   const current = useMemo(() => fromGraph(nodes, edges, program), [nodes, edges, program]);
   liveEdges = current.edges;
@@ -485,28 +498,55 @@ function RewardBuilderInner() {
     setSelected(null);
   }
 
-  async function save(visibility: "private" | "public") {
+  /* Save writes to the program named in the dialog. An existing name updates it in place;
+     a new name creates a library program and switches the editor onto it, so a second save
+     does not create a duplicate. */
+  async function saveWith(dialog: {
+    name: string;
+    visibility: "public" | "private";
+    tags: string[];
+  }) {
     setSaving(true);
     setError(null);
     try {
       if (fatal.length) throw new Error(fatal[0].message);
-      const body = { ...current, visibility };
-      // A library program saves to itself; a model's copy saves to that model.
-      const endpoint =
-        programId != null
-          ? `/api/reward-programs/${programId}`
-          : `/api/models/${modelId}/reward-program`;
-      const response = await fetch(endpoint, {
-        method: "PUT",
+      const body = { ...current, ...dialog };
+
+      const sameName =
+        program != null && program.name.toLowerCase() === dialog.name.toLowerCase();
+
+      if (programId != null && sameName) {
+        const response = await fetch(`/api/reward-programs/${programId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ program: body }),
+        });
+        if (!response.ok) {
+          const detail = await response.json().catch(() => ({}));
+          throw new Error(detail.detail?.message ?? detail.error ?? "save failed");
+        }
+        setProgram(body);
+        setStatus(`saved ${owner}/${dialog.name}`);
+        setSaveOpen(false);
+        return;
+      }
+
+      // A different name means a new program.
+      const created = await fetch("/api/reward-programs", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ program: body }),
       });
-      if (!response.ok) {
-        const detail = await response.json().catch(() => ({}));
-        throw new Error(detail.error ?? `save failed (${response.status})`);
+      const detailOut = await created.json().catch(() => ({}));
+      if (!created.ok) {
+        throw new Error(
+          detailOut.detail?.message ?? detailOut.detail ?? "could not create the program",
+        );
       }
       setProgram(body);
-      setStatus(`saved as ${visibility}`);
+      setStatus(`created ${owner}/${detailOut.name ?? dialog.name}`);
+      setSaveOpen(false);
+      navigate(`/reward-program/${detailOut.id}`, { replace: true });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -567,16 +607,6 @@ function RewardBuilderInner() {
     setStatus(copied ? "graph string copied to the clipboard" : "graph string ready to copy");
   }
 
-  function loadPreset(key: string) {
-    const preset = PRESETS[key];
-    if (!preset) return;
-    const built = preset.build();
-    setProgram(built);
-    setNodes(toNodes(built));
-    setEdges(toEdges(built));
-    setStatus(`loaded the ${preset.label} preset`);
-    setTimeout(() => void fitView({ padding: 0.12, minZoom: 0.25 }), 120);
-  }
 
   const selectedNode = nodes.find((node) => node.id === selected) ?? null;
   const selectedBlock = selectedNode ? (selectedNode.data as BlockData).block : null;
@@ -732,32 +762,36 @@ function RewardBuilderInner() {
           </button>
           <button onClick={() => void exportString()}>Share string</button>
           <button onClick={() => void importString()}>Import string</button>
-          {modelId != null && programId == null && (
-            <label className="field" style={{ margin: 0 }}>
-              Model
-              <input
-                type="number"
-                style={{ width: "5rem" }}
-                value={modelId}
-                onChange={(event) => setModelId(Number(event.target.value))}
-              />
-            </label>
-          )}
-          <button onClick={() => loadPreset("default")}>Default</button>
-          <button onClick={() => loadPreset("early")}>Early game</button>
+          <button
+            onClick={() => {
+              const positions = layoutGraph(
+                current.blocks.map((block) => ({ id: block.id, kind: block.kind })),
+                current.edges.map((edge) => ({ from: edge.from, to: edge.to })),
+              );
+              history.commit(nodes, edges);
+              setNodes((currentNodes) =>
+                currentNodes.map((node) => ({
+                  ...node,
+                  position: positions.get(node.id) ?? node.position,
+                })),
+              );
+              setTimeout(() => void fitView({ padding: 0.12, minZoom: 0.25 }), 120);
+              setStatus("re-formatted the layout");
+            }}
+            title="Re-arrange the blocks from scratch"
+          >
+            Re-format
+          </button>
+          <button
+            onClick={() => void fitView({ padding: 0.12, minZoom: 0.25 })}
+            title="Fit the whole graph in view"
+          >
+            Fit view
+          </button>
           {canEdit ? (
-            <>
-              <button
-                className="primary"
-                disabled={saving}
-                onClick={() => void save("private")}
-              >
-                Save private
-              </button>
-              <button disabled={saving} onClick={() => void save("public")}>
-                Save public
-              </button>
-            </>
+            <button className="primary" disabled={saving} onClick={() => setSaveOpen(true)}>
+              Save
+            </button>
           ) : (
             <span className="muted" style={{ fontSize: "0.72rem" }}>
               Read-only: someone else's program. Import a copy to edit it.
@@ -767,6 +801,20 @@ function RewardBuilderInner() {
       </div>
 
       {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
+
+      <SaveDialog
+        open={saveOpen}
+        kind="reward program"
+        owner={owner}
+        initialName={program?.name ?? "untitled"}
+        initialVisibility={program?.visibility ?? "private"}
+        initialTags={program?.tags ?? []}
+        withTags
+        busy={saving}
+        error={error}
+        onCancel={() => setSaveOpen(false)}
+        onSave={(value) => void saveWith(value)}
+      />
 
       {shareText && (
         <div className="panel" style={{ marginTop: "0.5rem", padding: "0.5rem" }}>

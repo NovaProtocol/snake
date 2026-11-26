@@ -10,11 +10,13 @@ anyone; private ones only by their owner.
 
 from __future__ import annotations
 
+import re
+
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import String, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.auth import require_user
@@ -49,11 +51,13 @@ KNOWN_KINDS = {
 
 class ProgramBody(BaseModel):
     version: int = 1
-    name: str = Field(default="Untitled", max_length=96)
+    # The bare name. The owner prefix is added when listing, never stored twice.
+    name: str = Field(default="untitled", max_length=48)
     visibility: str = Field(default="private", pattern="^(private|public)$")
     description: str = Field(default="", max_length=2000)
     blocks: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
     edges: list[dict[str, Any]] = Field(default_factory=list, max_length=600)
+    tags: list[str] = Field(default_factory=list, max_length=12)
 
 
 class ProgramPut(BaseModel):
@@ -237,14 +241,26 @@ class PlanIn(BaseModel):
     segments: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
 
 
-def _summary(row: RewardProgramRow, model_name: str | None, mine: bool, mark) -> dict:
+def _summary(
+    row: RewardProgramRow,
+    mine: bool,
+    mark,
+    owner: str | None = None,
+) -> dict:
+    """One program as the client sees it.
+
+    `name` is the bare name; `qualified` is `owner/name`, which is what a listing shows so
+    two people can each have an "early-game" without them looking identical.
+    """
     return {
         "id": row.id,
         "model_id": row.model_id,
-        "model_name": model_name,
         "name": row.name,
+        "qualified": f"{owner}/{row.name}" if owner else row.name,
+        "owner": owner,
         "visibility": row.visibility,
         "description": row.description,
+        "tags": row.tags or [],
         "blocks": row.blocks or [],
         "edges": row.edges or [],
         "mine": mine,
@@ -280,6 +296,101 @@ async def _totals(db: AsyncSession, program_ids: list[int]) -> dict[int, dict[st
     }
 
 
+NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$")
+
+
+def _clean_name(raw: str) -> str:
+    """A save name: letters, digits, space, dot, dash, underscore.
+
+    Rejected rather than silently rewritten, so a name the user typed and the name stored
+    cannot drift apart. Spaces become dashes, which is the only normalisation applied.
+    """
+    name = (raw or "").strip().replace(" ", "-")
+    if not NAME_PATTERN.match(name):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "invalid_name",
+                "message": (
+                    "Use letters, numbers, dots, dashes or underscores. "
+                    "No spaces or other symbols."
+                ),
+            },
+        )
+    return name
+
+
+@router.get("/reward-programs/check-name")
+async def check_name(
+    name: str,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Whether this user already has a program under that name.
+
+    Names are per-owner: `admin/early-game` and `someone/early-game` are different
+    programs, so a collision is only a collision within one account.
+    """
+    cleaned = _clean_name(name)
+    exists = (
+        await db.execute(
+            select(RewardProgramRow.id).where(
+                RewardProgramRow.owner_id == user.id,
+                func.lower(RewardProgramRow.name) == cleaned.lower(),
+            )
+        )
+    ).scalar_one_or_none()
+    return {"name": cleaned, "exists": exists is not None, "id": exists}
+
+
+@router.post("/reward-programs", status_code=201)
+async def create_program(
+    payload: ProgramPut,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a new library program under this user's name.
+
+    A program has to hang off a model row because of the original schema. The library
+    programs are attached to the seeded sample model rather than owning one, which is why
+    several may share a model_id.
+    """
+    _check(payload.program)
+    name = _clean_name(payload.program.name)
+
+    taken = (
+        await db.execute(
+            select(RewardProgramRow.id).where(
+                RewardProgramRow.owner_id == user.id,
+                func.lower(RewardProgramRow.name) == name.lower(),
+            )
+        )
+    ).scalar_one_or_none()
+    if taken is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "name_taken", "message": "You already have a program by that name."},
+        )
+
+    host = (await db.execute(select(Model).limit(1))).scalar_one_or_none()
+    if host is None:
+        raise HTTPException(status_code=409, detail="No model exists to attach a program to")
+
+    row = RewardProgramRow(
+        model_id=host.id,
+        owner_id=user.id,
+        name=name,
+        visibility=payload.program.visibility,
+        description=payload.program.description,
+        blocks=payload.program.blocks,
+        edges=payload.program.edges,
+        tags=payload.program.tags,
+    )
+    db.add(row)
+    await db.commit()
+    return {"ok": True, "id": row.id, "name": name}
+
+
 @router.get("/reward-programs/browse")
 async def browse_programs(
     sort: str = "favourites",
@@ -293,8 +404,10 @@ async def browse_programs(
     Public programs from anyone plus all of the caller's own. Sorting happens here because
     vote totals live in a separate table and would otherwise come back unsorted.
     """
-    query = select(RewardProgramRow, Model.name).join(
-        Model, Model.id == RewardProgramRow.model_id, isouter=True
+    query = (
+        select(RewardProgramRow, User.username)
+        .join(Model, Model.id == RewardProgramRow.model_id, isouter=True)
+        .join(User, User.id == RewardProgramRow.owner_id, isouter=True)
     )
     if mine_only:
         query = query.where(RewardProgramRow.owner_id == user.id)
@@ -305,9 +418,12 @@ async def browse_programs(
         )
     if search:
         like = f"%{search.lower()}%"
+        # The tag check is a JSON substring match rather than a join: tags are a small list
+        # stored per row, and a LIKE over the serialised array is enough to find one.
         query = query.where(
             func.lower(RewardProgramRow.name).like(like)
             | func.lower(RewardProgramRow.description).like(like)
+            | func.lower(func.cast(RewardProgramRow.tags, String())).like(like)
         )
 
     rows = (await db.execute(query.limit(300))).all()
@@ -322,26 +438,32 @@ async def browse_programs(
     totals = await _totals(db, [row[0].id for row in rows])
 
     items = []
-    for row, model_name in rows:
+    for row, owner_name in rows:
         merged = totals.get(row.id, {"up": 0, "down": 0, "favourites": 0, "score": 0})
-        item = _summary(
-            row, model_name, row.owner_id == user.id, marks.get(row.id)
-        )
+        item = _summary(row, row.owner_id == user.id, marks.get(row.id), owner_name)
         item.update(merged)
         item["can_edit"] = row.owner_id == user.id
         item["blocks"] = len(row.blocks or [])
         item["edges"] = len(row.edges or [])
         items.append(item)
 
+    # Favourites first, then the caller's own, then everyone else. Applied as the base
+    # order so no sort mode can bury a favourite three pages down.
+    def base(item: dict) -> tuple:
+        return (
+            not item["favourite"],
+            not item["mine"],
+            -int(item["favourites"]),
+        )
+
     if sort == "name":
-        items.sort(key=lambda item: item["name"].lower())
+        items.sort(key=lambda item: (base(item), item["qualified"].lower()))
     elif sort == "newest":
-        items.sort(key=lambda item: item["id"], reverse=True)
-    elif sort == "mine":
-        items.sort(key=lambda item: (not item["mine"], -item["favourites"]))
+        items.sort(key=lambda item: (base(item), -item["id"]))
+    elif sort == "tags":
+        items.sort(key=lambda item: (base(item), -len(item["tags"]), -item["favourites"]))
     else:
-        # Favourites first, then net votes: what someone is most likely to want.
-        items.sort(key=lambda item: (-int(item["favourite"]), -item["score"], -item["favourites"]))
+        items.sort(key=lambda item: (base(item), -item["score"]))
 
     return {"data": items}
 
@@ -359,7 +481,7 @@ async def get_program_by_id(
     if row.visibility != "public" and row.owner_id != user.id and user.role != "admin":
         raise HTTPException(status_code=403, detail="That program is private")
 
-    model = await db.get(Model, row.model_id)
+    owner = await db.get(User, row.owner_id)
     mark = (
         await db.execute(
             select(RewardProgramMark).where(
@@ -370,7 +492,7 @@ async def get_program_by_id(
     ).scalar_one_or_none()
     totals = (await _totals(db, [program_id])).get(program_id, {})
 
-    item = _summary(row, model.name if model else None, row.owner_id == user.id, mark)
+    item = _summary(row, row.owner_id == user.id, mark, owner.username if owner else None)
     item.update(totals)
     # Ownership decides editing. A system-owned program is a shipped reference and stays
     # read-only, which is the point of shipping it under the system account.
@@ -509,10 +631,11 @@ async def update_program(
         )
 
     _check(payload.program)
-    row.name = payload.program.name
+    row.name = _clean_name(payload.program.name)
     row.visibility = payload.program.visibility
     row.description = payload.program.description
     row.blocks = payload.program.blocks
     row.edges = payload.program.edges
+    row.tags = payload.program.tags
     await db.commit()
     return {"ok": True, "id": row.id}

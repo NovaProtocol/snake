@@ -68,7 +68,11 @@ class ModelGraph(Base):
     model_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("models.id"), nullable=False, index=True
     )
+    # The graph being edited and trained. Private to the owner.
     definition: Mapped[dict] = mapped_column(JSON, default=dict)
+    # The graph the world sees, copied over only from the model page. Empty means nothing
+    # has been published yet, and public play falls back to `definition`.
+    public_definition: Mapped[dict] = mapped_column(JSON, default=dict)
     graph_hash: Mapped[str] = mapped_column(String(64), default="")
     board_w: Mapped[int] = mapped_column(Integer, default=20)
     board_h: Mapped[int] = mapped_column(Integer, default=20)
@@ -153,6 +157,9 @@ class RewardProgramRow(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     blocks: Mapped[list] = mapped_column(JSON, default=list)
     edges: Mapped[list] = mapped_column(JSON, default=list)
+    # Free-form labels the owner chooses ("early-game", "versus", "maze"). Stored as JSON
+    # because the set is open and never queried by a single tag server-side.
+    tags: Mapped[list] = mapped_column(JSON, default=list)
     date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
     date_modified: Mapped[dt.datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow

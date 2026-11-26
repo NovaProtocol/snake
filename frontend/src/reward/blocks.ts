@@ -551,6 +551,8 @@ export interface RewardProgram {
   name: string;
   visibility: "private" | "public";
   description?: string;
+  /** Free-form labels the owner chooses, for filtering in the library. */
+  tags?: string[];
   blocks: BlockInstance[];
   edges: ProgramEdge[];
 }

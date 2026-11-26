@@ -306,7 +306,9 @@ async def public_model_weights(model_id: int, db: AsyncSession = Depends(get_db)
         raise HTTPException(status_code=500, detail="the saved weights are malformed")
 
     return {
-        "graph": graph.definition,
+        # The published copy. Falls back to the training graph for a model that has never
+        # been published, so an existing model keeps working rather than serving nothing.
+        "graph": graph.public_definition or graph.definition,
         "board": {"width": version.board_w, "height": version.board_h},
         "version": version.version,
         "tensors": [

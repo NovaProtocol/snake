@@ -71,6 +71,25 @@ export function ModelDetail() {
   /* Queue the publish, then poll. The work runs in the trainer worker, not in this
      request: doing it inline outlasted the proxy's 100-second timeout, so the browser got
      an HTML 504 while the server finished the job and the page never said so. */
+  /* Separate from publishing the trained weights: the graph is what the network looks
+     like, the weights are what it learned. Editing either stays private until this page
+     says otherwise. */
+  const [graphBusy, setGraphBusy] = useState(false);
+  async function publishGraph() {
+    setError(null);
+    setNotice(null);
+    setGraphBusy(true);
+    try {
+      await api.publishGraph(modelId);
+      setNotice("Published. The public graph now matches the training graph.");
+      await refresh();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setGraphBusy(false);
+    }
+  }
+
   async function publish() {
     setError(null);
     setNotice("Queued. Compiling and benchmarking…");
@@ -138,6 +157,13 @@ export function ModelDetail() {
         <div className="row">
           <button onClick={() => navigate(`/models/${modelId}/graph`)}>Graph</button>
           <button onClick={() => navigate(`/models/${modelId}/train`)}>Train</button>
+          <button
+            onClick={() => void publishGraph()}
+            disabled={graphBusy}
+            title="Copy the training graph to the public one. Weights are published separately."
+          >
+            {graphBusy ? "Publishing graph…" : "Publish graph"}
+          </button>
           <button
             className="primary"
             onClick={() => void publish()}
