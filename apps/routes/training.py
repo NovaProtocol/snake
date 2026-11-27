@@ -156,8 +156,21 @@ async def queue_state(
         )
     ).scalars().all()
 
-    mine = next((row for row in rows if row.owner_id == user.id), None)
     from shared.queue import progress
+
+    mine = next((row for row in rows if row.owner_id == user.id), None)
+    if mine is None:
+        # Nothing of theirs is waiting, so show the last thing that ran. A finished or failed
+        # run is exactly what someone wants to see when they come back - dropping it made the
+        # panel look like the run had never happened.
+        mine = (
+            await db.execute(
+                select(TrainingJob)
+                .where(TrainingJob.owner_id == user.id)
+                .order_by(TrainingJob.id.desc())
+                .limit(1)
+            )
+        ).scalars().first()
 
     return {
         "concurrent": MAX_CONCURRENT,

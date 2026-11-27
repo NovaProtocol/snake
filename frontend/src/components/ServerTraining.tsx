@@ -204,9 +204,17 @@ export function ServerTraining({
             min={1}
             max={2000}
             value={batches}
-            disabled={Boolean(live)}
+            /* Until stopped means it never finishes, so a batch count is a number that will
+               not decide anything. Disabled rather than hidden, so it is clear why: the value
+               is still used for each re-queue, it just no longer bounds the run. */
+            disabled={Boolean(live) || untilStopped}
             onChange={(event) => setBatches(Math.max(1, Number(event.target.value) || 1))}
-            style={{ width: "6rem" }}
+            style={{ width: "6rem", opacity: untilStopped ? 0.5 : 1 }}
+            title={
+              untilStopped
+                ? "each run trains this many batches, then queues again automatically"
+                : "how many batches this run trains"
+            }
           />
         </label>
         <label className="field" style={{ margin: 0 }}>
@@ -249,27 +257,41 @@ export function ServerTraining({
       {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
       {job?.error && <div className="error" style={{ marginTop: "0.5rem" }}>{job.error}</div>}
 
-      {live ? (
-        <div className="row row--between" style={{ marginTop: "0.6rem", fontSize: "0.75rem" }}>
-          <span>
-            {job!.queue.state === "running" ? (
-              <>
-                training · batch <strong>{done}</strong> of <strong>{total}</strong>
-              </>
-            ) : job!.queue.state === "next" ? (
-              <strong>you are next in the training queue</strong>
-            ) : (
-              <>
-                queued at <strong>{job!.queue.ahead + 1}</strong> of{" "}
-                <strong>{job!.queue.total}</strong>
-              </>
-            )}
-          </span>
-          {untilStopped ? (
-            <span className="muted">auto-queues again when this run finishes</span>
-          ) : null}
-        </div>
-      ) : null}
+      {/* Always says what is happening, including when nothing is.
+
+          This used to render only while a job was live, so a run that finished or failed
+          left the panel silent - no "done", no error, no progress. The one state a person
+          most needs an answer in was the one state that said nothing. */}
+      <div className="row row--between" style={{ marginTop: "0.6rem", fontSize: "0.75rem" }}>
+        <span>
+          {!job ? (
+            <span className="muted">not training</span>
+          ) : job.status === "failed" ? (
+            <span style={{ color: "var(--danger)" }}>
+              failed · {job.error ?? "the worker reported no reason"}
+            </span>
+          ) : job.status === "cancelled" ? (
+            <span className="muted">cancelled</span>
+          ) : job.status === "done" ? (
+            <span style={{ color: "var(--ok)" }}>
+              finished · {job.batches_done} of {job.batches} batches
+            </span>
+          ) : job.status === "running" ? (
+            <>
+              training · batch <strong>{done}</strong> of <strong>{total}</strong>
+            </>
+          ) : job.queue.state === "next" ? (
+            <strong>you are next in the training queue</strong>
+          ) : (
+            <>
+              queued at <strong>{job.queue.ahead + 1}</strong> of <strong>{job.queue.total}</strong>
+            </>
+          )}
+        </span>
+        <span className="muted">
+          {untilStopped && live ? "auto-queues again when this run finishes" : null}
+        </span>
+      </div>
 
       {job && total > 0 && (
         <>
@@ -301,7 +323,9 @@ export function ServerTraining({
 
       {job?.history?.length ? <BatchStats points={job.history} /> : null}
 
-      {job?.console?.length ? (
+      {/* Shown whenever there is a job, empty or not. The empty state is information: it
+          means the worker has not started yet, which is different from it having crashed. */}
+      {job ? (
         <div style={{ marginTop: "0.6rem" }}>
           <div className="muted" style={{ fontSize: "0.65rem", marginBottom: "0.2rem" }}>
             Console
@@ -318,12 +342,20 @@ export function ServerTraining({
               lineHeight: 1.5,
             }}
           >
-            {job.console.map((entry, index) => (
-              <div key={index}>
-                <span className="muted">{entry.at.slice(11)} </span>
-                {entry.line}
+            {job.console?.length ? (
+              job.console.map((entry, index) => (
+                <div key={index}>
+                  <span className="muted">{entry.at.slice(11)} </span>
+                  {entry.line}
+                </div>
+              ))
+            ) : (
+              <div className="muted">
+                {job.status === "queued"
+                  ? "waiting in the queue - nothing to report yet"
+                  : "no output yet"}
               </div>
-            ))}
+            )}
           </div>
         </div>
       ) : null}

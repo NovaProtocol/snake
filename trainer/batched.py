@@ -15,6 +15,7 @@ the user's block graph says, not a fixed formula.
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from dataclasses import dataclass, field
@@ -166,8 +167,17 @@ class BatchedTrainer:
 
                 indices = [_order_index(direction) for direction in legal]
                 weights = [float(probs[slot][i]) for i in indices]
-                total = sum(weights) or 1.0
-                weights = [w / total for w in weights]
+                total = sum(weights)
+                # A trained policy can drive every legal score so low that the softmax
+                # underflows to all zeros, and `random.choices` raises on a zero total -
+                # which killed the whole job at batch 0 with nothing on screen. Falling back
+                # to uniform keeps the run alive: the gradient still learns from whichever
+                # move is taken, and a policy that cannot express a preference is better off
+                # exploring than dying.
+                if not (total > 0) or not math.isfinite(total):
+                    weights = [1.0 / len(legal)] * len(legal)
+                else:
+                    weights = [w / total for w in weights]
                 pick = self.rng.choices(range(len(legal)), weights=weights, k=1)[0]
                 chosen = indices[pick]
 

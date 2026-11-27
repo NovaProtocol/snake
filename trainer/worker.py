@@ -328,6 +328,17 @@ async def claim_training(stop: asyncio.Event) -> bool:
         except Exception as caught:  # noqa: BLE001 - one bad job must not stop the queue
             log.exception("training job %s failed", job.id)
             await db.rollback()
+            # Record it in the console as well as the error field. The console is what the
+            # page shows prominently, and a run that dies silently is worse than one that
+            # says why.
+            try:
+                await db.refresh(job)
+                from shared.queue import append_console
+
+                append_console(job, f"failed: {caught}")
+                await db.commit()
+            except Exception:  # noqa: BLE001 - never mask the original failure
+                log.exception("could not record the failure on job %s", job.id)
             await finish_job(db, job, status="failed", error=str(caught)[:500])
         return True
 
