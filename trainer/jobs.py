@@ -178,6 +178,8 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 {
                     "episode": job.batches_done,
                     "length": round(stats.mean_length, 2),
+                    "min_length": float(stats.min_length),
+                    "max_length": float(stats.max_length),
                     "food": float(stats.food),
                     "reward": 0.0,
                     "result": "batch",

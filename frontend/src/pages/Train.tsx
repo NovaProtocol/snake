@@ -293,6 +293,8 @@ export function Train() {
             roundEpisodes.reduce((total, stats) => total + pick(stats), 0) / count;
           series.record({
             length: mean((stats) => stats.length),
+            min_length: Math.min(...roundEpisodes.map((stats) => stats.length)),
+            max_length: Math.max(...roundEpisodes.map((stats) => stats.length)),
             food: mean((stats) => stats.food),
             reward: mean((stats) => stats.reward),
             result: `${count} episodes`,

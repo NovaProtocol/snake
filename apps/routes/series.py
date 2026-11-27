@@ -25,6 +25,12 @@ class SeriesPoint(BaseModel):
     # learned from. Floats, because 7.5 blocks is a real average and rounding it to 8 would
     # hide that half the lanes did better.
     length: float = 0
+    # The spread within the batch. An average alone cannot say whether a run is consistent
+    # or whether it is one long episode propping up a pile of three-block deaths, and the
+    # difference matters: a tight band around a high mean is a reliable policy, a wide one is
+    # a policy that happens to get lucky.
+    min_length: float = 0
+    max_length: float = 0
     food: float = 0
     reward: float = 0.0
     result: str = ""

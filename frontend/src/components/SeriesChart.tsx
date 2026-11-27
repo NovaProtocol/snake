@@ -19,6 +19,10 @@ export interface SeriesPoint {
   /** Which trainer produced this point: a browser test or a server run. */
   source?: "browser" | "server";
   length: number;
+  /** The spread within this batch: how reliable the average is. A batch containing 3s is a
+   *  batch that mostly died early, whatever the mean says. */
+  min_length?: number;
+  max_length?: number;
   food: number;
   reward: number;
   result: string;
@@ -140,7 +144,11 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
   const values = points.map((point) =>
     mode === "solo" ? point.length : point.won ? 1 : 0,
   );
-  const peak = mode === "solo" ? Math.max(1, ...values) : 1;
+  /* The peak now has to cover the maximum series too, or the highest line would be drawn
+     off the top of the box. */
+  const maxima = points.map((point) => point.max_length ?? point.length);
+  const minima = points.map((point) => point.min_length ?? point.length);
+  const peak = mode === "solo" ? Math.max(1, ...values, ...maxima) : 1;
 
   // A rolling mean, because one lucky batch is noise and a trend is the point.
   const window = Math.max(3, Math.floor(points.length / 20));
@@ -151,11 +159,16 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
   });
 
   const width = 100;
-  const toPoint = (value: number, index: number) => {
-    const x = (index / Math.max(1, smoothed.length - 1)) * width;
+  const toPoint = (value: number, index: number, total = smoothed.length) => {
+    const x = (index / Math.max(1, total - 1)) * width;
     const y = height - (value / peak) * (height - 8) - 4;
     return `${x.toFixed(2)},${y.toFixed(2)}`;
   };
+
+  /* Min and max are plotted raw, not smoothed: the point of them is the batch itself. A
+     smoothed extreme would be an average of extremes, which is neither. */
+  const extremes = (series: number[], from: number, to: number) =>
+    series.slice(from, to + 1).map((value, offset) => toPoint(value, from + offset)).join(" ");
 
   /* Split into runs by which trainer produced them, so a browser test and a server run are
      told apart on one line rather than one hiding the other. A change of source also draws a
@@ -193,6 +206,28 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
       >
         {segments.map((segment, index) => (
           <g key={index}>
+            {/* The spread within each batch, drawn behind the mean. A batch whose minimum
+                sits far below its average is a batch that mostly died early, and no amount
+                of averaging shows that. */}
+            {mode === "solo" ? (
+              <>
+                <polyline
+                  points={extremes(maxima, segment.from, segment.to)}
+                  fill="none"
+                  stroke={segment.source === "server" ? "#6a5a1e" : "#5a2a2a"}
+                  strokeWidth="1"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <polyline
+                  points={extremes(minima, segment.from, segment.to)}
+                  fill="none"
+                  stroke={segment.source === "server" ? "#4a4a20" : "#4a2020"}
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </>
+            ) : null}
             {/* A browser-trained stretch is tinted red, so a quick test is never mistaken for
                 a real run. */}
             <polyline
@@ -235,6 +270,10 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
               best <strong>{best.toFixed(1)}</strong>
             </span>
             <span className="muted">mean {overall.toFixed(1)}</span>
+            <span className="muted" style={{ display: "inline-flex", gap: "0.5rem" }}>
+              <span title="lowest length in the latest batch">min {minima[minima.length - 1].toFixed(0)}</span>
+              <span title="highest length in the latest batch">max {maxima[maxima.length - 1].toFixed(0)}</span>
+            </span>
           </>
         ) : (
           <span>win rate <strong>{winRate?.toFixed(0)}%</strong></span>
