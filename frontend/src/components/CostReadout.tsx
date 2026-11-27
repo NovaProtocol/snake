@@ -40,10 +40,13 @@ export function CostReadout({
     }
   }, [definition, batch, width, height]);
 
+  /* Shape failures are now skipped node by node rather than failing the whole estimate, so
+     reaching here means something genuinely unusual - a cycle, or a board size mismatch. The
+     number stays absent rather than being wrong. */
   if (!cost.value) {
     return (
       <span className="muted" style={{ fontSize: "0.72rem" }} title={cost.error ?? undefined}>
-        — incomplete
+        — cannot estimate
       </span>
     );
   }

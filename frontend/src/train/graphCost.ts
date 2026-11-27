@@ -14,7 +14,6 @@
    under-estimating means a model that passes the check and then exhausts the container. */
 
 import type { GraphDef } from "./jaxGraph";
-import { shapeGraph } from "./jaxGraph";
 
 /** Bytes per float32. Nothing here supports another dtype. */
 const FLOAT = 4;
@@ -103,13 +102,107 @@ export function liveNodes(graph: GraphDef): Set<string> {
   return live;
 }
 
+/**
+ * Shapes for whatever part of the graph can currently be resolved.
+ *
+ * `shapeGraph` throws on the first unwired node, which is always true while a graph is being
+ * built - so a readout that needs the whole thing to be complete is a readout that shows
+ * nothing for most of the editing session. This resolves node by node and skips what it
+ * cannot, the same way the server's partial pass does, so the cost of the working part is
+ * still reported.
+ */
+function partialShapes(
+  graph: GraphDef,
+  width: number,
+  height: number,
+): Map<string, number[]> {
+  const shapes = new Map<string, number[]>();
+  const parents = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    parents.set(edge.to, [...(parents.get(edge.to) ?? []), edge.from]);
+  }
+
+  /* Repeat until nothing new resolves: a node may become resolvable once its parent does. */
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of graph.nodes) {
+      if (shapes.has(node.id)) continue;
+      if (node.kind === "input") {
+        const name = node.input ?? "";
+        const extras = name === "extras";
+        shapes.set(node.id, extras ? [10] : [1, height, width]);
+        changed = true;
+        continue;
+      }
+      const argShapes = (parents.get(node.id) ?? [])
+        .map((id) => shapes.get(id))
+        .filter((shape): shape is number[] => Boolean(shape));
+      if (!argShapes.length && node.kind !== "output") continue;
+      try {
+        const inferred = inferShape(node.kind, node.config ?? {}, argShapes, width, height);
+        if (inferred) {
+          shapes.set(node.id, inferred);
+          changed = true;
+        }
+      } catch {
+        // Not resolvable yet, or genuinely wrong; either way it contributes nothing.
+      }
+    }
+  }
+  return shapes;
+}
+
+/** Shape of one node's output, or null when the kind does not need to be modelled. */
+function inferShape(
+  kind: string,
+  config: Record<string, unknown>,
+  args: number[][],
+  width: number,
+  height: number,
+): number[] | null {
+  const first = args[0] ?? [1, height, width];
+  switch (kind) {
+    case "conv2d":
+      return [Number(config.filters ?? 16), first.length === 3 ? first[1] : height, first.length === 3 ? first[2] : width];
+    case "linear":
+      return [Number(config.units ?? 64)];
+    case "global_avg_pool":
+      return first.length === 3 ? [first[0]] : [first[0]];
+    case "flatten":
+      return [first.reduce((a, b) => a * b, 1)];
+    case "max_pool2d": {
+      const kernel = Number(config.kernel ?? 2);
+      const stride = Number(config.stride ?? kernel);
+      const h = first.length === 3 ? first[1] : height;
+      const w = first.length === 3 ? first[2] : width;
+      return [first[0], Math.floor(h / stride), Math.floor(w / stride)];
+    }
+    case "concat": {
+      const raw = Number(config.axis ?? -1);
+      const rank = first.length;
+      const axis = raw >= 0 ? raw : rank + raw;
+      const out = [...first];
+      if (axis >= 0 && axis < rank) {
+        out[axis] = args.reduce((sum, shape) => sum + (shape[axis] ?? 0), 0);
+      }
+      return out;
+    }
+    case "output":
+      return first;
+    default:
+      // Elementwise activation: same shape as its input.
+      return first;
+  }
+}
+
 export function estimateGraph(
   graph: GraphDef,
   width: number,
   height: number,
   batch: number,
 ): GraphCost {
-  const shapes = shapeGraph(graph, width, height);
+  const shapes = partialShapes(graph, width, height);
   const live = liveNodes(graph);
   const cells = width * height;
 

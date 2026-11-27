@@ -24,6 +24,7 @@ import { copySelection, pasteClipboard, clipboardSize } from "../graphKit/histor
 import { useCanvasEditing } from "../graphKit/editing";
 import { GraphShell } from "../components/GraphShell";
 import { tidyPositions } from "../graphKit/tidy";
+import { graphIssues, issuesByNode, type NodeIssue } from "../graphKit/issues";
 import { CostReadout } from "../components/CostReadout";
 import { GhostNode } from "../components/GhostNode";
 import { usePaletteDrag, useNodeDragGuard } from "../graphKit/drag";
@@ -63,6 +64,10 @@ const CATALOGUE: Array<{
   { kind: "max_pool2d", label: "MaxPool2D", category: "reshape", defaults: { kernel: 2, stride: 2 } },
 ];
 
+/* Per-node wiring problems, refreshed on every render. A node component cannot read the
+   page's state, and the same module-level map is already how the reward editor does it. */
+let liveIssues = new Map<string, NodeIssue[]>();
+
 const INPUT_LABELS: Record<string, string> = {
   "board.self": "Your snake",
   "board.enemy": "Opponent",
@@ -81,19 +86,29 @@ function GraphNodeBody({
   node,
   selected,
   handles,
+  issues = [],
 }: {
   node: NodeData;
   selected?: boolean;
   handles?: boolean;
+  issues?: NodeIssue[];
 }) {
   const isInput = node.kind === "input";
   const isOutput = node.kind === "output";
 
+  /* A node is broken if anything is wrong with it, and only the offending end is painted:
+     a layer missing its input should not look like its output is broken too. */
+  const inError = issues.some((issue) => issue.side === "in" || issue.side === "block");
+  const outError = issues.some((issue) => issue.side === "out" || issue.side === "block");
+  const broken = issues.length > 0 || Boolean(node.error);
+
   return (
     <div
-      className={`graph-node${node.error ? " is-error" : ""}`}
+      className={`graph-node${broken ? " is-broken" : ""}${node.error ? " is-error" : ""}`}
       style={{ outline: selected ? "2px solid var(--accent)" : "none" }}
     >
+      {inError ? <div className="graph-node__side graph-node__side--in" /> : null}
+      {outError ? <div className="graph-node__side graph-node__side--out" /> : null}
       {handles && !isInput && <Handle type="target" position={Position.Left} />}
       <div className="graph-node__kind">
         {isInput ? "input" : isOutput ? "output" : node.kind}
@@ -106,14 +121,27 @@ function GraphNodeBody({
             : describe(node)}
       </div>
       {node.shape && <div className="graph-node__shape">{node.shape}</div>}
-      {node.error && <div className="graph-node__error">{node.error}</div>}
+      {/* The server's shape error keeps its own line; local wiring issues are shown as the
+          first one here, since the canvas has room for a hint and not a list. */}
+      {node.error ? (
+        <div className="graph-node__error">{node.error}</div>
+      ) : issues.length ? (
+        <div className="graph-node__error">{issues[0].message}</div>
+      ) : null}
       {handles && !isOutput && <Handle type="source" position={Position.Right} />}
     </div>
   );
 }
 
-function GraphNode({ data, selected }: NodeProps) {
-  return <GraphNodeBody node={data as unknown as NodeData} selected={selected} handles />;
+function GraphNode({ id, data, selected }: NodeProps) {
+  return (
+    <GraphNodeBody
+      node={data as unknown as NodeData}
+      selected={selected}
+      handles
+      issues={liveIssues.get(id) ?? []}
+    />
+  );
 }
 
 function describe(node: NodeData): string {
@@ -309,6 +337,12 @@ function Builder() {
 
   /* Undo, redo, copy, cut, paste, select-all and delete come from the shared canvas hook,
      so both editors support the same bindings by construction. */
+  /* The definition drives two things that must agree: the cost readout and the per-node
+     issue list. Building it once per render keeps them consistent and saves a pass. */
+  const currentDefinition = useMemo(() => toDefinition(nodes, edges), [nodes, edges]);
+  const nodeIssues = useMemo(() => issuesByNode(graphIssues(currentDefinition)), [currentDefinition]);
+  liveIssues = nodeIssues;
+
   /* Releasing a dragged node outside the canvas puts it back where it started. */
   const dragGuard = useNodeDragGuard(setNodes);
 
@@ -560,7 +594,7 @@ function Builder() {
           <span className="muted">
             {saved ? `training graph saved ${saved}` : "unsaved"}
           </span>
-          <CostReadout definition={toDefinition(nodes, edges)} />
+          <CostReadout definition={currentDefinition} />
           <button onClick={tidy} title="Re-arrange the blocks from scratch">
             Re-format
           </button>
