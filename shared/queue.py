@@ -142,7 +142,10 @@ async def reclaim_stale(db: AsyncSession) -> int:
     slowly fills with ghosts. `queued` is safe because claiming is idempotent and the work is
     deterministic from the saved weights.
     """
-    cutoff = utcnow() - dt.timedelta(seconds=STALE_AFTER_SECONDS)
+    # The columns hold naive UTC while `utcnow()` is aware, and comparing the two raises.
+    # Strip the tzinfo rather than change the schema: MySQL's DATETIME has no zone, and every
+    # writer in this project already stores naive UTC.
+    cutoff = (utcnow() - dt.timedelta(seconds=STALE_AFTER_SECONDS)).replace(tzinfo=None)
     rows = (
         await db.execute(
             select(TrainingJob).where(
@@ -163,6 +166,8 @@ async def reclaim_stale(db: AsyncSession) -> int:
                 last = dt.datetime.fromisoformat(console[-1]["at"])
             except (KeyError, ValueError):
                 last = started
+        if last is not None and last.tzinfo is not None:
+            last = last.replace(tzinfo=None)
         if last is None or last > cutoff:
             continue
         row.status = "queued"
