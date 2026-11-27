@@ -135,6 +135,12 @@ code {
   max-width: 1400px;
   width: 100%;
   margin: 0 auto;
+  /* A column so a page can claim the height left over by the bar and header above it. With
+     min-height: 0, a child with flex: 1 fills exactly what remains instead of guessing at a
+     viewport subtraction - which was wrong by a different amount on every page. */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .panel {
@@ -379,27 +385,28 @@ th.num {
   grid-template-columns: 168px minmax(0, 1fr) 240px;
   grid-template-rows: minmax(0, 1fr);
   gap: 0.75rem;
-  height: calc(100vh - 190px);
-  min-height: 420px;
+  /* Takes the space left over rather than its own content height.
+     `0` as the basis is the part that matters: with `auto`, the shell grows to fit its
+     children and the page scrolls again. `min-height: 0` lets it actually shrink to the
+     container. */
+  flex: 1 1 0;
+  min-height: 0;
   width: calc(100vw - 3rem);
   max-width: none;
   margin-left: calc(50% - 50vw + 1.5rem);
 }
 
-@media (max-width: 1000px) {
-  .graph-shell {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto;
-    height: auto;
-  }
-  /* Below this width the columns stack, so the page has to scroll again; give the canvas
-     a definite height instead of letting it collapse. */
-  .graph-canvas {
-    height: 70vh;
-  }
-  .graph-column {
-    overflow: visible;
-  }
+
+/* The editor page claims the remaining height so the canvas is sized by the space actually
+   available. Without this the shell's own height is a guess at how tall the header and
+   toolbar are, and it overflows by a different amount on each page. */
+.graph-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  /* The shell bleeds past this box, so it must not be clipped by it. */
+  overflow: visible;
 }
 
 .graph-canvas {
@@ -1021,4 +1028,30 @@ a.button:hover {
 .landing__cta:hover {
   background: var(--accent);
   color: #000;
+}
+
+@media (max-width: 1000px) {
+  /* Stacked, so there is no "remaining height" to divide: the page scrolls and each part
+     gets its own size. The flex basis has to be released as well, or the shell keeps
+     trying to fit a column it can no longer fill and the canvas collapses to nothing. */
+  .graph-page {
+    flex: 0 1 auto;
+  }
+  .graph-shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+  /* min-height has to be restated: the base rule sets it to 0 so the canvas can shrink
+     inside a fixed row, and that rule still applies when the layout stacks. */
+  .graph-canvas {
+    height: 70vh;
+    min-height: 320px;
+  }
+  /* A stacked column is a block, so it scrolls with the page rather than inside itself. */
+  .graph-column {
+    max-height: 50vh;
+    overflow-y: auto;
+  }
 }

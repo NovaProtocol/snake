@@ -42,7 +42,8 @@ export type PoolMessage =
   | { type: "log"; tick: number; message: string }
   | { type: "episode"; stats: EpisodeStats; episodes: number; recording: unknown; ticks: number }
   | { type: "state"; state: TrainerState }
-  | { type: "done" };
+  | { type: "done" }
+  | { type: "error"; message: string };
 
 interface Scope {
   onmessage: ((event: MessageEvent) => void) | null;
@@ -110,14 +111,25 @@ scope.onmessage = (event: MessageEvent) => {
     case "run": {
       if (!trainer) return;
       void (async () => {
-        for (let i = 0; i < command.episodeLimit; i += 1) {
-          const stats = await trainer!.runEpisode();
+        try {
+          for (let i = 0; i < command.episodeLimit; i += 1) {
+            const stats = await trainer!.runEpisode();
+            scope.postMessage({
+              type: "episode",
+              stats,
+              episodes: trainer!.episodeCount,
+              recording: trainer!.lastRecording,
+              ticks: stats.ticks,
+            });
+          }
+        } catch (caught) {
+          /* Report before finishing. The pool waits for `done` to release its barrier, so a
+             throw that skipped it left every lane waiting forever and the whole training run
+             froze with no message on screen. The error goes to the page, and `done` still
+             posts so the other lanes are released. */
           scope.postMessage({
-            type: "episode",
-            stats,
-            episodes: trainer!.episodeCount,
-            recording: trainer!.lastRecording,
-            ticks: stats.ticks,
+            type: "error",
+            message: caught instanceof Error ? caught.message : String(caught),
           });
         }
         scope.postMessage({ type: "done" });

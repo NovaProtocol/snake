@@ -470,7 +470,7 @@ function Builder() {
   const help = selectedData ? helpFor(selectedData.kind, selectedData.input) : null;
 
   return (
-    <div>
+    <div className="graph-page">
       {/* Offscreen previews. The drag image is one of these, so the ghost under the cursor
           is a full layer node rather than the palette button's label. */}
       <div aria-hidden>

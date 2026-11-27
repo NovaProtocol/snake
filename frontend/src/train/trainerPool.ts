@@ -86,6 +86,8 @@ export interface PoolOptions {
   onFrame?: (arena: unknown, episode: number, ticks: number, lane: number) => void;
   onReward?: (reward: number, tick: number, episode: number, lane: number) => void;
   onLog?: (tick: number, message: string) => void;
+  /** A worker failed. The run stops; this is why. */
+  onError?: (message: string) => void;
   onEpisode?: (stats: EpisodeStats, episode: number, recording: unknown) => void;
   /** Running count of simulated ticks, for a throughput readout. */
   onTicks?: (total: number) => void;
@@ -179,6 +181,11 @@ export class TrainerPool {
         this.ticks += message.ticks;
         this.completed += 1;
         this.options.onEpisode?.(message.stats, message.episodes, message.recording);
+        return;
+      case "error":
+        /* A lane failed. Surfaced, not swallowed: the alternative is a run that stops moving
+           with no explanation, which reads as the page being broken. */
+        this.options.onError?.(message.message);
         return;
       default:
         return;

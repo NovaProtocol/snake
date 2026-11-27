@@ -182,6 +182,10 @@ export function Train() {
         onLog: (tick, message) => {
           setLogs((current) => [...current.slice(-500), { tick, message }]);
         },
+        onError: (message) => {
+          setError(`training stopped: ${message}`);
+          stopped.current = true;
+        },
         onEpisode: (stats, episode, recording) => {
           finished += 1;
           roundEpisodes.push(stats);

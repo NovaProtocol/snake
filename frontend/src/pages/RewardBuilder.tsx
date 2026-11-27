@@ -617,7 +617,7 @@ function RewardBuilderInner() {
   const selectedSpec = selectedBlock ? BLOCK_BY_KIND.get(selectedBlock.kind) : null;
 
   return (
-    <div>
+    <div className="graph-page">
       {menu && (
         <ContextMenu
           x={menu.x}
