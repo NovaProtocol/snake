@@ -297,9 +297,20 @@ function activate(kind: string, tensor: Tensor, config: any): Tensor {
   }
 }
 
-/** jax conv works on (N, C, H, W); the contract is unbatched (C, H, W). */
+/**
+ * Convolution, for one sample or a batch.
+ *
+ * The graph contract is unbatched `(C, H, W)`, and that is what a node on the canvas means.
+ * But `lax.conv` always wants `(N, C, H, W)`. The old version always added and removed that
+ * axis, which pinned the whole graph to batch size 1: a batched input became
+ * `(1, N, C, H, W)` and the conv either failed or silently computed the wrong thing.
+ *
+ * The rank of the input decides. Rank 3 is one sample; rank 4 is already batched and is
+ * passed straight through. So the same op serves both, and a batched graph is the same
+ * graph - which is what lets the update take several samples per backward pass.
+ */
 function conv2d(input: Tensor, params: any, config: any): Tensor {
-  const batched = np.expandDims(input, 0);
+  const batched = input.ndim === 3 ? np.expandDims(input, 0) : input;
   const out = lax.conv(
     batched,
     params.weight,
@@ -307,8 +318,9 @@ function conv2d(input: Tensor, params: any, config: any): Tensor {
     Number(config.padding ?? 1) > 0 ? "SAME" : "VALID",
   );
   const channels = params.weight.shape[0];
+  // Bias broadcasts over the leading axis whatever it is, so the shape is rank-agnostic.
   const withBias = np.add(out, np.reshape(params.bias, [1, channels, 1, 1]));
-  return np.squeeze(withBias, 0);
+  return input.ndim === 3 ? np.squeeze(withBias, 0) : withBias;
 }
 
 /** Non-overlapping max pool, matching MaxPool2d(kernel, stride=kernel). */
@@ -330,7 +342,7 @@ function maxPool2d(input: Tensor, config: any): Tensor {
 /** Run the graph. `values` maps input node id -> tensor (already shaped). */
 export function forward(
   graph: GraphDef,
-  _shapes: Map<string, number[]>,
+  shapes: Map<string, number[]>,
   params: Record<string, any>,
   values: Map<string, Tensor>,
   order: string[],
@@ -368,13 +380,24 @@ export function forward(
     } else if (node.kind === "max_pool2d") {
       result = maxPool2d(args[0], config);
     } else if (node.kind === "global_avg_pool") {
+      // Reduces the two spatial axes and leaves the rest, so it works for (C,H,W) and
+      // (N,C,H,W) alike.
       result = np.mean(args[0], [-2, -1]);
     } else if (node.kind === "flatten") {
       result = args[0].ndim === 1 ? args[0] : np.ravel(args[0]);
     } else if (node.kind === "concat") {
-      const rank = args[0].ndim;
+      /* The stored axis is in the graph's own terms: unbatched, so axis 0 is the channel
+         axis of a (C,H,W) plane. When the tensor carries a leading batch axis the same
+         channel axis is one place further right, and using the stored number literally
+         would concatenate the batch instead - which is how a batch of 4 planes became 12
+         "channels" and the conv below it failed on rank.
+
+         The offset comes from comparing the rank at runtime with the rank the shape pass
+         predicted, so it is derived rather than assumed: both are the same graph. */
+      const declared = shapes.get(id)?.length ?? args[0].ndim;
+      const offset = Math.max(0, args[0].ndim - declared);
       const raw = Number(config.axis ?? -1);
-      const axis = raw >= 0 ? raw : rank + raw;
+      const axis = raw >= 0 ? raw + offset : args[0].ndim + raw;
       result = np.concatenate(args, axis);
     } else if (node.kind === "output") {
       result = args[0];
