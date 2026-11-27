@@ -7,6 +7,7 @@ import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { LiveReward } from "../components/LiveReward";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { TrainerPool, coreSummary, laneLimit, workerCount } from "../train/trainerPool";
+import { checkGraph } from "../train/graphCost";
 import type { EpisodeStats } from "../train/browserTrainer";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
 import type { RewardProgram } from "../reward/blocks";
@@ -130,6 +131,13 @@ export function Train() {
       if (!graphResponse.ok) throw new Error("could not load the graph");
       const graphBody = await graphResponse.json();
       const definition = graphBody.definition ?? graphBody;
+
+      /* Refuse before spawning anything. The estimate is arithmetic on the graph's shapes,
+         so nothing is allocated to find out - which is the point: a graph that would exhaust
+         the container must not be started to discover that it does. */
+      const verdict = checkGraph(definition, graphBody.board?.width ?? 20, graphBody.board?.height ?? 20, parallel);
+      if (!verdict.ok) throw new Error(verdict.reason ?? "this graph is too large to train");
+
       const saved = await fetchWeights(modelId).catch(() => null);
 
       // Dispose any previous pool before starting another: its workers still hold the

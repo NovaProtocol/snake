@@ -37,6 +37,23 @@ const RUNTIME_BASE_MB = 313;
 /** Weights, their gradients, and two Adam moments: four copies of every parameter. */
 const PARAM_FACTOR = 4;
 
+/**
+ * Memory a single training run may use, in MB.
+ *
+ * A cap on memory rather than on parameters, deliberately. Parameters are cheap - a million
+ * of them is 16 MB - while activations are what exhaust the container, and they depend on
+ * layer shapes, not on parameter count. Capping parameters would let a small graph with wide
+ * convolutions through and reject a large but harmless dense one.
+ *
+ * 1 GB leaves room under a 1.5 GB container for the interpreter, a second run in flight, and
+ * allocator fragmentation. Raise it only with a measurement of what the container actually
+ * allows.
+ */
+export const TRAINING_MEMORY_LIMIT_MB = 1000;
+
+/** One forward pass per frame at 60 fps, on the weakest client worth supporting. */
+export const INFERENCE_FLOP_LIMIT = 9_000_000;
+
 export interface GraphCost {
   /** Trainable parameters, matching what the server exports. */
   params: number;
@@ -111,4 +128,38 @@ export function estimateGraph(
     inferenceMb: RUNTIME_BASE_MB + weightsMb + (activationBytes) / 1e6,
     peakActivation,
   };
+}
+
+export interface CostVerdict {
+  ok: boolean;
+  cost: GraphCost;
+  /** Why it was refused, in the words of whichever limit it broke. */
+  reason: string | null;
+}
+
+/**
+ * Whether a graph may be trained at this batch size.
+ *
+ * Two separate limits because they fail differently. Exceeding the memory limit takes the
+ * server down and affects everyone on it; exceeding the flop limit only makes one user's
+ * browser stutter. Only the first is a refusal.
+ */
+export function checkGraph(
+  graph: GraphDef,
+  width: number,
+  height: number,
+  batch: number,
+): CostVerdict {
+  const cost = estimateGraph(graph, width, height, batch);
+  if (cost.memoryMb > TRAINING_MEMORY_LIMIT_MB) {
+    return {
+      ok: false,
+      cost,
+      reason:
+        `this graph needs about ${Math.round(cost.memoryMb)} MB to train at batch ${batch}, ` +
+        `over the ${TRAINING_MEMORY_LIMIT_MB} MB limit. Narrow the convolutions, reduce the ` +
+        `batch size, or use dense layers instead of wide ones.`,
+    };
+  }
+  return { ok: true, cost, reason: null };
 }
