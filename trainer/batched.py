@@ -62,6 +62,10 @@ class BatchStats:
 class BatchedTrainer:
     """Policy gradient over `batch` arenas, updated every `batch_size` ticks."""
 
+    # Observations per backward pass. 2048 keeps a chunk's activations in tens of megabytes;
+    # larger trades memory for nothing, since the gradient is accumulated either way.
+    LEARN_CHUNK = 2048
+
     def __init__(
         self,
         module: torch.nn.Module,
@@ -296,17 +300,30 @@ class BatchedTrainer:
         if not flat:
             return
 
-        observations = [row[0] for row in flat]
-        chosen = torch.tensor([row[1] for row in flat], dtype=torch.long)
-        advantages = torch.tensor([row[2] for row in flat], dtype=torch.float32)
-
         self.optimiser.zero_grad(set_to_none=True)
-        logits = self._forward(observations)
-        log_probs = F.log_softmax(logits, dim=1)
-        picked = log_probs.gather(1, chosen.unsqueeze(1)).squeeze(1)
-        entropy = -(log_probs.exp() * log_probs).sum(dim=1).mean()
-        loss = -(picked * advantages).mean() - self.entropy_beta * entropy
-        loss.backward()
+
+        # Update in chunks rather than one pass over the whole batch.
+        #
+        # At 1024 arenas and 20 ticks a batch holds 20,480 observations, and stacking them
+        # all at once - each 1,220 floats, with autograd keeping every intermediate - peaked
+        # at 6.7 GB against a 3 GB container, which is what kept killing the worker. Chunking
+        # keeps the peak flat: gradients accumulate across chunks, so the update is the same
+        # and only one chunk's activations are alive at a time.
+        for start in range(0, len(flat), self.LEARN_CHUNK):
+            chunk = flat[start : start + self.LEARN_CHUNK]
+            observations = [row[0] for row in chunk]
+            chosen = torch.tensor([row[1] for row in chunk], dtype=torch.long)
+            advantages = torch.tensor([row[2] for row in chunk], dtype=torch.float32)
+
+            logits = self._forward(observations)
+            log_probs = F.log_softmax(logits, dim=1)
+            picked = log_probs.gather(1, chosen.unsqueeze(1)).squeeze(1)
+            entropy = -(log_probs.exp() * log_probs).sum(dim=1).mean()
+            # Scaled by the chunk's share so the summed gradient matches one whole-batch pass.
+            share = len(chunk) / len(flat)
+            loss = (-(picked * advantages).mean() - self.entropy_beta * entropy) * share
+            loss.backward()
+
         torch.nn.utils.clip_grad_norm_(self.module.parameters(), 1.0)
         self.optimiser.step()
 

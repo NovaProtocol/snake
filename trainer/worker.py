@@ -351,6 +351,15 @@ async def claim_loop(stop: asyncio.Event) -> None:
     """
     while not stop.is_set():
         try:
+            # Recover orphans before claiming: a job whose worker vanished must not hold its
+            # owner's place in the line forever.
+            async with session_factory()() as db:
+                from shared.queue import reclaim_stale
+
+                recovered = await reclaim_stale(db)
+                if recovered:
+                    log.info("reclaimed %s orphaned job(s)", recovered)
+
             if await claim_compile(stop):
                 continue
             if await claim_training(stop):

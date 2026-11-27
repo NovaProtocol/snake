@@ -20,6 +20,7 @@ Nothing here trains. It decides, and it records; the worker runs what it is give
 
 from __future__ import annotations
 
+import datetime as dt
 from datetime import datetime
 
 from sqlalchemy import func, select
@@ -125,6 +126,54 @@ async def submit(
     await db.commit()
     await db.refresh(job)
     return job
+
+
+# A job that has not advanced in this long is treated as orphaned. The worker writes after
+# every batch, so silence for longer than a few batches means the process that owned it is
+# gone - and a row stuck on "running" blocks its owner from ever queuing again.
+STALE_AFTER_SECONDS = 900
+
+
+async def reclaim_stale(db: AsyncSession) -> int:
+    """Return orphaned running jobs to the queue.
+
+    A worker that is killed - OOM, a redeploy, a crash - leaves its job marked running with
+    nobody holding it. Without this, that job blocks its owner's slot forever and the queue
+    slowly fills with ghosts. `queued` is safe because claiming is idempotent and the work is
+    deterministic from the saved weights.
+    """
+    cutoff = utcnow() - dt.timedelta(seconds=STALE_AFTER_SECONDS)
+    rows = (
+        await db.execute(
+            select(TrainingJob).where(
+                TrainingJob.status == "running", TrainingJob.date_started.is_not(None)
+            )
+        )
+    ).scalars().all()
+
+    recovered = 0
+    for row in rows:
+        started = row.date_started
+        # A job that has written a batch recently is alive, whatever its start time.
+        last = started
+        metrics = row.metrics or {}
+        console = metrics.get("console") or []
+        if console:
+            try:
+                last = dt.datetime.fromisoformat(console[-1]["at"])
+            except (KeyError, ValueError):
+                last = started
+        if last is None or last > cutoff:
+            continue
+        row.status = "queued"
+        row.date_started = None
+        row.cancel_requested = False
+        append_console(row, "reclaimed after the worker stopped responding")
+        recovered += 1
+
+    if recovered:
+        await db.commit()
+    return recovered
 
 
 async def claim_next(db: AsyncSession) -> TrainingJob | None:
