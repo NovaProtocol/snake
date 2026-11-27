@@ -9,6 +9,7 @@
    inline, in red, under the box. */
 
 import { useEffect, useState } from "react";
+import { NAME_RE, programSlug, sameProgramName } from "../reward/naming";
 
 export interface SaveDialogProps {
   open: boolean;
@@ -29,13 +30,6 @@ export interface SaveDialogProps {
     visibility: "public" | "private";
     tags: string[];
   }) => void;
-}
-
-/** Letters, digits, space, dot, dash, underscore. Mirrors the server's rule. */
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$/;
-
-function slugify(raw: string): string {
-  return raw.trim().replace(/\s+/g, "-");
 }
 
 export function SaveDialog({
@@ -65,7 +59,7 @@ export function SaveDialog({
     setTaken(false);
   }, [open, initialName, initialVisibility, initialTags.join(",")]);
 
-  const slug = slugify(name);
+  const slug = programSlug(name);
   const valid = NAME_RE.test(slug);
 
   /* Check the name as it is typed, but only once it is valid: a half-typed name is not a
@@ -83,7 +77,7 @@ export function SaveDialog({
         .then((response) => (response.ok ? response.json() : null))
         .then((body) => {
           // Only a *different* program is a problem; saving over your own is how you update.
-          if (body && body.exists && body.name?.toLowerCase() !== initialName.toLowerCase()) {
+          if (body && body.exists && !sameProgramName(body.name, initialName)) {
             setTaken(true);
           } else {
             setTaken(false);

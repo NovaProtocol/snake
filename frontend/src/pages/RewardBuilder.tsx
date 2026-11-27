@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth";
 import { SaveDialog } from "../components/SaveDialog";
+import { sameProgramName } from "../reward/naming";
 import { GraphShell } from "../components/GraphShell";
 import {
   Handle,
@@ -437,8 +438,10 @@ function RewardBuilderInner() {
       if (fatal.length) throw new Error(fatal[0].message);
       const body = { ...current, ...dialog };
 
-      const sameName =
-        program != null && program.name.toLowerCase() === dialog.name.toLowerCase();
+      /* Compared through the shared rule, not raw strings. Stored names can predate the
+         no-spaces rule ("Early game"), so a raw comparison made saving over your own
+         program look like a new one and created a duplicate. */
+      const sameName = program != null && sameProgramName(program.name, dialog.name);
 
       if (programId != null && sameName) {
         const response = await fetch(`/api/reward-programs/${programId}`, {

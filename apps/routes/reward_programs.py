@@ -254,7 +254,7 @@ def _summary(
         "id": row.id,
         "model_id": row.model_id,
         "name": row.name,
-        "qualified": f"{owner}/{row.name}" if owner else row.name,
+        "qualified": f"{owner}/{clean_name(row.name)}" if owner else clean_name(row.name),
         "owner": owner,
         "visibility": row.visibility,
         "description": row.description,
@@ -294,16 +294,20 @@ async def _totals(db: AsyncSession, program_ids: list[int]) -> dict[int, dict[st
     }
 
 
-NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$")
+NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 
 
-def _clean_name(raw: str) -> str:
-    """A save name: letters, digits, space, dot, dash, underscore.
+def clean_name(raw: str) -> str:
+    """The canonical stored form of a program name.
 
-    Rejected rather than silently rewritten, so a name the user typed and the name stored
-    cannot drift apart. Spaces become dashes, which is the only normalisation applied.
+    There is exactly one rule, and `frontend/src/reward/naming.ts` implements the same one.
+    When the two disagreed, saving over your own program looked like a new name and created
+    a duplicate row - the seeded "Early game" plus a new "Early-game". Names in the old
+    form are converted the first time they are saved rather than rejected, so the library
+    converges without a migration.
     """
-    name = (raw or "").strip().replace(" ", "-")
+    name = re.sub(r"\s+", "-", (raw or "").strip())
+    name = re.sub(r"[^A-Za-z0-9._-]", "", name)
     if not NAME_PATTERN.match(name):
         raise HTTPException(
             status_code=422,
@@ -329,16 +333,22 @@ async def check_name(
     Names are per-owner: `admin/early-game` and `someone/early-game` are different
     programs, so a collision is only a collision within one account.
     """
-    cleaned = _clean_name(name)
-    exists = (
+    cleaned = clean_name(name)
+    # Compared in Python rather than SQL: rows written before the no-spaces rule still hold
+    # "Early game", and SQL cannot slugify on the fly. An owner has few programs, so reading
+    # their names is cheaper than the wrong answer.
+    rows = (
         await db.execute(
-            select(RewardProgramRow.id).where(
-                RewardProgramRow.owner_id == user.id,
-                func.lower(RewardProgramRow.name) == cleaned.lower(),
+            select(RewardProgramRow.id, RewardProgramRow.name).where(
+                RewardProgramRow.owner_id == user.id
             )
         )
-    ).scalar_one_or_none()
-    return {"name": cleaned, "exists": exists is not None, "id": exists}
+    ).all()
+    hit = next(
+        (row_id for row_id, existing in rows if clean_name(existing).lower() == cleaned.lower()),
+        None,
+    )
+    return {"name": cleaned, "exists": hit is not None, "id": hit}
 
 
 @router.post("/reward-programs", status_code=201)
@@ -354,16 +364,19 @@ async def create_program(
     several may share a model_id.
     """
     _check(payload.program)
-    name = _clean_name(payload.program.name)
+    name = clean_name(payload.program.name)
 
-    taken = (
+    mine = (
         await db.execute(
-            select(RewardProgramRow.id).where(
-                RewardProgramRow.owner_id == user.id,
-                func.lower(RewardProgramRow.name) == name.lower(),
+            select(RewardProgramRow.id, RewardProgramRow.name).where(
+                RewardProgramRow.owner_id == user.id
             )
         )
-    ).scalar_one_or_none()
+    ).all()
+    taken = next(
+        (row_id for row_id, existing in mine if clean_name(existing).lower() == name.lower()),
+        None,
+    )
     if taken is not None:
         raise HTTPException(
             status_code=409,
@@ -624,7 +637,7 @@ async def update_program(
     require_owner(row.owner_id, user, "program")
 
     _check(payload.program)
-    row.name = _clean_name(payload.program.name)
+    row.name = clean_name(payload.program.name)
     row.visibility = payload.program.visibility
     row.description = payload.program.description
     row.blocks = payload.program.blocks

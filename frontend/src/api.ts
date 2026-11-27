@@ -128,6 +128,8 @@ export interface GraphDefinition {
     kind: string;
     input?: string;
     config?: Record<string, unknown>;
+    /** Where the user put it. Absent on an older definition or a fresh build. */
+    position?: { x: number; y: number };
   }>;
   edges: Array<{ from: string; to: string; slot?: number }>;
 }

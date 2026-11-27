@@ -126,7 +126,7 @@ function toFlow(definition: GraphDefinition): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = definition.nodes.map((node) => ({
     id: node.id,
     type: "snake",
-    position: positions.get(node.id) ?? { x: 40, y: 40 },
+    position: node.position ?? positions.get(node.id) ?? { x: 40, y: 40 },
     data: {
       kind: node.kind,
       input: node.input,
@@ -167,6 +167,9 @@ function toDefinition(nodes: Node[], edges: Edge[]): GraphDefinition {
         kind: data.kind,
         ...(data.input ? { input: data.input } : {}),
         config: data.config,
+        // Saved so the canvas comes back exactly as it was left. Without this every
+        // reload re-derived the layout and threw away every block the user positioned.
+        position: { x: Math.round(node.position.x), y: Math.round(node.position.y) },
       };
     }),
     edges: definitionEdges,
