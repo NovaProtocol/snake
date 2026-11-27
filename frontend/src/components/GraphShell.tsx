@@ -28,6 +28,7 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import { CANVAS_PROPS } from "../graphKit/editing";
+import { ScrollArea } from "./ScrollArea";
 import { dropPosition, readDrop, usePaletteDrag } from "../graphKit/drag";
 
 export interface GraphShellProps {
@@ -108,7 +109,9 @@ function GraphShellInnerImpl({
 
   return (
     <div className="graph-shell">
-      <aside className="panel node-palette graph-column">{palette}</aside>
+      <aside className="panel node-palette graph-column">
+        <ScrollArea>{palette}</ScrollArea>
+      </aside>
 
       <div className="graph-canvas">
         <ReactFlow
@@ -148,7 +151,9 @@ function GraphShellInnerImpl({
         </ReactFlow>
       </div>
 
-      <aside className="panel graph-column">{inspector}</aside>
+      <aside className="panel graph-column">
+        <ScrollArea>{inspector}</ScrollArea>
+      </aside>
     </div>
   );
 }

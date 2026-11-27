@@ -418,18 +418,61 @@ th.num {
 /* The palette and the inspector are their own scrolling columns, each as tall as the
    canvas. Scrolling them must never move the page. */
 .graph-column {
-  overflow-y: auto;
-  overflow-x: hidden;
+  /* The scrolling is done by ScrollArea inside this box, so the column itself must clip
+     rather than scroll - two nested scrollers would fight and the thumb would be wrong. */
+  overflow: hidden;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  /* Room for the scrollbar so the last button is not flush against it. */
-  padding-right: 0.15rem;
+}
+
+/* Contents of a scrolling column: the gap that used to come from the column being a flex
+   container now belongs here, since ScrollArea inserts a wrapper. */
+.graph-column .scroll-area > div > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-right: 0.35rem;
 }
 
 .graph-column > .panel {
   margin-bottom: 0;
+}
+
+/* Overlay scrollbars, drawn by ScrollArea.
+
+   The native bar is a permanent bright stripe beside a dark palette. This is a thin thumb
+   that fades in while the region is being scrolled or hovered and fades out when it is not,
+   which is the editor convention. ScrollArea sets scrollbar-width: none on the scroller;
+   this draws the replacement. */
+.scroll-area {
+  position: relative;
+  min-height: 0;
+  height: 100%;
+}
+
+.scroll-area > div::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.scroll-thumb {
+  background: var(--line-strong);
+  border-radius: 4px;
+  cursor: grab;
+  transition: background 140ms ease;
+}
+
+.scroll-thumb:hover,
+.scroll-thumb:active {
+  background: var(--muted);
+  cursor: grabbing;
+}
+
+/* Firefox and anything else that honours it. */
+.scroll-area .scroll-rail {
+  scrollbar-color: transparent transparent;
 }
 
 .graph-node {
