@@ -1,0 +1,190 @@
+"""Run one queued training job: load the state, train in batches, write it back.
+
+The weights live in the format both trainers read, so a run can start in the browser,
+continue on the server, and go back - the format is the contract, not the trainer.
+
+Training itself is synchronous CPU work and holds the machine for the length of a batch, so
+the async parts are wrapped around it: read the job, train a batch, write the result, and let
+the event loop go between batches. That is also where cancellation is noticed, which is why
+a queued job can be stopped within one batch rather than at the end.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from shared.artifacts import state_path_for
+from shared.config import get_config
+from shared.models import ModelGraph, ModelVersion, TrainingJob, utcnow
+from shared.queue import append_console, append_history, finish
+from trainer.batched import BatchedTrainer
+from trainer.export import save_state
+from trainer.to_torch import build
+from trainer.worker import model_dir
+
+log = logging.getLogger("trainer")
+
+# Ticks per environment in one batch. Twenty is short enough that the console shows movement
+# within seconds and long enough that the fixed cost of an update is spread over real work.
+TICKS_PER_BATCH = 20
+
+
+def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
+    """Restore whatever was saved, keeping the overlap for a resized layer."""
+    report: dict[str, Any] = {"restored": 0, "resized": 0, "missing": 0, "unexpected": 0}
+    if not artifact.exists():
+        return report
+
+    try:
+        state = torch.load(artifact, map_location="cpu", weights_only=True)
+    except Exception:  # noqa: BLE001 - an unreadable file must not stop the job
+        log.warning("could not read %s; starting from initial weights", artifact)
+        return report
+
+    # `save_state` writes a torch state_dict under this key - the format the compile step
+    # and the promotion benchmark already use, so a browser run and a server run share it.
+    tensors = state.get("state_dict") if isinstance(state, dict) else None
+    if not tensors:
+        return report
+
+    own = dict(module.state_dict())
+    loaded: dict[str, torch.Tensor] = {}
+    for name, value in tensors.items():
+        target = own.get(name)
+        if target is None:
+            report["unexpected"] += 1
+            continue
+        source = torch.as_tensor(value)
+        if source.shape == target.shape:
+            loaded[name] = source
+            report["restored"] += 1
+            continue
+        # Resized: copy the overlap and leave the rest at its initial value, so a widened
+        # layer keeps what it learned instead of restarting.
+        merged = target.clone()
+        slices = tuple(slice(0, min(a, b)) for a, b in zip(target.shape, source.shape))
+        merged[slices] = source[slices]
+        loaded[name] = merged
+        report["resized"] += 1
+
+    missing, _unexpected = module.load_state_dict(loaded, strict=False)
+    report["missing"] = len(missing or [])
+    return report
+
+
+async def run_job(db: AsyncSession, job: TrainingJob) -> None:
+    """Train one job to completion, writing progress as it goes."""
+    graph_row = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == job.model_id))
+    ).scalars().first()
+    if graph_row is None:
+        await finish(db, job, status="failed", error="this model has no graph to train")
+        return
+
+    definition = graph_row.public_definition or graph_row.definition
+    width, height = graph_row.board_w, graph_row.board_h
+
+    # Versus holds two snakes per environment, so its slot count is halved to keep the total
+    # number of snakes - and therefore the memory and the flops - the same as solo.
+    per_slot = 2 if job.mode == "versus" else 1
+    batch = max(1, job.batch_size // per_slot)
+
+    module, _ids, _names = build(definition, width, height)
+    # The same path the compile step uses, so a run continues from the state that was
+    # compiled and the next compile picks up what this run learned.
+    # The compiled artifact, not the state file. `state_path_for` swaps the suffix, so it
+    # takes this and returns the `.state.pt` beside it; passing a state path made it append a
+    # second suffix and write `model.state.state.pt`.
+    artifact = model_dir(get_config().data_dir, job.model_id) / "training" / "model.onnx"
+    state_file = state_path_for(artifact)
+    loaded = load_weights(module, state_file)
+
+    started = time.perf_counter()
+    append_console(
+        job,
+        f"starting job {job.id}: {job.batches} batches of {job.batch_size} "
+        f"{'snakes (' + str(batch) + ' arenas)' if per_slot == 2 else 'arenas'}, "
+        f"{loaded['restored']} tensors restored",
+    )
+    await db.commit()
+
+    trainer = BatchedTrainer(
+        module,
+        program=job.program or {},
+        width=width,
+        height=height,
+        batch=batch,
+        mode=job.mode,
+        learning_rate=3e-4,
+    )
+    trainer.reset()
+
+    for index in range(job.batches_done, job.batches):
+        await db.refresh(job)
+        if job.cancel_requested:
+            append_console(job, f"cancelled at batch {job.batches_done} of {job.batches}")
+            await finish(db, job, status="cancelled")
+            return
+
+        # The synchronous work: this is the only part that occupies the CPU.
+        stats = trainer.train_batch(ticks=TICKS_PER_BATCH)
+
+        job.batches_done = index + 1
+        elapsed = time.perf_counter() - started
+        append_history(
+            job,
+            {
+                "batch": job.batches_done,
+                "length": round(stats.mean_length, 2),
+                "min_length": stats.min_length,
+                "max_length": stats.max_length,
+                "episodes": stats.episodes,
+                "ticks": stats.ticks,
+                "food": stats.food,
+                "eps": round(job.batches_done / elapsed, 3) if elapsed > 0 else 0,
+            },
+        )
+        append_console(
+            job,
+            f"batch {job.batches_done} of {job.batches}: "
+            f"length min {stats.min_length} avg {stats.mean_length:.1f} "
+            f"max {stats.max_length}, {stats.episodes} episodes ended",
+        )
+        await db.commit()
+
+    save_state(
+        module,
+        artifact,
+        {
+            "episodes": trainer.episode,
+            "batches": job.batches,
+            "batch_size": batch,
+            "source": "server",
+            "updated": utcnow().isoformat(),
+        },
+    )
+
+    elapsed = time.perf_counter() - started
+    append_console(
+        job,
+        f"finished {job.batches} batches in {elapsed:.0f}s "
+        f"({job.batches / max(elapsed, 1e-9):.2f} batches/s)",
+    )
+    job.metrics = {
+        **(job.metrics or {}),
+        "summary": {
+            "batches": job.batches,
+            "seconds": round(elapsed, 1),
+            "episodes": trainer.episode,
+            "batch_size": batch,
+            "loaded": loaded,
+        },
+    }
+    await finish(db, job, status="done")

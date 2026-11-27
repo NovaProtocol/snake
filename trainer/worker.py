@@ -36,6 +36,12 @@ from shared.artifacts import state_path_for
 from trainer.export import export, load_state, save_state
 from trainer.to_torch import build
 
+async def finish_job(db, job, *, status: str, error: str | None = None) -> None:
+    from shared.queue import finish
+
+    await finish(db, job, status=status, error=error)
+
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s worker %(levelname)s %(message)s")
 log = logging.getLogger("trainer")
 
@@ -307,18 +313,38 @@ async def claim_compile(stop: asyncio.Event) -> bool:
         return True
 
 
-async def claim_loop(stop: asyncio.Event) -> None:
-    """Serve compile requests.
+async def claim_training(stop: asyncio.Event) -> bool:
+    """Run one queued training job to completion, if a slot is free."""
+    from shared.queue import claim_next
+    from trainer.jobs import run_job
 
-    The worker used to claim training jobs and run the optimization loop here. Training is
-    the client's job now, so this loop only compiles: it turns stored weights into the ONNX
-    artifact the promotion benchmark loads.
+    async with session_factory()() as db:
+        job = await claim_next(db)
+        if job is None:
+            return False
+        log.info("training job %s: %s batches of %s", job.id, job.batches, job.batch_size)
+        try:
+            await run_job(db, job)
+        except Exception as caught:  # noqa: BLE001 - one bad job must not stop the queue
+            log.exception("training job %s failed", job.id)
+            await db.rollback()
+            await finish_job(db, job, status="failed", error=str(caught)[:500])
+        return True
+
+
+async def claim_loop(stop: asyncio.Event) -> None:
+    """Serve compile requests and training jobs.
+
+    Compiling publishes a model; training runs a queued job. Compiling first, because it is
+    short and it is what makes a trained model playable.
     """
     while not stop.is_set():
         try:
             if await claim_compile(stop):
                 continue
-        except Exception:  # noqa: BLE001 - a bad graph must not kill the worker
+            if await claim_training(stop):
+                continue
+        except Exception:  # noqa: BLE001 - a bad job must not kill the worker
             log.exception("worker loop error")
         try:
             await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)

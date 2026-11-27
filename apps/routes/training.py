@@ -14,10 +14,30 @@ from shared.models import Model, ModelVersion, TrainingJob, User
 router = APIRouter(prefix="/api/training", tags=["training"])
 
 
-# Training runs in the browser now. These endpoints therefore only read history: there is
-# no queue to join, nothing to start, and no live stream to follow. They are kept so the
-# training page can show what previous runs produced and so an existing job row stays
-# inspectable.
+# Training happens in two places and both write the same weight format, so a run can start in
+# the browser and continue on the server. These routes own the server queue: submit, watch,
+# cancel. The queue rules themselves live in `shared/queue.py` so the worker and the API
+# cannot disagree about who runs when.
+
+from pydantic import BaseModel, Field
+
+from shared.queue import (
+    MAX_CONCURRENT,
+    queue_position,
+    request_cancel,
+    submit,
+)
+
+
+class TrainSubmit(BaseModel):
+    """A request to train on the server."""
+
+    # Already compiled by the browser, so the server needs no block-graph implementation.
+    program: dict[str, Any]
+    batches: int = Field(default=20, ge=1, le=2000)
+    batch_size: int = Field(default=1024, ge=64, le=1024)
+    mode: str = Field(default="solo", pattern="^(solo|versus)$")
+    opponent_model_id: int | None = None
 
 
 @router.get("/jobs")
@@ -55,17 +75,95 @@ async def get_job(
     if row is None:
         raise HTTPException(status_code=404, detail="Job not found")
     require_owner(row.owner_id, user, "job")
+    from shared.queue import progress
+
+    return {**(await progress(db, row)), "model_id": row.model_id}
+
+
+@router.post("/models/{model_id}/queue", status_code=201)
+async def queue_training(
+    model_id: int,
+    payload: TrainSubmit,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Join the training queue for this model.
+
+    The reward program arrives already compiled, so nothing here needs to understand block
+    graphs. Only the model's owner may queue it, since a run overwrites the training state.
+    """
+    model = await db.get(Model, model_id)
+    if model is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+    require_owner(model.owner_id, user, "model")
+
+    if not payload.program.get("ops"):
+        raise HTTPException(
+            status_code=422,
+            detail="the reward program is empty or did not compile",
+        )
+
+    try:
+        job = await submit(
+            db,
+            user=user,
+            model_id=model_id,
+            program=payload.program,
+            batches=payload.batches,
+            batch_size=payload.batch_size,
+            mode=payload.mode,
+            opponent_model_id=payload.opponent_model_id,
+        )
+    except ValueError as caught:
+        raise HTTPException(status_code=409, detail=str(caught)) from caught
+
+    from shared.queue import progress
+
+    return {**(await progress(db, job)), "model_id": job.model_id}
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(
+    job_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Leave the queue, or stop a running job.
+
+    Sets a flag rather than deleting the row: the worker may be mid-batch, and a row that
+    vanished underneath it would leave it writing to nothing.
+    """
+    row = await db.get(TrainingJob, job_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    require_owner(row.owner_id, user, "job")
+    await request_cancel(db, row)
+    from shared.queue import progress
+
+    return await progress(db, row)
+
+
+@router.get("/queue")
+async def queue_state(
+    user: User = Depends(require_user), db: AsyncSession = Depends(get_db)
+):
+    """The line as this user sees it: their job, its place, and how many others are waiting."""
+    rows = (
+        await db.execute(
+            select(TrainingJob)
+            .where(TrainingJob.status.in_(("queued", "running")))
+            .order_by(TrainingJob.queue_seq)
+        )
+    ).scalars().all()
+
+    mine = next((row for row in rows if row.owner_id == user.id), None)
+    from shared.queue import progress
+
     return {
-        "id": row.id,
-        "model_id": row.model_id,
-        "mode": row.mode,
-        "status": row.status,
-        "episodes": row.episodes,
-        "episodes_done": row.episodes_done,
-        "metrics": row.metrics,
-        "opponent_kind": row.opponent_kind,
-        "opponent_model_id": row.opponent_model_id,
-        "error": row.error,
+        "concurrent": MAX_CONCURRENT,
+        "waiting": sum(1 for row in rows if row.status == "queued"),
+        "running": sum(1 for row in rows if row.status == "running"),
+        "mine": (await progress(db, mine)) if mine else None,
     }
 
 

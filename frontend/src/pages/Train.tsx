@@ -4,9 +4,9 @@ import { api, type ModelSummary } from "../api";
 import { Board, laneHue } from "../components/Board";
 import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
-import { LiveReward } from "../components/LiveReward";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
-import { TrainerPool, coreSummary, laneLimit, workerCount } from "../train/trainerPool";
+import { TrainerPool, workerCount } from "../train/trainerPool";
+import { ServerTraining } from "../components/ServerTraining";
 import { checkGraph } from "../train/graphCost";
 import type { EpisodeStats } from "../train/browserTrainer";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
@@ -34,17 +34,9 @@ export function Train() {
   const [episodesDone, setEpisodesDone] = useState(0);
   // Training-only diagnostic: how fast this machine simulates ticks. Never sent anywhere.
   const [tps, setTps] = useState(0);
-  /* One reward series per lane. Merging them would interleave ticks from different boards,
-     so every sample would look like a new episode and the separators became a smear. */
-  const laneRewards = useRef(new Map<number, Array<{ reward: number; episode: number }>>());
-  const [tickRewards, setTickRewards] = useState<
-    Array<{ index: number; samples: Array<{ reward: number; episode: number }> }>
-  >([]);
   const [logs, setLogs] = useState<Array<{ tick: number; message: string }>>([]);
   const [programName, setProgramName] = useState<string | null>(null);
   const program = useRef<RewardProgram | null>(null);
-  // Programs can be scheduled across a run: n episodes of one, then the rest under another.
-  const [schedule, setSchedule] = useState<Array<{ program: RewardProgram | null; name: string; episodes: number }>>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerTarget, setPickerTarget] = useState<number | "single">("single");
   const [history, setHistory] = useState<
@@ -57,7 +49,11 @@ export function Train() {
   const laneFrames = useRef(new Map<number, ArenaState>());
   const [lanes, setLanes] = useState<Array<{ index: number; arena: ArenaState }>>([]);
   const [hiddenLanes, setHiddenLanes] = useState<Set<number>>(new Set());
-  const [parallel, setParallel] = useState(() => workerCount());
+  /* Every core is used: the pool sizes itself. The old Parallel field was a second knob
+     that could only make it worse. */
+  const [parallel] = useState(() => workerCount());
+  /** Which trainer the page is showing. Both exist; only one is on screen at a time. */
+  const [where, setWhere] = useState<"browser" | "server">("browser");
   const [recording, setRecording] = useState<import("../train/recorder.ts").Recording | null>(null);
 
   const trainer = useRef<TrainerPool | null>(null);
@@ -163,10 +159,6 @@ export function Train() {
         resume: saved?.optimizer ?? undefined,
         seed: Math.floor(Math.random() * 100000),
         program: program.current ?? undefined,
-        schedule:
-          schedule.length > 0
-            ? schedule.map((stage) => ({ program: stage.program, episodes: stage.episodes }))
-            : undefined,
         onFrame: (current, episode, ticks, lane) => {
           laneFrames.current.set(lane, current as ArenaState);
           // The episode number comes from this worker. Reading it from this page's state
@@ -183,14 +175,7 @@ export function Train() {
              when they were only slightly ahead. */
           if (elapsed > 0.5) setTps(pool.ticks / elapsed / Math.max(1, parallel));
         },
-        onReward: (reward, _tick, episode, lane) => {
-          // One buffer per lane, each a little longer than the graph draws so the visible
-          // cap stays the graph's business rather than a second hidden one here.
-          const buffer = laneRewards.current.get(lane) ?? [];
-          buffer.push({ reward, episode });
-          if (buffer.length > 400) buffer.splice(0, buffer.length - 400);
-          laneRewards.current.set(lane, buffer);
-        },
+
         onLog: (tick, message) => {
           setLogs((current) => [...current.slice(-500), { tick, message }]);
         },
@@ -232,14 +217,7 @@ export function Train() {
           .sort((a, b) => a[0] - b[0])
           .map(([index, frame]) => ({ index, arena: frame }));
         setLanes(latest);
-        setTickRewards(
-          [...laneRewards.current.entries()]
-            .sort((a, b) => a[0] - b[0])
-            .map(([index, samples]) => ({ index, samples: [...samples] })),
-        );
       }, 100);
-      laneRewards.current.clear();
-      setTickRewards([]);
       setLogs([]);
       stopped.current = false;
       setRunning(true);
@@ -320,11 +298,8 @@ export function Train() {
       setRecording(null);
       setTps(0);
       laneFrames.current.clear();
-      laneRewards.current.clear();
       setLanes([]);
-      setTickRewards([]);
-      // The live graph and log describe weights that were just thrown away.
-      setTickRewards([]);
+      // The log describes weights that were just thrown away.
       setLogs([]);
       await series.clear();
       setStatus("weights reset - the next session starts from scratch");
@@ -414,16 +389,39 @@ export function Train() {
       <div className="row row--between">
         <div>
           <h1>{model?.name ?? "Train"}</h1>
-
         </div>
         <span className="badge">{model?.training?.status ?? "no state"}</span>
       </div>
 
+      {/* One page, two places to run. The browser is for trying a reward program out before
+          committing to the queue; the server is the one that actually trains at scale. Both
+          write the same weights, so either can continue the other's run. */}
+      <div className="row" style={{ gap: "0.35rem", marginBottom: "0.75rem" }}>
+        {(["browser", "server"] as const).map((option) => (
+          <button
+            key={option}
+            className={where === option ? "primary" : undefined}
+            onClick={() => setWhere(option)}
+            title={
+              option === "browser"
+                ? "Quick test of your reward program, on this machine"
+                : "Queued training at 1024 arenas per batch"
+            }
+          >
+            {option === "browser" ? "Test in browser" : "Train on server"}
+          </button>
+        ))}
+      </div>
+
       {error && <div className="error">{error}</div>}
 
-      <div className="grid grid--two">
+      {where === "server" ? (
+        <ServerTraining modelId={modelId} program={program.current} disabled={!program.current} />
+      ) : null}
+
+      <div className="grid grid--two" style={{ display: where === "server" ? "none" : undefined }}>
         <section className="panel">
-          <h2>Train in this browser</h2>
+          <h2>Test in this browser</h2>
           <div className="row" style={{ marginBottom: "0.75rem" }}>
             <label className="field">
               Mode
@@ -460,24 +458,6 @@ export function Train() {
                 disabled={running || untilStopped}
                 onChange={(event) => setEpisodes(Number(event.target.value))}
                 style={untilStopped ? { opacity: 0.5 } : undefined}
-              />
-            </label>
-            <label
-              className="field"
-              title={`${coreSummary()}. One lane per physical core by default.`}
-            >
-              Parallel
-              <input
-                type="number"
-                min={1}
-                max={laneLimit()}
-                value={parallel}
-                disabled={running}
-                onChange={(event) =>
-                  setParallel(
-                    Math.max(1, Math.min(laneLimit(), Number(event.target.value) || 1)),
-                  )
-                }
               />
             </label>
             <label className="field">
@@ -525,78 +505,6 @@ export function Train() {
             </button>
           </div>
 
-          {/* A run can change programs part-way: fifty episodes of an approach program,
-              then the rest under a survival one. */}
-          <div style={{ marginTop: "0.6rem" }}>
-            <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
-              <small className="muted">Schedule (optional)</small>
-              <button
-                className="small"
-                disabled={running}
-                onClick={() =>
-                  setSchedule((current) => [
-                    ...current,
-                    { program: null, name: "Choose a program", episodes: 50 },
-                  ])
-                }
-              >
-                Add stage
-              </button>
-            </div>
-            {schedule.length === 0 ? (
-              <p className="muted" style={{ fontSize: "0.7rem", margin: 0 }}>
-                One program for the whole run. Add a stage to switch part-way.
-              </p>
-            ) : (
-              <div className="schedule">
-                {schedule.map((stage, index) => (
-                  <div className="schedule-row" key={index}>
-                    <button
-                      className="schedule-row__name"
-                      disabled={running}
-                      style={{ textAlign: "left" }}
-                      onClick={() => {
-                        setPickerTarget(index);
-                        setPickerOpen(true);
-                      }}
-                      title="Change this stage's program"
-                    >
-                      {index + 1}. {stage.name}
-                    </button>
-                    <input
-                      type="number"
-                      min={0}
-                      value={stage.episodes}
-                      disabled={running}
-                      onChange={(event) =>
-                        setSchedule((current) =>
-                          current.map((item, position) =>
-                            position === index
-                              ? { ...item, episodes: Number(event.target.value) }
-                              : item,
-                          ),
-                        )
-                      }
-                      title="Episodes for this stage. 0 means all that remain."
-                    />
-                    <button
-                      className="small danger"
-                      disabled={running}
-                      onClick={() =>
-                        setSchedule((current) => current.filter((_, p) => p !== index))
-                      }
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
-                <p className="muted" style={{ fontSize: "0.68rem", margin: "0.2rem 0 0" }}>
-                  0 episodes runs everything that remains.
-                </p>
-              </div>
-            )}
-          </div>
-
           {status ? (
             <p className="muted" style={{ marginTop: "0.5rem", marginBottom: 0 }}>
               {status}
@@ -641,21 +549,9 @@ export function Train() {
             ) : null}
           </div>
 
-          {/* The reward for every tick of the episode in progress, so a bad signal is
-              visible while the run happens rather than after it. */}
           <div style={{ marginTop: "0.75rem" }}>
             <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
-              <h3 style={{ margin: 0, fontSize: "0.9rem" }}>Reward per tick</h3>
-              <span className="muted" style={{ fontSize: "0.7rem" }}>
-                current episode
-              </span>
-            </div>
-            <LiveReward lanes={tickRewards} running={running} />
-          </div>
-
-          <div style={{ marginTop: "0.75rem" }}>
-            <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
-              <h3 style={{ margin: 0, fontSize: "0.9rem" }}>Program log</h3>
+              <h3 style={{ margin: 0, fontSize: "0.9rem" }}>Console log</h3>
               <span className="muted" style={{ fontSize: "0.7rem" }}>
                 {logs.length} line{logs.length === 1 ? "" : "s"}
               </span>
@@ -775,29 +671,14 @@ export function Train() {
               blocks: full.blocks as RewardProgram["blocks"],
               edges: full.edges as RewardProgram["edges"],
             };
-            if (pickerTarget === "single") {
-              program.current = loaded;
-              setProgramName(loaded.name);
-            } else {
-              setSchedule((current) =>
-                current.map((stage, index) =>
-                  index === pickerTarget ? { ...stage, program: loaded, name: loaded.name } : stage,
-                ),
-              );
-            }
+            // One program per run now, so the picker always targets the single slot.
+            program.current = loaded;
+            setProgramName(loaded.name);
           };
           void apply();
           if (picked === null) {
-            if (pickerTarget === "single") {
-              program.current = null;
-              setProgramName(null);
-            } else {
-              setSchedule((current) =>
-                current.map((stage, index) =>
-                  index === pickerTarget ? { ...stage, program: null, name: "Choose a program" } : stage,
-                ),
-              );
-            }
+            program.current = null;
+            setProgramName(null);
           }
         }}
       />

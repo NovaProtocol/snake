@@ -234,6 +234,18 @@ class TrainingJob(Base):
     status: Mapped[str] = mapped_column(String(16), default="queued")
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str | None] = mapped_column(Text)
+    # The reward program, already compiled to opcodes by the browser. Stored rather than
+    # referenced so a job keeps the objective it was queued with even if the program is
+    # edited while it waits.
+    program: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Batches, not episodes: one batch is a fixed number of ticks across every arena.
+    batches: Mapped[int] = mapped_column(Integer, default=0)
+    batches_done: Mapped[int] = mapped_column(Integer, default=0)
+    batch_size: Mapped[int] = mapped_column(Integer, default=1024)
+    # Queue ordering. A job is queued, then running, then finished; `cancel_requested` lets a
+    # user leave the line without needing the worker's permission.
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    queue_seq: Mapped[int] = mapped_column(Integer, default=0, index=True)
     date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
     date_started: Mapped[dt.datetime | None] = mapped_column(DateTime)
     date_finished: Mapped[dt.datetime | None] = mapped_column(DateTime)

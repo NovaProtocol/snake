@@ -211,7 +211,23 @@ class BatchedTrainer:
                     stats.food += snake.food_eaten
                     stats.lengths.append(snake.length)
 
+                    # Replace it immediately. An arena left dead would sit idle for the
+                    # rest of the batch, which on a long batch is most of the work: the
+                    # first version spawned them once and never again, so a batch of 20
+                    # ticks ran 1024 arenas for 11 ticks and 1024 empty slots after.
+                    # The trajectory is closed here too, so its returns are correct.
+                    self.arenas[slot] = self._spawn(slot)
+                    self.last_ate[slot] = 0
+
         self._learn(rows)
+
+        # Every arena's length, not only the ones that ended. A batch where nothing died is a
+        # good batch, and reporting zero because no episode completed made a working run look
+        # broken on the chart.
+        for arena in self.arenas:
+            snake = arena.snakes[0]
+            if snake.alive:
+                stats.lengths.append(snake.length)
         return stats
 
     # -- the network -----------------------------------------------------------------

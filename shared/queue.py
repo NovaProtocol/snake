@@ -1,0 +1,226 @@
+"""The training queue.
+
+Server training is a shared resource: one container, a few cores, and a batch of 1024 that
+saturates them. So runs are queued rather than started on demand, and this module owns every
+rule about who runs when.
+
+The rules, in one place:
+
+- Exactly `MAX_CONCURRENT` jobs run at a time. More than that on four cores makes every job
+  slower without making any of them finish sooner.
+- One job per user at a time. A second queued run by the same person would not start sooner
+  and would block everyone behind them.
+- Order is arrival order, so position in the queue is honest and does not move.
+- A user may leave the queue at any time. Cancelling is a flag the worker reads, not
+  something that needs the worker's cooperation, because a job may be queued for a while
+  before anything looks at it.
+
+Nothing here trains. It decides, and it records; the worker runs what it is given.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from shared.models import TrainingJob, User, utcnow
+
+# Two runs at 1024 environments each is about all four cores can hold before they start
+# competing. Four was measured to be slower per job with no gain in throughput.
+MAX_CONCURRENT = 2
+# A person may have one job waiting. Queuing a second only lengthens everyone else's wait.
+MAX_QUEUED_PER_USER = 1
+
+
+def _alive(column) -> bool:
+    """Statuses that still occupy a place in the line."""
+    return column.in_(("queued", "running"))
+
+
+async def queue_position(db: AsyncSession, job: TrainingJob) -> dict[str, object]:
+    """Where this job is, and how many are ahead of it."""
+    if job.status == "running":
+        return {"state": "running", "ahead": 0, "total": 0}
+
+    ahead = (
+        await db.execute(
+            select(func.count())
+            .select_from(TrainingJob)
+            .where(
+                TrainingJob.status.in_(("queued", "running")),
+                TrainingJob.queue_seq < job.queue_seq,
+            )
+        )
+    ).scalar_one()
+
+    total = (
+        await db.execute(
+            select(func.count())
+            .select_from(TrainingJob)
+            .where(TrainingJob.status == "queued")
+        )
+    ).scalar_one()
+
+    # "Next" means nothing is running and this is the first in line, or it is first behind
+    # the running jobs. Either way it starts as soon as a slot frees.
+    running = (
+        await db.execute(
+            select(func.count())
+            .select_from(TrainingJob)
+            .where(TrainingJob.status == "running")
+        )
+    ).scalar_one()
+
+    state = "next" if ahead <= running else "queued"
+    return {"state": state, "ahead": ahead, "total": total}
+
+
+async def submit(
+    db: AsyncSession,
+    *,
+    user: User,
+    model_id: int,
+    program: dict,
+    batches: int,
+    batch_size: int,
+    mode: str = "solo",
+    opponent_model_id: int | None = None,
+) -> TrainingJob:
+    """Put a job at the back of the line, or raise if this user is already in it."""
+    waiting = (
+        await db.execute(
+            select(TrainingJob).where(
+                TrainingJob.owner_id == user.id,
+                _alive(TrainingJob.status),
+            )
+        )
+    ).scalars().first()
+    if waiting is not None:
+        raise ValueError(
+            f"you already have a job {waiting.status}: wait for it or cancel it first"
+        )
+
+    # Arrival order. The max of the column rather than a timestamp, so two requests in the
+    # same millisecond still order deterministically.
+    last = (
+        await db.execute(select(func.max(TrainingJob.queue_seq)))
+    ).scalar_one_or_none() or 0
+
+    job = TrainingJob(
+        model_id=model_id,
+        owner_id=user.id,
+        mode=mode,
+        opponent_model_id=opponent_model_id,
+        program=program,
+        batches=batches,
+        batches_done=0,
+        batch_size=batch_size,
+        status="queued",
+        queue_seq=last + 1,
+        metrics={},
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+    return job
+
+
+async def claim_next(db: AsyncSession) -> TrainingJob | None:
+    """The next job to run, if a slot is free. Marks it running."""
+    running = (
+        await db.execute(
+            select(func.count())
+            .select_from(TrainingJob)
+            .where(TrainingJob.status == "running")
+        )
+    ).scalar_one()
+    if running >= MAX_CONCURRENT:
+        return None
+
+    job = (
+        await db.execute(
+            select(TrainingJob)
+            .where(TrainingJob.status == "queued", TrainingJob.cancel_requested.is_(False))
+            .order_by(TrainingJob.queue_seq)
+            .limit(1)
+        )
+    ).scalars().first()
+    if job is None:
+        return None
+
+    job.status = "running"
+    job.date_started = utcnow()
+    await db.commit()
+    await db.refresh(job)
+    return job
+
+
+async def finish(
+    db: AsyncSession,
+    job: TrainingJob,
+    *,
+    status: str = "done",
+    error: str | None = None,
+) -> None:
+    job.status = status
+    job.error = error
+    job.date_finished = utcnow()
+    await db.commit()
+
+
+async def request_cancel(db: AsyncSession, job: TrainingJob) -> TrainingJob:
+    """Leave the queue, or stop a running job.
+
+    A flag rather than a delete: the worker holds this row and may be mid-batch, and a
+    vanished row would leave it writing to something that no longer exists. Queued jobs are
+    marked cancelled immediately since nothing is reading them.
+    """
+    job.cancel_requested = True
+    if job.status == "queued":
+        job.status = "cancelled"
+        job.date_finished = utcnow()
+    await db.commit()
+    await db.refresh(job)
+    return job
+
+
+async def progress(db: AsyncSession, job: TrainingJob) -> dict:
+    """Everything the training page polls for."""
+    place = await queue_position(db, job)
+    metrics = job.metrics or {}
+    return {
+        "id": job.id,
+        "status": job.status,
+        "mode": job.mode,
+        "batches": job.batches,
+        "batches_done": job.batches_done,
+        "batch_size": job.batch_size,
+        "error": job.error,
+        "cancel_requested": job.cancel_requested,
+        "queue": place,
+        "history": metrics.get("history") or [],
+        "console": metrics.get("console") or [],
+        "summary": metrics.get("summary") or {},
+        "date_started": job.date_started.isoformat() if job.date_started else None,
+        "date_finished": job.date_finished.isoformat() if job.date_finished else None,
+    }
+
+
+def append_console(job: TrainingJob, line: str) -> None:
+    """Add a console line, bounded so a long run cannot grow the row without limit."""
+    metrics = dict(job.metrics or {})
+    lines = list(metrics.get("console") or [])
+    lines.append({"at": datetime.utcnow().isoformat(timespec="seconds"), "line": line})
+    metrics["console"] = lines[-200:]
+    job.metrics = metrics
+
+
+def append_history(job: TrainingJob, point: dict) -> None:
+    """One entry per batch, bounded for the same reason."""
+    metrics = dict(job.metrics or {})
+    points = list(metrics.get("history") or [])
+    points.append(point)
+    metrics["history"] = points[-400:]
+    job.metrics = metrics
