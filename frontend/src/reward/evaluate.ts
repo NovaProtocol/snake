@@ -248,6 +248,28 @@ const asNumber = (value: Value | undefined): number =>
 const asBool = (value: Value | undefined): boolean =>
   typeof value === "boolean" ? value : typeof value === "number" ? value !== 0 : false;
 
+/**
+ * What a Path block returns when no route exists.
+ *
+ * Zero is the wrong default in most programs: unreachable then looks like "already there",
+ * so a snake will happily walk into the pocket it just sealed. A large number is usually
+ * what you want, which is why the setting exists rather than being fixed.
+ */
+function missingDistance(
+  block: BlockInstance,
+  input: (blockId: string, port: string) => Value | undefined,
+): number {
+  switch (block.config.missing) {
+    case "fixed":
+      return Number(block.config.missingValue ?? 0);
+    case "node":
+      return asNumber(input(block.id, "missingValue"));
+    default:
+      return 0;
+  }
+}
+
+
 const asPosition = (value: Value | undefined): Position =>
   value && typeof value === "object" && !Array.isArray(value) && "x" in value
     ? (value as Position)
@@ -453,7 +475,7 @@ export function evaluate(
         const from = asPosition(input(block.id, "from"));
         const to = asPosition(input(block.id, "to"));
         const distance = pathDistance(context.arena, context.index, from, to);
-        set("distance", distance ?? 0);
+        set("distance", distance ?? missingDistance(block, input));
         set("reachable", distance !== null);
         break;
       }

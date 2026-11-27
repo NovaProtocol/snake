@@ -678,7 +678,14 @@ function Builder() {
         nodeTypes={nodeTypes}
         onNodeClick={setSelected}
         onSelectionChange={(nodeIds, edgeIds) => {
-          setSelectedIds(nodeIds);
+          /* See the note in RewardBuilder: a fresh array here re-renders on every store
+             update and the editor dies on a maximum update depth. */
+          setSelectedIds((previous) =>
+            previous.length === nodeIds.length &&
+            previous.every((id, index) => id === nodeIds[index])
+              ? previous
+              : nodeIds,
+          );
           setSelectedEdgeId(edgeIds.length === 1 ? edgeIds[0] : null);
         }}
         onDropBlock={(kind, config, at) =>

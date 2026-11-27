@@ -90,13 +90,15 @@ export const GRID = 24;
 /**
  * Move a position to the next grid cell.
  *
- * Deliberately rounds *up*, not to the nearest line. A block dragged to a point is placed in
- * the cell whose top-left is at or after that point, so it never lands on top of the block
- * that was already there - which is what "snap to the next size" means when you are placing
- * things against a grid you can see. A zero position stays at zero.
+ * Rounds *up*, not to the nearest line, so a drop lands at or after the point it was
+ * released rather than on top of the block already there.
+ *
+ * Negative positions round the same way relative to zero. This used to clamp anything at or
+ * below zero to 0, which put an invisible wall at the origin: a block could not be placed up
+ * or left of (0,0), and anything already there was dragged back onto that corner. The canvas
+ * is unbounded in every direction, so the snapping has to be too.
  */
 export function snapUp(value: number): number {
-  if (value <= 0) return 0;
   return Math.ceil(value / GRID) * GRID;
 }
 
@@ -164,18 +166,11 @@ export function useNodeDragGuard(
 
       const before = origins.current;
       origins.current = new Map();
-      if (inside && before.size) {
-        // Snap on release: the node slides to the grid line, so a dragged block lines up
-        // with its neighbours instead of sitting a few pixels off.
-        setNodes((current) =>
-          current.map((item) => {
-            if (!before.has(item.id)) return item;
-            return { ...item, position: snapPosition(item.position) };
-          }),
-        );
-        return;
-      }
-      if (!before.size) return;
+      /* Snapping is React Flow's, via snapToGrid. Doing it here as well meant two writers to
+         the same node positions: the canvas set one value and this set another, each render
+         fed the other, and the page died on a maximum update depth. Only the revert below
+         touches the node array, and only when a drag was cancelled. */
+      if (inside || !before.size) return;
 
       setNodes((current) =>
         current.map((item) => {

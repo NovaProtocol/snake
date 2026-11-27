@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GRID, snapPosition, snapUp } from "../src/graphKit/drag.ts";
-import { validateProgram } from "../src/reward/blocks.ts";
+import { BLOCKS, inputsOf, validateProgram } from "../src/reward/blocks.ts";
 import type { RewardProgram } from "../src/reward/blocks.ts";
 
 test("the grid is the one the background draws", () => {
@@ -24,9 +24,15 @@ test("a position snaps to the next cell, not the nearest line", () => {
   assert.equal(snapUp(48), 48);
 });
 
-test("an origin position stays at the origin", () => {
+test("the origin is not a wall", () => {
+  // This used to clamp every value at or below zero to 0, which put an invisible border at
+  // the top-left corner: a block could not be placed up or left of it, and dragging one
+  // there pulled it back. The canvas is unbounded, so snapping is too.
   assert.equal(snapUp(0), 0);
-  assert.equal(snapUp(-5), 0);
+  assert.equal(snapUp(-1), -0);
+  assert.equal(snapUp(-24), -24);
+  assert.equal(snapUp(-25), -24);
+  assert.equal(snapUp(-48), -48);
 });
 
 test("both axes snap independently", () => {
@@ -96,4 +102,41 @@ test("a second wire into a single-input port is reported on the receiving side",
     issues.some((issue) => /takes one connection/.test(issue.message)),
     issues.map((i) => i.message).join(" | "),
   );
+});
+
+/* A Path block's fallback, for when no route exists.
+
+   Zero is the wrong default in most programs: an unreachable target then looks like
+   "already there", so a snake walks into the pocket it just sealed. The setting chooses
+   between a literal, a computed value, and nothing. */
+
+test("path gains an input only in block mode", () => {
+  const names = (config: Record<string, unknown>) =>
+    inputsOf({ id: "p", kind: "path", config }, []).map((port) => port.name);
+
+  assert.deepEqual(names({}), ["from", "to"]);
+  assert.deepEqual(names({ missing: "fixed", missingValue: 99 }), ["from", "to"]);
+  assert.deepEqual(names({ missing: "node" }), ["from", "to", "missingValue"]);
+});
+
+test("the extra input is optional otherwise the block is always broken", () => {
+  const extra = inputsOf({ id: "p", kind: "path", config: { missing: "node" } }, []).find(
+    (port) => port.name === "missingValue",
+  );
+  assert.ok(extra?.optional, "an unwired fallback must not make the block an error");
+});
+
+test("the three fallback modes are the ones offered", () => {
+  const path = BLOCKS.find((block) => block.kind === "path")!;
+  const setting = path.settings!.find((entry) => entry.key === "missing")!;
+  assert.deepEqual(
+    setting.options!.map((option) => option.value),
+    ["zero", "fixed", "node"],
+  );
+});
+
+test("the fixed value only shows in fixed mode", () => {
+  const path = BLOCKS.find((block) => block.kind === "path")!;
+  const fixed = path.settings!.find((entry) => entry.key === "missingValue")!;
+  assert.deepEqual(fixed.showWhen, { key: "missing", equals: "fixed" });
 });

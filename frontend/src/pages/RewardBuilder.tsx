@@ -860,7 +860,18 @@ function RewardBuilderInner() {
         nodeTypes={nodeTypes}
         onNodeClick={setSelected}
         onSelectionChange={(nodeIds, edgeIds) => {
-          setSelectedIds(nodeIds);
+          /* React Flow calls this on every store update, not only when the selection really
+             changed. Setting a *new array* each time defeats React's bail-out: render
+             schedules a store update, the store update calls this again, and the page dies
+             on a maximum update depth. Comparing first means the set only happens when the
+             selection is actually different. `setSelectedEdgeId` takes a primitive, so it
+             already bails out on its own. */
+          setSelectedIds((previous) =>
+            previous.length === nodeIds.length &&
+            previous.every((id, index) => id === nodeIds[index])
+              ? previous
+              : nodeIds,
+          );
           // A click on a connector selects it on its own, so one wire can be removed
           // without touching the blocks at either end.
           setSelectedEdgeId(edgeIds.length === 1 ? edgeIds[0] : null);
@@ -966,7 +977,14 @@ function RewardBuilderInner() {
                 </p>
               ))}
 
-              {(selectedSpec.settings ?? []).map((setting) => (
+              {(selectedSpec.settings ?? [])
+                .filter(
+                  (setting) =>
+                    !setting.showWhen ||
+                    String(selectedBlock.config[setting.showWhen.key] ?? "") ===
+                      setting.showWhen.equals,
+                )
+                .map((setting) => (
                 <label className="field" key={setting.key} style={{ marginBottom: "0.5rem" }}>
                   {setting.label}
                   {setting.type === "select" ? (

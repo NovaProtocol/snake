@@ -37,6 +37,8 @@ export interface BlockSpec {
     options?: Array<{ value: string; label: string }>;
     default: string | number;
     help?: string;
+    /** Only show this setting when another setting holds a given value. */
+    showWhen?: { key: string; equals: string };
   }>;
   /** Extra lines shown under the ports in the inspector, for behaviour a port name cannot
    *  carry: default values, what happens when an input is unusable. */
@@ -379,12 +381,35 @@ export const BLOCKS: BlockSpec[] = [
       { name: "distance", type: "number", label: "steps A -> B" },
       { name: "reachable", type: "bool", label: "a route exists" },
     ],
+    settings: [
+      {
+        key: "missing",
+        label: "If there is no route",
+        type: "select",
+        options: [
+          { value: "zero", label: "return 0" },
+          { value: "fixed", label: "return a fixed value" },
+          { value: "node", label: "return a value from a block" },
+        ],
+        default: "zero",
+      },
+      // Only shown for `fixed`; a `node` fallback gets its own input instead.
+      {
+        key: "missingValue",
+        label: "Fixed value",
+        type: "number",
+        default: 0,
+        showWhen: { key: "missing", equals: "fixed" },
+      },
+    ],
     /** Shown under the ports in the inspector. */
     notes: [
       "Steps from A to B, moving up, down, left or right around every occupied cell.",
-      "If no route exists, `distance` reads 0 and `reachable` is false. Check " +
-        "`reachable` before using the distance, or an unreachable target looks like the " +
-        "closest one on the board.",
+      "`reachable` is false when no route exists, and `distance` then returns whatever " +
+        "the setting above says. A large penalty is usually the right answer: an " +
+        "unreachable target should look worse than a distant one, not better.",
+      "Choosing `a value from a block` adds an input, so the fallback can be board area, " +
+        "a multiple of height and width, or anything else the graph can compute.",
       "Measuring from the neck gives a route that may be longer than from the head, " +
         "because the head itself sits in the way.",
     ],
@@ -603,6 +628,16 @@ export function inputsOf(block: BlockInstance, edges: ProgramEdge[]): PortSpec[]
       label: name,
       optional: true,
     }));
+  }
+
+  /* A Path block in "value from a block" mode grows one extra input for that value. This
+     is how the fallback gets to be something computed - board area, a multiple of the
+     height and width - rather than only a number typed into the inspector. */
+  if (block.kind === "path" && block.config.missing === "node") {
+    return [
+      ...spec.inputs,
+      { name: "missingValue", type: "number", label: "if no route", optional: true },
+    ];
   }
 
   if (!spec.variadic) return spec.inputs;

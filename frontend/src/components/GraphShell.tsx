@@ -86,10 +86,7 @@ function GraphShellInnerImpl({
   onNodeDragStop,
 }: GraphShellProps) {
   const drag = usePaletteDrag();
-  // The palette lives outside the canvas, so it needs the canvas's zoom to size its ghost.
-  const { getViewport } = useReactFlow();
-  const zoom = getViewport().zoom;
-  const instance = useReactFlow();
+  const flow = useReactFlow();
 
   /* The canvas keeps its own viewport. Nothing here fits or centres the view on a change:
      a graph that refits itself after an edit is unusable once it is bigger than the screen,
@@ -100,10 +97,10 @@ function GraphShellInnerImpl({
       drag.end();
       const payload = readDrop(event);
       if (!payload) return;
-      const at = dropPosition(event, instance);
+      const at = dropPosition(event, flow);
       onDropBlock(payload.kind, payload.config, at);
     },
-    [drag, instance, onDropBlock],
+    [drag, flow, onDropBlock],
   );
 
   const handleSelection = useCallback(
@@ -121,7 +118,14 @@ function GraphShellInnerImpl({
   return (
     <div className="graph-shell">
       <aside className="panel node-palette graph-column">
-        <ScrollArea>{palette({ start: (event, payload) => drag.start(event, payload, zoom) })}</ScrollArea>
+        <ScrollArea>
+          {palette({
+            /* The zoom is read when a drag starts, not while rendering. Reading it during
+               render tied the shell's render to the viewport, so every pan and zoom
+               re-rendered the whole editor. */
+            start: (event, payload) => drag.start(event, payload, flow.getViewport().zoom),
+          })}
+        </ScrollArea>
       </aside>
 
       <div className="graph-canvas">
