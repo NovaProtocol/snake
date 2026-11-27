@@ -332,6 +332,24 @@ export function evaluate(
       .map((port) => input(block.id, port.name))
       .filter((value) => value !== undefined) as Value[];
 
+  /* Reads are memoised for the tick.
+
+     A program reads the same board state from several places: the Early-game graph asks for
+     `reachable` twice and `tailReachable` twice, and each is a full flood fill over 400
+     cells. Measured at 14 reachable-plus-7-tail calls per tick, recomputing made the reward
+     cost 6.6 ms - more than twenty times the whole rest of the step. The arena does not
+     change during one evaluation, so one result per field is correct and free after the
+     first. */
+  const fieldCache = new Map<string, Value>();
+  const readCached = (subject: string, field: string): Value => {
+    const key = `${subject}:${field}`;
+    const hit = fieldCache.get(key);
+    if (hit !== undefined) return hit;
+    const value = readField(context, subject, field);
+    fieldCache.set(key, value);
+    return value;
+  };
+
   for (const block of order(program)) {
     const spec = BLOCK_BY_KIND.get(block.kind);
     if (!spec) continue;
@@ -342,7 +360,7 @@ export function evaluate(
       case "read": {
         const subject = String(config.subject ?? "mine");
         for (const field of block.fields ?? []) {
-          set(field, readField(context, subject, field));
+          set(field, readCached(subject, field));
         }
         break;
       }

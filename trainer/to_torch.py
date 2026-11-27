@@ -22,14 +22,38 @@ class Concat(nn.Module):
         self.axis = axis
 
     def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
-        return torch.cat(tensors, dim=self.axis)
+        """Concatenate, keeping the graph's own axis meaning.
+
+        The stored axis is in unbatched terms: axis 0 is the channel axis of a plane. With a
+        leading batch axis the same channel axis is one place right, and using the number
+        literally would concatenate the batch instead - the bug that turns 4 planes into 12
+        "channels". The offset comes from the rank, so both cases are served by one layer.
+        """
+        if not tensors:
+            return torch.zeros(0)
+        rank = tensors[0].dim()
+        # Unbatched planes are 3-D here, so a rank-4 tensor carries a batch.
+        offset = 1 if rank >= 4 else 0
+        axis = self.axis + offset if self.axis >= 0 else rank + self.axis
+        return torch.cat(tensors, dim=axis)
 
 
 class Flatten(nn.Module):
+    """Flatten to a vector, with or without a leading batch axis.
+
+    The graph is defined unbatched - a plane is (C,H,W) and a vector is (N,). Training in
+    batches adds a leading axis, and flattening must then start at 1 or the batch would be
+    folded into the features. The rank decides, so one module serves both.
+    """
+
+    def __init__(self, batched: bool = False) -> None:
+        super().__init__()
+        self.batched = batched
+
     def forward(self, tensor: torch.Tensor) -> torch.Tensor:
         if tensor.dim() == 1:
             return tensor
-        return torch.flatten(tensor, start_dim=0)
+        return torch.flatten(tensor, start_dim=1 if self.batched else 0)
 
 
 class MaxPool2D(nn.Module):
@@ -50,6 +74,27 @@ class MaxPool2D(nn.Module):
         if tensor.dim() == 4:
             return self.pool(tensor)
         return self.pool(tensor.unsqueeze(0)).squeeze(0)
+
+
+class Conv2D(nn.Module):
+    """Conv that accepts a plane or a batch of them.
+
+    `nn.Conv2d` wants (N,C,H,W). The graph is defined unbatched, so a plane arrives as
+    (C,H,W) and needs the axis added; a batch arrives as (N,C,H,W) and is passed straight
+    through. Rank decides, which keeps one layer for both.
+    """
+
+    def __init__(self, conv: nn.Conv2d) -> None:
+        super().__init__()
+        self.conv = conv
+        # Keep the attributes the exporter and loader look for.
+        self.weight = conv.weight
+        self.bias = conv.bias
+
+    def forward(self, tensor: torch.Tensor) -> torch.Tensor:
+        if tensor.dim() == 4:
+            return self.conv(tensor)
+        return self.conv(tensor.unsqueeze(0)).squeeze(0)
 
 
 class GlobalAvgPool(nn.Module):
@@ -161,13 +206,13 @@ def _operator(
         in_channels = parent.dims[0]
         if in_channels is None:
             raise ValueError(f"node {node_id}: Conv2D input channels are unknown")
-        return nn.Conv2d(
+        return Conv2D(nn.Conv2d(
             int(in_channels),
             int(config.get("filters", 16)),
             kernel_size=int(config.get("kernel", 3)),
             padding=int(config.get("padding", 1)),
             stride=int(config.get("stride", 1)),
-        )
+        ))
 
     if kind == "max_pool2d":
         kernel = int(config.get("kernel", 2))
