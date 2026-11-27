@@ -1,12 +1,13 @@
-/* Server training: the queue, the progress, and the console.
+/* Server training: the queue, the progress, the console, and the same controls as the browser.
 
    Training on the server is a shared resource, so this is a queue rather than a button. The
    panel says where you are in the line, what the run is doing, and lets you leave at any
    time - including while queued, which is the part people need most.
 
-   Everything shown comes from polling one endpoint. The job runs in a worker that cannot
-   reach this page, so the database is the only channel and polling it is the honest way to
-   see progress. */
+   "Until stopped" is implemented here, in the browser, and the server never hears about it.
+   The job a run creates is finite; when it finishes, this component queues the next one and
+   repeats for as long as the box is ticked. A server-side flag would keep re-queuing for
+   someone who closed the tab, so the loop lives where the intent does. */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RewardProgram } from "../reward/blocks";
@@ -47,28 +48,75 @@ interface Job {
   date_finished: string | null;
 }
 
-/** Batches per run. Short enough that a queue moves and long enough to learn something. */
+/** Batches per run. Short enough that a queue moves, long enough to learn something. */
 const DEFAULT_BATCHES = 20;
 const MAX_BATCH = 1024;
 
 export function ServerTraining({
   modelId,
   program,
-  disabled,
+  onPickProgram,
+  mode,
+  onMode,
+  onSaveAndPublish,
+  onReset,
+  saving,
+  resetting,
+  onPreview,
 }: {
   modelId: number;
   program: RewardProgram | null;
-  disabled?: boolean;
+  onPickProgram: () => void;
+  mode: "solo" | "versus";
+  onMode: (mode: "solo" | "versus") => void;
+  onSaveAndPublish: () => void;
+  onReset: () => void;
+  saving: boolean;
+  resetting: boolean;
+  onPreview: () => void;
 }) {
   const [job, setJob] = useState<Job | null>(null);
   const [batches, setBatches] = useState(DEFAULT_BATCHES);
-  const [mode, setMode] = useState<"solo" | "versus">("solo");
+  const [untilStopped, setUntilStopped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const timer = useRef<number | null>(null);
+  /* The last job this component re-queued from, so a finished job is followed by exactly one
+     new one rather than a new one on every poll. */
+  const requeued = useRef<number | null>(null);
 
-  /* Poll while anything is in flight. Once the job is done and there is no queue entry, the
-     poll stops: a finished page does not need to ask again. */
+  const queue = useCallback(async () => {
+    setError(null);
+    if (!program) {
+      setError("choose a reward program first");
+      return;
+    }
+    setBusy(true);
+    try {
+      /* Compiled here, in the browser, so the server needs no block-graph implementation and
+         cannot disagree with the preview about what the program means. */
+      const compiled = compileProgram(program);
+      if (!compiled.ops.length) {
+        setError("this reward program does not compile");
+        return;
+      }
+      const response = await fetch(`/api/training/models/${modelId}/queue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ program: compiled, batches, batch_size: MAX_BATCH, mode }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(body.detail ? String(body.detail) : `could not queue (${response.status})`);
+      }
+      setJob(body as Job);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }, [program, modelId, batches, mode]);
+
   const poll = useCallback(async () => {
     try {
       const response = await fetch(`/api/training/queue`);
@@ -88,45 +136,23 @@ export function ServerTraining({
     };
   }, [poll]);
 
-  async function submit() {
-    setError(null);
-    if (!program) {
-      setError("choose a reward program first");
-      return;
-    }
-    setBusy(true);
-    try {
-      /* Compiled here, in the browser, so the server needs no block-graph implementation and
-         cannot disagree with the preview about what the program means. */
-      const compiled = compileProgram(program);
-      if (!compiled.ops.length) {
-        setError("this reward program does not compile");
-        return;
-      }
-      const response = await fetch(`/api/training/models/${modelId}/queue`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          program: compiled,
-          batches,
-          batch_size: MAX_BATCH,
-          mode,
-        }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(body.detail ? String(body.detail) : `could not queue (${response.status})`);
-      }
-      setJob(body as Job);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setBusy(false);
-    }
-  }
+  /* Until stopped: queue again when the last job finishes.
+
+     The server only ever sees a finite job, so a closed tab stops the loop by simply not
+     running this code. That is the whole reason the flag is not sent to the server. */
+  useEffect(() => {
+    if (!untilStopped || !job) return;
+    if (job.status !== "done" && job.status !== "failed" && job.status !== "cancelled") return;
+    if (requeued.current === job.id) return;
+    requeued.current = job.id;
+    // A beat between runs, so the finished console is readable before it is replaced.
+    const timer = window.setTimeout(() => void queue(), 1200);
+    return () => window.clearTimeout(timer);
+  }, [untilStopped, job, queue]);
 
   async function cancel() {
     if (!job) return;
+    setUntilStopped(false);
     setBusy(true);
     try {
       const response = await fetch(`/api/training/jobs/${job.id}/cancel`, { method: "POST" });
@@ -146,37 +172,86 @@ export function ServerTraining({
       <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
         <strong style={{ fontSize: "0.8rem", letterSpacing: "0.08em" }}>TRAIN ON THE SERVER</strong>
         <span className="muted" style={{ fontSize: "0.7rem" }}>
-          {MAX_BATCH} arenas per batch
+          {MAX_BATCH} arenas per batch · 20 ticks each
         </span>
       </div>
 
-      {!live ? (
-        <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
-          <label className="field" style={{ margin: 0 }}>
-            Batches
-            <input
-              type="number"
-              min={1}
-              max={2000}
-              value={batches}
-              onChange={(event) => setBatches(Math.max(1, Number(event.target.value) || 1))}
-              style={{ width: "6rem" }}
-            />
-          </label>
-          <label className="field" style={{ margin: 0 }}>
-            Mode
-            <select value={mode} onChange={(event) => setMode(event.target.value as "solo" | "versus")}>
-              <option value="solo">solo</option>
-              <option value="versus">versus</option>
-            </select>
-          </label>
-          <button className="primary" onClick={() => void submit()} disabled={busy || disabled}>
-            {busy ? "Queuing…" : "Queue training"}
+      {/* The same controls the browser has, except Episodes: a server run is always batched,
+          so asking for an episode count would be a number the trainer does not use. */}
+      <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.5rem" }}>
+        <label className="field" style={{ margin: 0 }}>
+          Mode
+          <select value={mode} onChange={(event) => onMode(event.target.value as "solo" | "versus")}>
+            <option value="solo">Solo</option>
+            <option value="versus">Versus</option>
+          </select>
+        </label>
+        <label className="field" style={{ margin: 0 }}>
+          Reward program
+          <button
+            type="button"
+            onClick={onPickProgram}
+            disabled={Boolean(live)}
+            style={{ minWidth: "11rem", textAlign: "left" }}
+          >
+            {program?.name ?? "Choose a program"}
           </button>
-        </div>
-      ) : (
-        <div className="row row--between" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "0.75rem" }}>
+        </label>
+        <label className="field" style={{ margin: 0 }}>
+          Batches
+          <input
+            type="number"
+            min={1}
+            max={2000}
+            value={batches}
+            disabled={Boolean(live)}
+            onChange={(event) => setBatches(Math.max(1, Number(event.target.value) || 1))}
+            style={{ width: "6rem" }}
+          />
+        </label>
+        <label className="field" style={{ margin: 0 }}>
+          Run
+          <span style={{ display: "flex", gap: "0.35rem", alignItems: "center", height: "2.1rem" }}>
+            <input
+              type="checkbox"
+              checked={untilStopped}
+              onChange={(event) => setUntilStopped(event.target.checked)}
+            />
+            <span className="muted" style={{ fontSize: "0.8rem" }}>
+              until stopped
+            </span>
+          </span>
+        </label>
+      </div>
+
+      <div className="row">
+        {live ? (
+          <button className="danger" onClick={() => void cancel()} disabled={busy}>
+            {job!.status === "queued" ? "Leave queue" : "Cancel"}
+          </button>
+        ) : (
+          <button className="primary" onClick={() => void queue()} disabled={busy || !program}>
+            {busy ? "Queuing…" : "Start training"}
+          </button>
+        )}
+        <button onClick={onSaveAndPublish} disabled={saving} title="Compile, benchmark and publish">
+          {saving ? "Publishing…" : "Save and publish"}
+        </button>
+        <button
+          onClick={onReset}
+          disabled={resetting || Boolean(live)}
+          title="Discard the trained weights and start again"
+        >
+          {resetting ? "Resetting…" : "Reset model"}
+        </button>
+      </div>
+
+      {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
+      {job?.error && <div className="error" style={{ marginTop: "0.5rem" }}>{job.error}</div>}
+
+      {live ? (
+        <div className="row row--between" style={{ marginTop: "0.6rem", fontSize: "0.75rem" }}>
+          <span>
             {job!.queue.state === "running" ? (
               <>
                 training · batch <strong>{done}</strong> of <strong>{total}</strong>
@@ -190,14 +265,11 @@ export function ServerTraining({
               </>
             )}
           </span>
-          <button className="danger" onClick={() => void cancel()} disabled={busy}>
-            {job!.status === "queued" ? "Leave queue" : "Cancel"}
-          </button>
+          {untilStopped ? (
+            <span className="muted">auto-queues again when this run finishes</span>
+          ) : null}
         </div>
-      )}
-
-      {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
-      {job?.error && <div className="error" style={{ marginTop: "0.5rem" }}>{job.error}</div>}
+      ) : null}
 
       {job && total > 0 && (
         <>
@@ -227,9 +299,7 @@ export function ServerTraining({
         </>
       )}
 
-      {job?.history?.length ? (
-        <BatchStats points={job.history} />
-      ) : null}
+      {job?.history?.length ? <BatchStats points={job.history} /> : null}
 
       {job?.console?.length ? (
         <div style={{ marginTop: "0.6rem" }}>
@@ -257,6 +327,12 @@ export function ServerTraining({
           </div>
         </div>
       ) : null}
+
+      <div className="row" style={{ marginTop: "0.6rem" }}>
+        <button onClick={onPreview} className="small">
+          Preview the trained model
+        </button>
+      </div>
     </section>
   );
 }

@@ -29,11 +29,16 @@ class SeriesPoint(BaseModel):
     reward: float = 0.0
     result: str = ""
     won: bool = False
+    # Which trainer produced this point. The curve is shared because length means the same
+    # thing either way, but a reader needs to know where a stretch came from - a browser run
+    # is a quick test on one machine, a server run is 1024 arenas.
+    source: str = "browser"
 
 
 class SeriesAppend(BaseModel):
     mode: str = Field(pattern="^(solo|versus)$")
     points: list[SeriesPoint]
+    source: str = Field(default="browser", pattern="^(browser|server)$")
     # The browser sends its own running totals; when it restarts from zero, the server must
     # not end up with two points for the same episode number.
 
@@ -79,7 +84,9 @@ async def append_series(
     before = len((metrics.get("series") or {}).get(payload.mode) or [])
 
     for point in payload.points:
-        append_point(metrics, payload.mode, point.model_dump())
+        entry = point.model_dump()
+        entry["source"] = payload.source
+        append_point(metrics, payload.mode, entry)
 
     after = len((metrics.get("series") or {}).get(payload.mode) or [])
     # SQLAlchemy does not notice a mutation inside a JSON column, so assign a new dict.

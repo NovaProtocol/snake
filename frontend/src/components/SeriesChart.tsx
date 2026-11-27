@@ -16,6 +16,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface SeriesPoint {
   episode: number;
+  /** Which trainer produced this point: a browser test or a server run. */
+  source?: "browser" | "server";
   length: number;
   food: number;
   reward: number;
@@ -62,7 +64,9 @@ export function useSeries(modelId: number, mode: Mode) {
       const response = await fetch(`/api/models/${modelId}/series`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, points: batch }),
+        // Tagged as a browser run: a quick test on one machine, not 1024 arenas. The chart
+        // tints it so the two are never confused.
+        body: JSON.stringify({ mode, points: batch, source: "browser" }),
       });
       if (!response.ok) throw new Error(`save failed (${response.status})`);
       setError(null);
@@ -147,13 +151,27 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
   });
 
   const width = 100;
-  const path = smoothed
-    .map((value, index) => {
-      const x = (index / Math.max(1, smoothed.length - 1)) * width;
-      const y = height - (value / peak) * (height - 8) - 4;
-      return `${x.toFixed(2)},${y.toFixed(2)}`;
-    })
-    .join(" ");
+  const toPoint = (value: number, index: number) => {
+    const x = (index / Math.max(1, smoothed.length - 1)) * width;
+    const y = height - (value / peak) * (height - 8) - 4;
+    return `${x.toFixed(2)},${y.toFixed(2)}`;
+  };
+
+  /* Split into runs by which trainer produced them, so a browser test and a server run are
+     told apart on one line rather than one hiding the other. A change of source also draws a
+     divider: the two are not continuous in effort - a browser run is one machine, a server
+     run is 1024 arenas - and joining them without a mark claims a continuity that is not
+     there. */
+  const segments: Array<{ source: string; from: number; to: number }> = [];
+  points.forEach((point, index) => {
+    const source = point.source ?? "browser";
+    const last = segments[segments.length - 1];
+    if (!last || last.source !== source) {
+      segments.push({ source, from: index, to: index });
+    } else {
+      last.to = index;
+    }
+  });
 
   /* Length is a mean over every episode the merge learned from, so it is fractional on
      purpose: 7.5 means the round averaged seven and a half blocks, which is more honest
@@ -173,16 +191,41 @@ export function SeriesChart({ points, mode, height = 120 }: ChartProps) {
         preserveAspectRatio="none"
         style={{ width: "100%", height, border: "1px solid var(--line-strong)", background: "#000" }}
       >
-        <polyline
-          points={path}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="1"
-          vectorEffect="non-scaling-stroke"
-        />
+        {segments.map((segment, index) => (
+          <g key={index}>
+            {/* A browser-trained stretch is tinted red, so a quick test is never mistaken for
+                a real run. */}
+            <polyline
+              points={smoothed
+                .slice(segment.from, segment.to + 1)
+                .map((value, offset) => toPoint(value, segment.from + offset))
+                .join(" ")}
+              fill="none"
+              stroke={segment.source === "server" ? "var(--accent)" : "var(--danger)"}
+              strokeWidth="1"
+              vectorEffect="non-scaling-stroke"
+            />
+            {index > 0 ? (
+              <line
+                x1={(segment.from / Math.max(1, smoothed.length - 1)) * width}
+                x2={(segment.from / Math.max(1, smoothed.length - 1)) * width}
+                y1={0}
+                y2={height}
+                stroke="var(--line-strong)"
+                strokeWidth="1"
+                strokeDasharray="2 2"
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : null}
+          </g>
+        ))}
       </svg>
       <div className="row" style={{ gap: "1rem", fontSize: "0.75rem", marginTop: "0.25rem" }}>
         <span className="muted">{points.length} batches</span>
+        <span className="muted" style={{ display: "inline-flex", gap: "0.5rem" }}>
+          <span style={{ color: "var(--accent)" }}>server</span>
+          <span style={{ color: "var(--danger)" }}>browser</span>
+        </span>
         {mode === "solo" ? (
           <>
             <span>

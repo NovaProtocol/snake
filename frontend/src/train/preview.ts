@@ -1,0 +1,88 @@
+/* Play one episode with given weights, and keep every frame.
+
+   This is the preview both trainers use. It is real inference on real weights - the same
+   `decide` the arena uses - so what it shows is what the model does. The only thing it does
+   not do is learn: no gradient, no Adam, and the weights it loads are left untouched.
+
+   Frames are kept rather than streamed, because the point is to scrub back and forth. A cap
+   keeps a long episode from holding thousands of copied boards: past it, later frames replace
+   earlier ones at a widening interval, which shortens the tail of the timeline instead of
+   dropping the start. */
+
+import type { ArenaState } from "../game/engine";
+import type { GraphDef, WeightTensor } from "./jaxGraph";
+import { loadModel, decide } from "./jaxInference";
+import { createSolo } from "../game/spawn";
+import { resolveTick, OUTPUT_ORDER } from "../game/engine";
+
+export interface PreviewFrame {
+  arena: ArenaState;
+  ticks: number;
+}
+
+export interface PreviewResult {
+  frames: PreviewFrame[];
+  length: number;
+  food: number;
+  ticks: number;
+  result: string;
+}
+
+/** Copy deep enough to survive the arena moving on. */
+function snapshot(arena: ArenaState): ArenaState {
+  return {
+    ...arena,
+    food: arena.food ? ([...arena.food] as [number, number]) : null,
+    snakes: arena.snakes.map((snake) => ({
+      ...snake,
+      cells: snake.cells.map((cell) => [...cell] as [number, number]),
+    })),
+  };
+}
+
+export function playEpisode(
+  weights: WeightTensor[],
+  graph: GraphDef,
+  options: {
+    width: number;
+    height: number;
+    seed?: number;
+    maxTicks?: number;
+    /** Frames kept. Past this, later frames are sampled rather than all kept. */
+    keep?: number;
+  },
+): PreviewResult {
+  const { width, height, seed = 90210, maxTicks = 2000, keep = 600 } = options;
+  const model = loadModel(graph, weights, width, height);
+  const arena = createSolo(width, height, seed, maxTicks);
+
+  const frames: PreviewFrame[] = [{ arena: snapshot(arena), ticks: arena.ticks }];
+  let stride = 1;
+
+  while (!arena.done && arena.ticks < maxTicks) {
+    const direction = decide(model, arena, 0);
+    if (!direction) break;
+    resolveTick(arena, [direction]);
+
+    /* Keep every frame until the cap, then every other, then every third. The early frames
+       are the ones that show the opening; losing them to a long tail would be the wrong
+       end to shorten. */
+    if (frames.length >= keep) stride += 1;
+    if (arena.ticks % stride === 0) {
+      frames.push({ arena: snapshot(arena), ticks: arena.ticks });
+    }
+  }
+
+  return {
+    frames,
+    length: arena.snakes[0]?.cells.length ?? 0,
+    food: arena.snakes[0]?.foodEaten ?? 0,
+    ticks: arena.ticks,
+    result: arena.result ?? (arena.done ? "ended" : "step cap"),
+  };
+}
+
+/** A stable seed so pressing Refresh shows the same opening and the same food. */
+export const PREVIEW_SEED = 90210;
+
+export { OUTPUT_ORDER };

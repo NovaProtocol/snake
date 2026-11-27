@@ -24,6 +24,7 @@ from shared.artifacts import state_path_for
 from shared.config import get_config
 from shared.models import ModelGraph, ModelVersion, TrainingJob, utcnow
 from shared.queue import append_console, append_history, finish
+from shared.series import append_point
 from trainer.batched import BatchedTrainer
 from trainer.export import save_state
 from trainer.to_torch import build
@@ -91,6 +92,14 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     definition = graph_row.public_definition or graph_row.definition
     width, height = graph_row.board_w, graph_row.board_h
 
+    version = (
+        await db.execute(
+            select(ModelVersion).where(
+                ModelVersion.model_id == job.model_id, ModelVersion.kind == "training"
+            )
+        )
+    ).scalars().first()
+
     # Versus holds two snakes per environment, so its slot count is halved to keep the total
     # number of snakes - and therefore the memory and the flops - the same as solo.
     per_slot = 2 if job.mode == "versus" else 1
@@ -157,6 +166,27 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             f"length min {stats.min_length} avg {stats.mean_length:.1f} "
             f"max {stats.max_length}, {stats.episodes} episodes ended",
         )
+
+        # The same curve the browser writes, tagged so the chart can tint it. Length means
+        # the same thing whichever trainer produced it, so one line is honest - the tag is
+        # about where the point came from, not what it measures.
+        if version is not None:
+            metrics = dict(version.metrics or {})
+            append_point(
+                metrics,
+                "solo" if job.mode != "versus" else "versus",
+                {
+                    "episode": job.batches_done,
+                    "length": round(stats.mean_length, 2),
+                    "food": float(stats.food),
+                    "reward": 0.0,
+                    "result": "batch",
+                    "won": False,
+                    "source": "server",
+                },
+            )
+            version.metrics = metrics
+
         await db.commit()
 
     save_state(

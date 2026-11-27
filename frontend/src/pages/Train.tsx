@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, type ModelSummary } from "../api";
-import { Board, laneHue } from "../components/Board";
-import { Timeline } from "../components/Timeline";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ServerTraining } from "../components/ServerTraining";
+import { InferencePreview, type PreviewResult } from "../components/InferencePreview";
+import { playEpisode, PREVIEW_SEED } from "../train/preview";
 import { checkGraph } from "../train/graphCost";
 import type { EpisodeStats } from "../train/browserTrainer";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
@@ -36,7 +36,10 @@ export function Train() {
   const [tps, setTps] = useState(0);
   const [logs, setLogs] = useState<Array<{ tick: number; message: string }>>([]);
   const [programName, setProgramName] = useState<string | null>(null);
-  const program = useRef<RewardProgram | null>(null);
+  /* State, not a ref. A ref does not re-render, so the server panel was handed `null` on the
+     render where it mattered and could never be queued - and the reward program it needs to
+     send was invisible to it. */
+  const [program, setProgram] = useState<RewardProgram | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerTarget, setPickerTarget] = useState<number | "single">("single");
   const [history, setHistory] = useState<
@@ -47,18 +50,52 @@ export function Train() {
      the paint rate: a frame arrives per tick per worker, and a React update per frame from
      eight workers is what made this page unusable before. */
   const laneFrames = useRef(new Map<number, ArenaState>());
-  const [lanes, setLanes] = useState<Array<{ index: number; arena: ArenaState }>>([]);
-  const [hiddenLanes, setHiddenLanes] = useState<Set<number>>(new Set());
   /* Every core is used: the pool sizes itself. The old Parallel field was a second knob
      that could only make it worse. */
   const [parallel] = useState(() => workerCount());
   /** Which trainer the page is showing. Both exist; only one is on screen at a time. */
   const [where, setWhere] = useState<"browser" | "server">("browser");
-  const [recording, setRecording] = useState<import("../train/recorder.ts").Recording | null>(null);
+  /** The inference preview: one episode played from the current weights. */
+  const [preview, setPreview] = useState<PreviewResult | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   const trainer = useRef<TrainerPool | null>(null);
   const stopped = useRef(true);
   const series = useSeries(modelId, mode);
+
+  /**
+   * Play one episode from whatever the training state currently holds.
+   *
+   * Nothing is trained and nothing is saved: this is real inference against the weights on
+   * the server, so it shows what the model actually does after the last batch rather than
+   * what a lane happened to do mid-run.
+   */
+  const generatePreview = useCallback(async () => {
+    setPreviewBusy(true);
+    try {
+      const [graphResponse, weights] = await Promise.all([
+        fetch(`/api/models/${modelId}/graph`),
+        fetchWeights(modelId),
+      ]);
+      if (!graphResponse.ok) throw new Error("could not load the graph");
+      const body = await graphResponse.json();
+      const definition = body.definition ?? body;
+      const tensors = weights?.tensors ?? [];
+      if (!tensors.length) throw new Error("this model has no weights to preview yet");
+
+      setPreview(
+        playEpisode(tensors, definition, {
+          width: body.board?.width ?? 20,
+          height: body.board?.height ?? 20,
+          seed: PREVIEW_SEED,
+        }),
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPreviewBusy(false);
+    }
+  }, [modelId]);
 
   const refresh = useCallback(async () => {
     try {
@@ -77,7 +114,7 @@ export function Train() {
       .then((response) => (response.ok ? response.json() : null))
       .then(async (body) => {
         if (body?.program) {
-          program.current = body.program;
+          setProgram(body.program);
           setProgramName(body.program.name ?? "custom");
           return;
         }
@@ -91,14 +128,14 @@ export function Train() {
         const full = await fetch(`/api/reward-programs/${fallback.id}`);
         if (!full.ok) return;
         const loaded = await full.json();
-        program.current = {
+        setProgram({
           version: 1,
           name: loaded.name,
           visibility: loaded.visibility === "public" ? "public" : "private",
           description: loaded.description ?? "",
           blocks: loaded.blocks ?? [],
           edges: loaded.edges ?? [],
-        };
+        });
         setProgramName(`${loaded.name} (system)`);
       })
       .catch(() => undefined);
@@ -158,7 +195,7 @@ export function Train() {
         episodeOffset: saved?.episodes ?? 0,
         resume: saved?.optimizer ?? undefined,
         seed: Math.floor(Math.random() * 100000),
-        program: program.current ?? undefined,
+        program: program ?? undefined,
         onFrame: (current, episode, ticks, lane) => {
           laneFrames.current.set(lane, current as ArenaState);
           // The episode number comes from this worker. Reading it from this page's state
@@ -183,7 +220,7 @@ export function Train() {
           setError(`training stopped: ${message}`);
           stopped.current = true;
         },
-        onEpisode: (stats, episode, recording) => {
+        onEpisode: (stats, episode) => {
           finished += 1;
           roundEpisodes.push(stats);
           setEpisodesDone(finished);
@@ -196,9 +233,6 @@ export function Train() {
               result: stats.result,
             },
           ]);
-          // Keep the newest episode's recording, so the timeline always shows a run that
-          // actually happened rather than an empty one seeded after the fact.
-          if (recording) setRecording(recording as never);
           setStatus(
             `${stats.result} · episode ${episode} · ` +
               `${stats.food} food · ${stats.ticks} ticks`,
@@ -207,21 +241,13 @@ export function Train() {
       });
       trainer.current = pool;
 
-      /* Draw the lanes ten times a second. Every frame from every worker is kept, but only
-         the newest per lane is rendered, so the board stays smooth without a React update
-         for each of the thousands of ticks a second. */
+      /* Frames are still received and counted, but nothing draws them any more: the live
+         board was replaced by the inference preview below, which shows a finished episode
+         rather than a snapshot of whichever lane happened to be fastest. */
       laneFrames.current.clear();
-      setLanes([]);
-      const paint = setInterval(() => {
-        const latest = [...laneFrames.current.entries()]
-          .sort((a, b) => a[0] - b[0])
-          .map(([index, frame]) => ({ index, arena: frame }));
-        setLanes(latest);
-      }, 100);
       setLogs([]);
       stopped.current = false;
       setRunning(true);
-      setRecording(null);
       setTps(0);
       setStatus(
         saved && saved.episodes > 0
@@ -268,7 +294,6 @@ export function Train() {
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
 
-      clearInterval(paint);
       setRunning(false);
       series.flush();
       // Kept alive: the Save button reads the merged state from the pool, and terminating
@@ -288,6 +313,13 @@ export function Train() {
 
   const [resetBusy, setResetBusy] = useState(false);
   const reset = useCallback(async () => {
+    /* Irreversible: every episode of training that produced these weights is discarded and
+       the next run starts from a fresh initialisation. A mis-click costs hours, so it asks. */
+    const sure = window.confirm(
+      "Reset the model?\n\nEvery trained weight will be discarded and the next run will start " +
+        "from a fresh initialisation. This cannot be undone.",
+    );
+    if (!sure) return;
     setResetBusy(true);
     setError(null);
     try {
@@ -295,10 +327,9 @@ export function Train() {
       await trainer.current?.reset();
       setEpisodesDone(0);
       setHistory([]);
-      setRecording(null);
       setTps(0);
       laneFrames.current.clear();
-      setLanes([]);
+      setPreview(null);
       // The log describes weights that were just thrown away.
       setLogs([]);
       await series.clear();
@@ -376,7 +407,6 @@ export function Train() {
     }
   }, [modelId, episodesDone, refresh]);
 
-  const board = model?.training?.board ?? { width: 20, height: 20 };
   const lifetime = Number(
     (model?.training?.metrics as Record<string, unknown> | undefined)?.total_episodes ?? 0,
   );
@@ -415,8 +445,42 @@ export function Train() {
 
       {error && <div className="error">{error}</div>}
 
+      {/* One curve for both trainers. Length does not depend on where a run happened, so
+          splitting it by trainer would hide the trend; the points are tinted instead, and a
+          dashed line marks where the switch was. */}
+      <section className="panel">
+        <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
+          <h3 style={{ margin: 0, fontSize: "0.9rem" }}>
+            {mode === "solo" ? "Length over batches" : "Win rate over batches"}
+          </h3>
+          <span className="muted" style={{ fontSize: "0.7rem" }}>
+            browser saves every 30 s · server writes each batch
+          </span>
+        </div>
+        <SeriesChart points={series.points} mode={mode} />
+        {series.error ? (
+          <p className="muted" style={{ fontSize: "0.7rem", margin: 0 }}>
+            Could not save the curve: {series.error}
+          </p>
+        ) : null}
+      </section>
+
       {where === "server" ? (
-        <ServerTraining modelId={modelId} program={program.current} disabled={!program.current} />
+        <ServerTraining
+          modelId={modelId}
+          program={program}
+          onPickProgram={() => {
+            setPickerTarget("single");
+            setPickerOpen(true);
+          }}
+          mode={mode}
+          onMode={setMode}
+          onSaveAndPublish={() => void save()}
+          onReset={() => void reset()}
+          saving={uploading}
+          resetting={resetBusy}
+          onPreview={() => void generatePreview()}
+        />
       ) : null}
 
       <div className="grid grid--two" style={{ display: where === "server" ? "none" : undefined }}>
@@ -531,23 +595,6 @@ export function Train() {
             </span>
           </div>
 
-          {/* Autosaved every 30 s while a session is going, so this survives a reload. */}
-          <div style={{ marginTop: "0.75rem" }}>
-            <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
-              <h3 style={{ margin: 0, fontSize: "0.9rem" }}>
-                {mode === "solo" ? "Length over batches" : "Win rate over batches"}
-              </h3>
-              <span className="muted" style={{ fontSize: "0.7rem" }}>
-                saves every 30 s
-              </span>
-            </div>
-            <SeriesChart points={series.points} mode={mode} />
-            {series.error ? (
-              <p className="muted" style={{ fontSize: "0.7rem", margin: 0 }}>
-                Could not save the curve: {series.error}
-              </p>
-            ) : null}
-          </div>
 
           <div style={{ marginTop: "0.75rem" }}>
             <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
@@ -574,70 +621,14 @@ export function Train() {
           </div>
         </section>
 
-        <section className="panel">
-          <h2>Watch it learn</h2>
-          <p className="muted" style={{ fontSize: "0.75rem" }}>
-            Each move is drawn as the model produces it at {board.width}×{board.height}, and
-            the run is kept so you can step back through it afterwards.
-          </p>
-          {lanes.length > 1 ? (
-            <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
-              {lanes.map((lane) => {
-                const hue = laneHue(lane.index);
-                const hidden = hiddenLanes.has(lane.index);
-                return (
-                  <button
-                    key={lane.index}
-                    className="small"
-                    aria-pressed={!hidden}
-                    onClick={() =>
-                      setHiddenLanes((current) => {
-                        const next = new Set(current);
-                        if (next.has(lane.index)) next.delete(lane.index);
-                        else next.add(lane.index);
-                        return next;
-                      })
-                    }
-                    style={{
-                      opacity: hidden ? 0.35 : 1,
-                      borderColor: `hsl(${hue}, 70%, 50%)`,
-                      color: `hsl(${hue}, 70%, 62%)`,
-                    }}
-                    title={hidden ? "Show this lane" : "Hide this lane"}
-                  >
-                    lane {lane.index + 1}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-          <div style={{ display: "grid", placeItems: "center", minHeight: 360 }}>
-            {lanes.length ? (
-              <Board
-                lanes={lanes.map((lane) => ({
-                  index: lane.index,
-                  arena: lane.arena,
-                  visible: !hiddenLanes.has(lane.index),
-                }))}
-                size={360}
-                label="training state"
-              />
-            ) : (
-              <p className="muted" style={{ fontSize: "0.8rem" }}>
-                Start a session and the arena appears here.
-              </p>
-            )}
-          </div>
-        </section>
-      </div>
-
-      <section className="panel">
-        <Timeline
-          recording={recording}
-          title={mode === "solo" ? "Episode timeline (length over time)" : "Episode timeline"}
-          onClear={() => setRecording(null)}
+        <InferencePreview
+          result={preview}
+          busy={previewBusy}
+          onRefresh={() => void generatePreview()}
+          title="Inference preview"
+          note="One episode played from the current training weights, kept so it can be scrubbed. Nothing is trained and nothing is saved."
         />
-      </section>
+      </div>
 
       <ProgramPicker
         open={pickerOpen}
@@ -646,7 +637,7 @@ export function Train() {
         onPick={(picked: ProgramSummary | null) => {
           setPickerOpen(false);
           if (picked === null && pickerTarget === "single") {
-            program.current = null;
+            setProgram(null);
             setProgramName(null);
             return;
           }
@@ -672,12 +663,12 @@ export function Train() {
               edges: full.edges as RewardProgram["edges"],
             };
             // One program per run now, so the picker always targets the single slot.
-            program.current = loaded;
+            setProgram(loaded);
             setProgramName(loaded.name);
           };
           void apply();
           if (picked === null) {
-            program.current = null;
+            setProgram(null);
             setProgramName(null);
           }
         }}

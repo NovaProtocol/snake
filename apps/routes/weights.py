@@ -245,11 +245,25 @@ async def download_weights(
         )
     ).scalar_one_or_none()
 
+    # Two writers, one shape. The browser leaves `browser_weights.json` for the worker to
+    # merge; the server trainer writes the compiled `weights.json` mirror. Either is a valid
+    # answer to "what are the current weights", so prefer whichever exists rather than
+    # claiming there is nothing - which is what made a server-trained model unpreviewable.
+    from pathlib import Path as _Path
+
     source = _weights_file(model.id)
+    if not source.is_file():
+        mirror = (
+            _Path(get_config().data_dir)
+            / "models"
+            / str(model.id)
+            / "training"
+            / "weights.json"
+        )
+        if mirror.is_file():
+            source = mirror
 
     if not source.is_file():
-        # Nothing trained in the browser yet. Fall back to what the worker can tell us
-        # without torch, which is nothing on an older artifact, so say so plainly.
         raise HTTPException(
             status_code=404,
             detail="This model has no saved weights yet. Train it here, or compile it first.",
