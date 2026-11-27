@@ -115,6 +115,18 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     state_file = state_path_for(artifact)
     loaded = load_weights(module, state_file)
 
+    # The curve continues from where it stopped.
+    #
+    # `job.batches_done` restarts at zero for every job, so using it as the point number
+    # meant a second run overwrote the first run's points instead of extending the line -
+    # the chart looked like training had gone backwards. The offset is the highest episode
+    # already stored for this mode, so job 2 starts where job 1 finished.
+    offset = 0
+    if version is not None:
+        stored = (version.metrics or {}).get("series") or {}
+        for existing in stored.get("solo" if job.mode != "versus" else "versus") or []:
+            offset = max(offset, int(existing.get("episode") or 0))
+
     started = time.perf_counter()
     append_console(
         job,
@@ -176,7 +188,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 metrics,
                 "solo" if job.mode != "versus" else "versus",
                 {
-                    "episode": job.batches_done,
+                    "episode": offset + job.batches_done,
                     "length": round(stats.mean_length, 2),
                     "min_length": float(stats.min_length),
                     "max_length": float(stats.max_length),
