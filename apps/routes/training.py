@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.auth import require_user
+from apps.access import require_owner
 from shared.db import get_db
 from shared.models import Model, ModelVersion, TrainingJob, User
 
@@ -53,8 +54,7 @@ async def get_job(
     row = await db.get(TrainingJob, job_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    if row.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That job belongs to another account")
+    require_owner(row.owner_id, user, "job")
     return {
         "id": row.id,
         "model_id": row.model_id,
@@ -84,8 +84,7 @@ async def model_history(
     model = await db.get(Model, model_id)
     if model is None:
         raise HTTPException(status_code=404, detail="Model not found")
-    if model.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That model belongs to another account")
+    require_owner(model.owner_id, user, "model")
 
     version = (
         await db.execute(

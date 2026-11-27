@@ -42,7 +42,8 @@ import {
 } from "../reward/blocks";
 import { evaluate } from "../reward/evaluate";
 import { createSolo } from "../game/spawn";
-import { useHistory, copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
+import { copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
+import { useCanvasEditing } from "../graphKit/editing";
 import { usePaletteDrag, readDrop, dropPosition } from "../graphKit/drag";
 import { layoutGraph } from "../graphLayout";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
@@ -191,7 +192,6 @@ function RewardBuilderInner() {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -217,9 +217,7 @@ function RewardBuilderInner() {
   const [modelId] = useState<number | null>(isLibrary || !id ? null : Number(id));
   const [canEdit, setCanEdit] = useState(true);
   const [programName, setProgramName] = useState<string>("");
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [shareText, setShareText] = useState<string | null>(null);
-  const history = useHistory();
   const palette = usePaletteDrag();
 
   const load = useCallback(
@@ -290,93 +288,23 @@ function RewardBuilderInner() {
   const current = useMemo(() => fromGraph(nodes, edges, program), [nodes, edges, program]);
   liveEdges = current.edges;
 
-  /* Undo, redo, copy, paste and delete. Bound to the document because a canvas does not
-     reliably hold focus. */
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(
-        (event.target as HTMLElement)?.tagName ?? "",
-      );
-      if (typing) return;
-      const mod = event.ctrlKey || event.metaKey;
-      if (!mod) return;
-
-      if (event.key.toLowerCase() === "z" && !event.shiftKey) {
-        event.preventDefault();
-        const previous = history.undo();
-        if (previous) {
-          setNodes(previous.nodes);
-          setEdges(previous.edges);
-        }
-      } else if ((event.key.toLowerCase() === "z" && event.shiftKey) || event.key.toLowerCase() === "y") {
-        event.preventDefault();
-        const next = history.redo();
-        if (next) {
-          setNodes(next.nodes);
-          setEdges(next.edges);
-        }
-      } else if (event.key === "Delete" || event.key === "Backspace") {
-        if (selectedEdgeId) {
-          event.preventDefault();
-          history.commit(nodes, edges);
-          const next = edges.filter((edge) => edge.id !== selectedEdgeId);
-          setEdges(next);
-          history.adopt(nodes, next);
-          setSelectedEdgeId(null);
-        } else if (selectedIds.length) {
-          event.preventDefault();
-          const doomed = new Set(selectedIds);
-          const nextNodes = nodes.filter((node) => !doomed.has(node.id));
-          const nextEdges = edges.filter(
-            (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
-          );
-          history.commit(nodes, edges);
-          setNodes(nextNodes);
-          setEdges(nextEdges);
-          history.adopt(nextNodes, nextEdges);
-        }
-      } else if (event.key.toLowerCase() === "a") {
-        event.preventDefault();
-        const all = nodes.filter((node) => node.id !== "__never__");
-        setSelectedIds(all.map((node) => node.id));
-        setNodes((existing) => existing.map((node) => ({ ...node, selected: true })));
-      } else if (event.key.toLowerCase() === "x") {
-        const count = copySelection(nodes, edges, selectedIds);
-        if (!count) return;
-        event.preventDefault();
-        const doomed = new Set(selectedIds);
-        const nextNodes = nodes.filter((node) => !doomed.has(node.id));
-        const nextEdges = edges.filter(
-          (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
-        );
-        history.commit(nodes, edges);
-        setNodes(nextNodes);
-        setEdges(nextEdges);
-        history.adopt(nextNodes, nextEdges);
-        setStatus(`cut ${count} block(s)`);
-      } else if (event.key.toLowerCase() === "c") {
-        const count = copySelection(nodes, edges, selectedIds);
-        if (count) setStatus(`copied ${count} block${count === 1 ? "" : "s"}`);
-      } else if (event.key.toLowerCase() === "v") {
-        const pasted = pasteClipboard();
-        if (!pasted) return;
-        event.preventDefault();
-        // Record the pre-paste state, or undo has nothing to go back to.
-        const nextNodes = [
-          ...nodes.map((node) => ({ ...node, selected: false })),
-          ...pasted.nodes,
-        ];
-        const nextEdges = [...edges, ...pasted.edges];
-        history.commit(nodes, edges);
-        setNodes(nextNodes);
-        setEdges(nextEdges);
-        history.adopt(nextNodes, nextEdges);
-        setStatus(`pasted ${pasted.nodes.length} block(s)`);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [history, nodes, edges, selectedIds, selectedEdgeId, setNodes, setEdges]);
+  /* Undo, redo, copy, cut, paste, select-all and delete live in the shared canvas hook, so
+     the two editors cannot drift apart on the bindings they claim to support. */
+  const canvas = useCanvasEditing({
+    nodes,
+    edges,
+    setNodes,
+    setEdges,
+    onStatus: setStatus,
+  });
+  const {
+    selectedIds,
+    setSelectedIds,
+    selectedEdgeId,
+    setSelectedEdgeId,
+    undo: undoCanvas,
+    redo: redoCanvas,
+  } = canvas;
 
   const issues = useMemo(() => validateProgram(current), [current]);
   const fatal = issues.filter((issue) => issue.fatal);
@@ -466,9 +394,9 @@ function RewardBuilderInner() {
       } as BlockData,
     };
     const next = [...nodes.map((node) => ({ ...node, selected: false })), added];
-    history.commit(nodes, edges);
+    canvas.history.commit(nodes, edges);
     setNodes(next);
-    history.adopt(next, edges);
+    canvas.history.adopt(next, edges);
     setSelected(blockId);
   }
 
@@ -481,9 +409,9 @@ function RewardBuilderInner() {
           }
         : node,
     );
-    history.commit(nodes, edges);
+    canvas.history.commit(nodes, edges);
     setNodes(next);
-    history.adopt(next, edges);
+    canvas.history.adopt(next, edges);
   }
 
   function removeBlock(blockId: string) {
@@ -491,10 +419,10 @@ function RewardBuilderInner() {
     const nextEdges = edges.filter(
       (edge) => edge.source !== blockId && edge.target !== blockId,
     );
-    history.commit(nodes, edges);
+    canvas.history.commit(nodes, edges);
     setNodes(nextNodes);
     setEdges(nextEdges);
-    history.adopt(nextNodes, nextEdges);
+    canvas.history.adopt(nextNodes, nextEdges);
     setSelected(null);
   }
 
@@ -579,7 +507,7 @@ function RewardBuilderInner() {
           toPort: edge.toPort,
         })),
       };
-      history.commit(nodes, edges);
+      canvas.history.commit(nodes, edges);
       setProgram(imported);
       setNodes(toNodes(imported));
       setEdges(toEdges(imported));
@@ -638,10 +566,10 @@ function RewardBuilderInner() {
                     const nextEdges = edges.filter(
                       (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
                     );
-                    history.commit(nodes, edges);
+                    canvas.history.commit(nodes, edges);
                     setNodes(nextNodes);
                     setEdges(nextEdges);
-                    history.adopt(nextNodes, nextEdges);
+                    canvas.history.adopt(nextNodes, nextEdges);
                     setStatus(`cut ${count} block(s)`);
                   },
                   onDelete: () => {
@@ -650,10 +578,10 @@ function RewardBuilderInner() {
                     const nextEdges = edges.filter(
                       (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
                     );
-                    history.commit(nodes, edges);
+                    canvas.history.commit(nodes, edges);
                     setNodes(nextNodes);
                     setEdges(nextEdges);
-                    history.adopt(nextNodes, nextEdges);
+                    canvas.history.adopt(nextNodes, nextEdges);
                   },
                   onDuplicate: () => {
                     const count = copySelection(nodes, edges, selectedIds);
@@ -665,10 +593,10 @@ function RewardBuilderInner() {
                       ...pasted.nodes,
                     ];
                     const nextEdges = [...edges, ...pasted.edges];
-                    history.commit(nodes, edges);
+                    canvas.history.commit(nodes, edges);
                     setNodes(nextNodes);
                     setEdges(nextEdges);
-                    history.adopt(nextNodes, nextEdges);
+                    canvas.history.adopt(nextNodes, nextEdges);
                   },
                 }
               : null
@@ -687,14 +615,12 @@ function RewardBuilderInner() {
           </p>
         </div>
         <div className="row">
-          <button onClick={() => {
-            const previous = history.undo();
-            if (previous) { setNodes(previous.nodes); setEdges(previous.edges); }
-          }} disabled={!history.canUndo} title="Undo (Ctrl+Z)">Undo</button>
-          <button onClick={() => {
-            const next = history.redo();
-            if (next) { setNodes(next.nodes); setEdges(next.edges); }
-          }} disabled={!history.canRedo} title="Redo (Ctrl+Shift+Z)">Redo</button>
+          <button onClick={undoCanvas} disabled={!canvas.history.canUndo} title="Undo (Ctrl+Z)">
+            Undo
+          </button>
+          <button onClick={redoCanvas} disabled={!canvas.history.canRedo} title="Redo (Ctrl+Shift+Z)">
+            Redo
+          </button>
           <button
             disabled={!selectedIds.length}
             title="Copy the selected blocks (Ctrl+C)"
@@ -716,10 +642,10 @@ function RewardBuilderInner() {
                 ...pasted.nodes,
               ];
               const nextEdges = [...edges, ...pasted.edges];
-              history.commit(nodes, edges);
+              canvas.history.commit(nodes, edges);
               setNodes(nextNodes);
               setEdges(nextEdges);
-              history.adopt(nextNodes, nextEdges);
+              canvas.history.adopt(nextNodes, nextEdges);
               setStatus(`pasted ${pasted.nodes.length} block(s)`);
             }}
           >
@@ -731,10 +657,10 @@ function RewardBuilderInner() {
             title="Remove the selected wire"
             onClick={() => {
               if (!selectedEdgeId) return;
-              history.commit(nodes, edges);
+              canvas.history.commit(nodes, edges);
               const next = edges.filter((edge) => edge.id !== selectedEdgeId);
               setEdges(next);
-              history.adopt(nodes, next);
+              canvas.history.adopt(nodes, next);
               setSelectedEdgeId(null);
               setStatus("removed one wire");
             }}
@@ -751,10 +677,10 @@ function RewardBuilderInner() {
               const nextEdges = edges.filter(
                 (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
               );
-              history.commit(nodes, edges);
+              canvas.history.commit(nodes, edges);
               setNodes(nextNodes);
               setEdges(nextEdges);
-              history.adopt(nextNodes, nextEdges);
+              canvas.history.adopt(nextNodes, nextEdges);
               setStatus(`deleted ${doomed.size} block(s)`);
             }}
           >
@@ -768,7 +694,7 @@ function RewardBuilderInner() {
                 current.blocks.map((block) => ({ id: block.id, kind: block.kind })),
                 current.edges.map((edge) => ({ from: edge.from, to: edge.to })),
               );
-              history.commit(nodes, edges);
+              canvas.history.commit(nodes, edges);
               setNodes((currentNodes) =>
                 currentNodes.map((node) => ({
                   ...node,

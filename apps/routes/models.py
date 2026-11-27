@@ -68,13 +68,10 @@ async def _board(db: AsyncSession) -> tuple[int, int]:
 
 
 async def load_owned(db: AsyncSession, model_id: int, user: User) -> Model:
-    result = await db.execute(select(Model).where(Model.id == model_id))
-    model = result.scalar_one_or_none()
-    if model is None:
-        raise HTTPException(status_code=404, detail="Model not found")
-    if model.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That model belongs to another account")
-    return model
+    """Re-exported for the routes in this module; the rule itself lives in apps.access."""
+    from apps.access import load_owned_model
+
+    return await load_owned_model(db, model_id, user)
 
 
 def model_view(model: Model, versions: list[ModelVersion]) -> dict[str, Any]:

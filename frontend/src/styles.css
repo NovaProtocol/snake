@@ -194,6 +194,16 @@ textarea {
   width: 100%;
 }
 
+/* A placeholder is a hint, not a value. Muted and italic so it can never be mistaken for
+   text the user typed - the Save dialog's tag field looked pre-filled for exactly this
+   reason. */
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.65;
+  font-style: italic;
+}
+
 input:focus,
 select:focus,
 textarea:focus {

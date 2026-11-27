@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.auth import require_user
 from shared.config import get_config
+from apps.access import require_owner
 from shared.db import get_db
 from shared.graph import GraphShapeError, graph_hash, shape_graph
 from shared.models import Model, ModelGraph, ModelVersion, User, utcnow
@@ -53,8 +54,7 @@ async def upload_weights(
     model = await db.get(Model, model_id)
     if model is None:
         raise HTTPException(status_code=404, detail="Model not found")
-    if model.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That model belongs to another account")
+    require_owner(model.owner_id, user, "model")
 
     graph = (
         await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
@@ -232,8 +232,7 @@ async def download_weights(
     model = await db.get(Model, model_id)
     if model is None:
         raise HTTPException(status_code=404, detail="Model not found")
-    if model.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That model belongs to another account")
+    require_owner(model.owner_id, user, "model")
 
     graph = (
         await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
@@ -303,8 +302,7 @@ async def reset_weights(
     model = await db.get(Model, model_id)
     if model is None:
         raise HTTPException(status_code=404, detail="Model not found")
-    if model.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That model belongs to another account")
+    require_owner(model.owner_id, user, "model")
 
     # Clear both the browser handoff and the compiled torch state, so a reset really does
     # start over rather than leaving a compiled artifact holding the old numbers.

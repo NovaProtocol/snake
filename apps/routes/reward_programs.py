@@ -20,6 +20,7 @@ from sqlalchemy import String, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.auth import require_user
+from apps.access import require_owner, require_view
 from shared.db import get_db
 from shared.models import (
     Model,
@@ -94,12 +95,9 @@ def _check(program: ProgramBody) -> None:
 
 
 async def _owned(db: AsyncSession, model_id: int, user: User) -> Model:
-    model = await db.get(Model, model_id)
-    if model is None:
-        raise HTTPException(status_code=404, detail="Model not found")
-    if model.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That model belongs to another account")
-    return model
+    from apps.access import load_owned_model
+
+    return await load_owned_model(db, model_id, user)
 
 
 @router.get("/models/{model_id}/reward-program")
@@ -478,8 +476,7 @@ async def get_program_by_id(
     row = await db.get(RewardProgramRow, program_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Program not found")
-    if row.visibility != "public" and row.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That program is private")
+    require_view(row.owner_id, user, public=row.visibility == "public", what="program")
 
     owner = await db.get(User, row.owner_id)
     mark = (
@@ -510,8 +507,7 @@ async def vote_program(
     row = await db.get(RewardProgramRow, program_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Program not found")
-    if row.visibility != "public" and row.owner_id != user.id:
-        raise HTTPException(status_code=403, detail="That program is private")
+    require_view(row.owner_id, user, public=row.visibility == "public", what="program")
 
     mark = await _mark(db, program_id, user.id)
     mark.vote = payload.vote
@@ -530,8 +526,7 @@ async def favourite_program(
     row = await db.get(RewardProgramRow, program_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Program not found")
-    if row.visibility != "public" and row.owner_id != user.id:
-        raise HTTPException(status_code=403, detail="That program is private")
+    require_view(row.owner_id, user, public=row.visibility == "public", what="program")
 
     mark = await _mark(db, program_id, user.id)
     mark.favourite = payload.favourite
@@ -602,10 +597,12 @@ async def put_plan(
                 raise HTTPException(
                     status_code=422, detail=f"program {program_id} does not exist"
                 )
-            if program.owner_id != user.id and program.visibility != "public":
-                raise HTTPException(
-                    status_code=403, detail=f"program {program_id} is private"
-                )
+            require_view(
+                program.owner_id,
+                user,
+                public=program.visibility == "public",
+                what=f"program {program_id}",
+            )
         cleaned.append({"program_id": program_id, "episodes": max(0, episodes)})
 
     row.segments = cleaned
@@ -624,11 +621,7 @@ async def update_program(
     row = await db.get(RewardProgramRow, program_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Program not found")
-    if row.owner_id != user.id:
-        raise HTTPException(
-            status_code=403,
-            detail="Only the owner can edit a program. Import a copy to change it.",
-        )
+    require_owner(row.owner_id, user, "program")
 
     _check(payload.program)
     row.name = _clean_name(payload.program.name)

@@ -89,12 +89,9 @@ async def append_series(
 
 
 async def _owned(db: AsyncSession, model_id: int, user: User) -> Model:
-    model = await db.get(Model, model_id)
-    if model is None:
-        raise HTTPException(status_code=404, detail="Model not found")
-    if model.owner_id != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That model belongs to another account")
-    return model
+    from apps.access import load_owned_model
+
+    return await load_owned_model(db, model_id, user)
 
 
 async def _version(db: AsyncSession, model_id: int) -> ModelVersion:

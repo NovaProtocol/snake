@@ -26,7 +26,8 @@ import {
   type ModelSummary,
 } from "../api";
 import { fillBoard, helpFor } from "../graphHelp";
-import { useHistory, copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
+import { copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
+import { useCanvasEditing } from "../graphKit/editing";
 import { usePaletteDrag, readDrop, dropPosition } from "../graphKit/drag";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
 import { ContextMenu } from "../components/ContextMenu";
@@ -181,14 +182,11 @@ function Builder() {
   const { id } = useParams();
   const modelId = Number(id);
   const [model, setModel] = useState<ModelSummary | null>(null);
-  const history = useHistory();
   const palette = usePaletteDrag();
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [shareText, setShareText] = useState<string | null>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [graphError, setGraphError] = useState<{
@@ -289,82 +287,16 @@ function Builder() {
     return () => clearTimeout(timer);
   }, [nodes, edges, validate]);
 
-  /* Undo, redo, copy, paste and delete. Bound to the document: a canvas does not reliably
-     hold focus, and the shortcuts should work wherever the pointer last was. */
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(
-        (event.target as HTMLElement)?.tagName ?? "",
-      );
-      if (typing) return;
-      const mod = event.ctrlKey || event.metaKey;
-      if (!mod) return;
-
-      if (event.key.toLowerCase() === "z" && !event.shiftKey) {
-        event.preventDefault();
-        const previous = history.undo();
-        if (previous) { setNodes(previous.nodes); setEdges(previous.edges); }
-      } else if ((event.key.toLowerCase() === "z" && event.shiftKey) || event.key.toLowerCase() === "y") {
-        event.preventDefault();
-        const next = history.redo();
-        if (next) { setNodes(next.nodes); setEdges(next.edges); }
-      } else if (event.key === "Delete" || event.key === "Backspace") {
-        if (selectedEdgeId) {
-          event.preventDefault();
-          history.commit(nodes, edges);
-          const next = edges.filter((edge) => edge.id !== selectedEdgeId);
-          setEdges(next);
-          history.adopt(nodes, next);
-          setSelectedEdgeId(null);
-        } else if (selectedIds.length) {
-          event.preventDefault();
-          const doomed = new Set(selectedIds);
-          const nextNodes = nodes.filter((node) => !doomed.has(node.id));
-          const nextEdges = edges.filter(
-            (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
-          );
-          history.commit(nodes, edges);
-          setNodes(nextNodes);
-          setEdges(nextEdges);
-          history.adopt(nextNodes, nextEdges);
-        }
-      } else if (event.key.toLowerCase() === "a") {
-        event.preventDefault();
-        setSelectedIds(nodes.map((node) => node.id));
-        setNodes((existing) => existing.map((node) => ({ ...node, selected: true })));
-      } else if (event.key.toLowerCase() === "x") {
-        const count = copySelection(nodes, edges, selectedIds);
-        if (!count) return;
-        event.preventDefault();
-        const doomed = new Set(selectedIds);
-        const nextNodes = nodes.filter((node) => !doomed.has(node.id));
-        const nextEdges = edges.filter(
-          (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
-        );
-        history.commit(nodes, edges);
-        setNodes(nextNodes);
-        setEdges(nextEdges);
-        history.adopt(nextNodes, nextEdges);
-        setSaved(`cut ${count} node(s)`);
-      } else if (event.key.toLowerCase() === "c") {
-        const count = copySelection(nodes, edges, selectedIds);
-        if (count) setSaved(`copied ${count} node${count === 1 ? "" : "s"}`);
-      } else if (event.key.toLowerCase() === "v") {
-        const pasted = pasteClipboard();
-        if (!pasted) return;
-        event.preventDefault();
-        const nextNodes = [...nodes, ...pasted.nodes];
-        const nextEdges = [...edges, ...pasted.edges];
-        history.commit(nodes, edges);
-        setNodes(nextNodes);
-        setEdges(nextEdges);
-        history.adopt(nextNodes, nextEdges);
-        setSaved(`pasted ${pasted.nodes.length} node(s)`);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [history, nodes, edges, selectedIds, selectedEdgeId, setNodes, setEdges]);
+  /* Undo, redo, copy, cut, paste, select-all and delete come from the shared canvas hook,
+     so both editors support the same bindings by construction. */
+  const canvas = useCanvasEditing({
+    nodes,
+    edges,
+    setNodes,
+    setEdges,
+    onStatus: (message) => setSaved(message),
+  });
+  const { selectedIds, setSelectedIds, selectedEdgeId, setSelectedEdgeId } = canvas;
 
   async function importString() {
     const text = await readText();
@@ -384,10 +316,10 @@ function Builder() {
         target: edge.to,
         targetHandle: edge.toPort,
       }));
-      history.commit(nodes, edges);
+      canvas.history.commit(nodes, edges);
       setNodes(imported);
       setEdges(importedEdges);
-      history.adopt(imported, importedEdges);
+      canvas.history.adopt(imported, importedEdges);
       setSaved(`imported ${imported.length} nodes`);
       setTimeout(() => void fitView({ padding: 0.12, minZoom: 0.25 }), 120);
     } catch (caught) {
@@ -436,9 +368,9 @@ function Builder() {
         data: { kind, config: defaults ?? {} } satisfies NodeData,
       } as Node,
     ];
-    history.commit(nodes, edges);
+    canvas.history.commit(nodes, edges);
     setNodes(next);
-    history.adopt(next, edges);
+    canvas.history.adopt(next, edges);
     setSelected(id);
   }
 
@@ -450,7 +382,7 @@ function Builder() {
       })),
       edges.map((edge) => ({ from: edge.source, to: edge.target })),
     );
-    history.commit(nodes, edges);
+    canvas.history.commit(nodes, edges);
     setNodes((current) =>
       current.map((node) => ({
         ...node,
@@ -542,10 +474,10 @@ function Builder() {
                     const nextEdges = edges.filter(
                       (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
                     );
-                    history.commit(nodes, edges);
+                    canvas.history.commit(nodes, edges);
                     setNodes(nextNodes);
                     setEdges(nextEdges);
-                    history.adopt(nextNodes, nextEdges);
+                    canvas.history.adopt(nextNodes, nextEdges);
                     setSaved(`cut ${count} node(s)`);
                   },
                   onDelete: () => {
@@ -554,10 +486,10 @@ function Builder() {
                     const nextEdges = edges.filter(
                       (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
                     );
-                    history.commit(nodes, edges);
+                    canvas.history.commit(nodes, edges);
                     setNodes(nextNodes);
                     setEdges(nextEdges);
-                    history.adopt(nextNodes, nextEdges);
+                    canvas.history.adopt(nextNodes, nextEdges);
                   },
                   onDuplicate: () => {
                     const count = copySelection(nodes, edges, selectedIds);
@@ -566,10 +498,10 @@ function Builder() {
                     if (!pasted) return;
                     const nextNodes = [...nodes, ...pasted.nodes];
                     const nextEdges = [...edges, ...pasted.edges];
-                    history.commit(nodes, edges);
+                    canvas.history.commit(nodes, edges);
                     setNodes(nextNodes);
                     setEdges(nextEdges);
-                    history.adopt(nextNodes, nextEdges);
+                    canvas.history.adopt(nextNodes, nextEdges);
                   },
                 }
               : null
@@ -603,22 +535,16 @@ function Builder() {
             Fit view
           </button>
           <button
-            disabled={!history.canUndo}
+            disabled={!canvas.history.canUndo}
             title="Undo (Ctrl+Z)"
-            onClick={() => {
-              const previous = history.undo();
-              if (previous) { setNodes(previous.nodes); setEdges(previous.edges); }
-            }}
+            onClick={canvas.undo}
           >
             Undo
           </button>
           <button
-            disabled={!history.canRedo}
+            disabled={!canvas.history.canRedo}
             title="Redo (Ctrl+Shift+Z)"
-            onClick={() => {
-              const next = history.redo();
-              if (next) { setNodes(next.nodes); setEdges(next.edges); }
-            }}
+            onClick={canvas.redo}
           >
             Redo
           </button>
@@ -640,10 +566,10 @@ function Builder() {
               if (!pasted) return;
               const nextNodes = [...nodes, ...pasted.nodes];
               const nextEdges = [...edges, ...pasted.edges];
-              history.commit(nodes, edges);
+              canvas.history.commit(nodes, edges);
               setNodes(nextNodes);
               setEdges(nextEdges);
-              history.adopt(nextNodes, nextEdges);
+              canvas.history.adopt(nextNodes, nextEdges);
             }}
           >
             Paste
@@ -654,10 +580,10 @@ function Builder() {
             title="Remove the selected wire"
             onClick={() => {
               if (!selectedEdgeId) return;
-              history.commit(nodes, edges);
+              canvas.history.commit(nodes, edges);
               const next = edges.filter((edge) => edge.id !== selectedEdgeId);
               setEdges(next);
-              history.adopt(nodes, next);
+              canvas.history.adopt(nodes, next);
               setSelectedEdgeId(null);
               setSaved("removed one wire");
             }}
