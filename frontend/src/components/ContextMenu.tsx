@@ -57,7 +57,12 @@ export function ContextMenu({
   const [openCategory, setOpenCategory] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
-  // A click anywhere else closes the menu. Moving the pointer does not.
+  /* A click anywhere else closes the menu. Moving the pointer does not - a menu that
+     shut when the pointer strayed would be unusable on a long list.
+
+     Capture phase, not bubble. React Flow's pane calls stopPropagation on its own pointer
+     events, so a bubble-phase listener on window never saw a click on the canvas and the
+     menu stayed open over it. Capture runs before the target ever gets the event. */
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
       if (!ref.current?.contains(event.target as Node)) onClose();
@@ -65,11 +70,11 @@ export function ContextMenu({
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
     return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [onClose]);
 

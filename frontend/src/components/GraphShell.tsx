@@ -22,6 +22,7 @@ import {
   type NodeTypes,
   type OnConnect,
   type OnEdgesChange,
+  type OnNodeDrag,
   type OnNodesChange,
   type OnSelectionChangeParams,
   ReactFlow,
@@ -50,6 +51,9 @@ export interface GraphShellProps {
   onSelectionChange: (nodeIds: string[], edgeIds: string[]) => void;
   onDropBlock: (kind: string, config: Record<string, unknown> | undefined, at: { x: number; y: number }) => void;
   onContextMenu: (at: { x: number; y: number }) => void;
+  /** Node drag handlers, so a release outside the canvas can be a cancel. */
+  onNodeDragStart?: OnNodeDrag<Node>;
+  onNodeDragStop?: OnNodeDrag<Node>;
 
   /** Everything below the canvas, such as the status bar or an error. */
   footer?: React.ReactNode;
@@ -76,6 +80,8 @@ function GraphShellInnerImpl({
   onSelectionChange,
   onDropBlock,
   onContextMenu,
+  onNodeDragStart,
+  onNodeDragStop,
 }: GraphShellProps) {
   const drag = usePaletteDrag();
   const instance = useReactFlow();
@@ -121,6 +127,8 @@ function GraphShellInnerImpl({
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           onNodeClick={(_, node) => onNodeClick(node.id)}
+          onNodeDragStart={onNodeDragStart}
+          onNodeDragStop={onNodeDragStop}
           onSelectionChange={handleSelection}
           onPaneContextMenu={(event) => {
             event.preventDefault();

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth";
 import { SaveDialog } from "../components/SaveDialog";
+import { GhostNode } from "../components/GhostNode";
 import { sameProgramName } from "../reward/naming";
 import { GraphShell } from "../components/GraphShell";
 import {
@@ -34,12 +35,13 @@ import {
   inputsOf,
   outputsOf,
   validateProgram,
+  type PortSpec,
 } from "../reward/blocks";
 import { evaluate } from "../reward/evaluate";
 import { createSolo } from "../game/spawn";
 import { copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
 import { useCanvasEditing } from "../graphKit/editing";
-import { usePaletteDrag } from "../graphKit/drag";
+import { usePaletteDrag, useNodeDragGuard } from "../graphKit/drag";
 import { layoutGraph } from "../graphLayout";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
 import { ContextMenu } from "../components/ContextMenu";
@@ -77,8 +79,24 @@ interface BlockData extends Record<string, unknown> {
    wrote it: an infinite render loop. */
 let liveEdges: ProgramEdge[] = [];
 
-function BlockNode({ data, selected }: NodeProps) {
-  const block = (data as BlockData).block;
+/* The body of a block, with no React Flow in it.
+
+   Both the node on the canvas and the ghost that follows the cursor render this, so the
+   thing being dragged is provably the same shape as the thing that lands. The handles are
+   passed in because a real node needs interactive ones and a ghost must not have any - a
+   `Handle` outside a flow silently renders nothing, which would have made the ghost a
+   different height from the node. */
+function BlockBody({
+  block,
+  selected,
+  left,
+  right,
+}: {
+  block: BlockInstance;
+  selected?: boolean;
+  left?: (port: PortSpec) => ReactNode;
+  right?: (port: PortSpec) => ReactNode;
+}) {
   const spec = BLOCK_BY_KIND.get(block.kind);
   const inputs = inputsOf(block, liveEdges);
   const outputs = outputsOf(block);
@@ -100,12 +118,7 @@ function BlockNode({ data, selected }: NodeProps) {
         <div className="reward-node__col">
           {inputs.map((port) => (
             <div className="reward-port reward-port--in" key={port.name}>
-              <Handle
-                type="target"
-                position={Position.Left}
-                id={port.name}
-                style={{ background: TYPE_COLOR[port.type] }}
-              />
+              {left?.(port)}
               <span>{port.label ?? port.name}</span>
               <em style={{ color: TYPE_COLOR[port.type] }}>{TYPE_LABEL[port.type]}</em>
             </div>
@@ -116,17 +129,38 @@ function BlockNode({ data, selected }: NodeProps) {
             <div className="reward-port reward-port--out" key={port.name}>
               <em style={{ color: TYPE_COLOR[port.type] }}>{TYPE_LABEL[port.type]}</em>
               <span>{port.label ?? port.name}</span>
-              <Handle
-                type="source"
-                position={Position.Right}
-                id={port.name}
-                style={{ background: TYPE_COLOR[port.type] }}
-              />
+              {right?.(port)}
             </div>
           ))}
         </div>
       </div>
     </div>
+  );
+}
+
+function BlockNode({ data, selected }: NodeProps) {
+  const block = (data as BlockData).block;
+  return (
+    <BlockBody
+      block={block}
+      selected={selected}
+      left={(port) => (
+        <Handle
+          type="target"
+          position={Position.Left}
+          id={port.name}
+          style={{ background: TYPE_COLOR[port.type] }}
+        />
+      )}
+      right={(port) => (
+        <Handle
+          type="source"
+          position={Position.Right}
+          id={port.name}
+          style={{ background: TYPE_COLOR[port.type] }}
+        />
+      )}
+    />
   );
 }
 
@@ -288,6 +322,9 @@ function RewardBuilderInner() {
 
   /* Undo, redo, copy, cut, paste, select-all and delete live in the shared canvas hook, so
      the two editors cannot drift apart on the bindings they claim to support. */
+  /* Releasing a dragged node outside the canvas puts it back where it started. */
+  const dragGuard = useNodeDragGuard(setNodes);
+
   const canvas = useCanvasEditing({
     nodes,
     edges,
@@ -728,6 +765,16 @@ function RewardBuilderInner() {
 
       {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
 
+      {/* One offscreen preview per block kind. The drag hands the browser this element as
+          its image, so what follows the cursor is the block itself and not its menu label. */}
+      <div aria-hidden>
+        {BLOCKS.map((spec) => (
+          <GhostNode key={spec.kind} kind={spec.kind}>
+            <BlockBody block={{ id: "ghost", kind: spec.kind, config: {} }} />
+          </GhostNode>
+        ))}
+      </div>
+
       <SaveDialog
         open={saveOpen}
         kind="reward program"
@@ -781,6 +828,8 @@ function RewardBuilderInner() {
         }}
         onDropBlock={(kind, config, at) => spawnBlock(kind, config, at)}
         onContextMenu={(at) => setMenu(at)}
+        onNodeDragStart={dragGuard.onNodeDragStart}
+        onNodeDragStop={dragGuard.onNodeDragStop}
         toolbar={null}
         palette={
           <>

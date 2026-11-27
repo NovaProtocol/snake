@@ -23,7 +23,8 @@ import { fillBoard, helpFor } from "../graphHelp";
 import { copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
 import { useCanvasEditing } from "../graphKit/editing";
 import { GraphShell } from "../components/GraphShell";
-import { usePaletteDrag } from "../graphKit/drag";
+import { GhostNode } from "../components/GhostNode";
+import { usePaletteDrag, useNodeDragGuard } from "../graphKit/drag";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
 import { ContextMenu } from "../components/ContextMenu";
 import { layoutGraph } from "../graphLayout";
@@ -69,8 +70,20 @@ const INPUT_LABELS: Record<string, string> = {
   extras: "Extras (10)",
 };
 
-function GraphNode({ data, selected }: NodeProps) {
-  const node = data as unknown as NodeData;
+/* The visible body of a layer node, with no React Flow in it.
+
+   The canvas node and the drag ghost both render this, so a layer being dragged is the same
+   shape as the layer that lands - including its title, which is what tells you whether you
+   picked Dense 64 or Dense 128 before you commit to the drop. */
+function GraphNodeBody({
+  node,
+  selected,
+  handles,
+}: {
+  node: NodeData;
+  selected?: boolean;
+  handles?: boolean;
+}) {
   const isInput = node.kind === "input";
   const isOutput = node.kind === "output";
 
@@ -79,7 +92,7 @@ function GraphNode({ data, selected }: NodeProps) {
       className={`graph-node${node.error ? " is-error" : ""}`}
       style={{ outline: selected ? "2px solid var(--accent)" : "none" }}
     >
-      {!isInput && <Handle type="target" position={Position.Left} />}
+      {handles && !isInput && <Handle type="target" position={Position.Left} />}
       <div className="graph-node__kind">
         {isInput ? "input" : isOutput ? "output" : node.kind}
       </div>
@@ -92,9 +105,13 @@ function GraphNode({ data, selected }: NodeProps) {
       </div>
       {node.shape && <div className="graph-node__shape">{node.shape}</div>}
       {node.error && <div className="graph-node__error">{node.error}</div>}
-      {!isOutput && <Handle type="source" position={Position.Right} />}
+      {handles && !isOutput && <Handle type="source" position={Position.Right} />}
     </div>
   );
+}
+
+function GraphNode({ data, selected }: NodeProps) {
+  return <GraphNodeBody node={data as unknown as NodeData} selected={selected} handles />;
 }
 
 function describe(node: NodeData): string {
@@ -290,6 +307,9 @@ function Builder() {
 
   /* Undo, redo, copy, cut, paste, select-all and delete come from the shared canvas hook,
      so both editors support the same bindings by construction. */
+  /* Releasing a dragged node outside the canvas puts it back where it started. */
+  const dragGuard = useNodeDragGuard(setNodes);
+
   const canvas = useCanvasEditing({
     nodes,
     edges,
@@ -451,6 +471,18 @@ function Builder() {
 
   return (
     <div>
+      {/* Offscreen previews. The drag image is one of these, so the ghost under the cursor
+          is a full layer node rather than the palette button's label. */}
+      <div aria-hidden>
+        {CATALOGUE.map((item) => (
+          <GhostNode key={item.kind} kind={item.kind}>
+            <GraphNodeBody
+              node={{ kind: item.kind, config: asConfig(item.defaults) }}
+            />
+          </GhostNode>
+        ))}
+      </div>
+
       {menu && (
         <ContextMenu
           x={menu.x}
@@ -653,6 +685,8 @@ function Builder() {
           addNode(kind, (config ?? {}) as Record<string, number | string>, at)
         }
         onContextMenu={(at) => setMenu(at)}
+        onNodeDragStart={dragGuard.onNodeDragStart}
+        onNodeDragStop={dragGuard.onNodeDragStop}
         toolbar={null}
         palette={
           <>
