@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, type ModelSummary } from "../api";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
+import { Board, laneHue } from "../components/Board";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ServerTraining } from "../components/ServerTraining";
@@ -50,6 +51,8 @@ export function Train() {
      the paint rate: a frame arrives per tick per worker, and a React update per frame from
      eight workers is what made this page unusable before. */
   const laneFrames = useRef(new Map<number, ArenaState>());
+  const [lanes, setLanes] = useState<Array<{ index: number; arena: ArenaState }>>([]);
+  const [hiddenLanes, setHiddenLanes] = useState<Set<number>>(new Set());
   /* Every core is used: the pool sizes itself. The old Parallel field was a second knob
      that could only make it worse. */
   const [parallel] = useState(() => workerCount());
@@ -241,10 +244,18 @@ export function Train() {
       });
       trainer.current = pool;
 
-      /* Frames are still received and counted, but nothing draws them any more: the live
-         board was replaced by the inference preview below, which shows a finished episode
-         rather than a snapshot of whichever lane happened to be fastest. */
+      /* Draw the lanes ten times a second. Every frame from every worker is kept, but only
+         the newest per lane is drawn, so the board stays smooth without a React update for
+         each of the thousands of ticks a second. */
       laneFrames.current.clear();
+      setLanes([]);
+      const paint = setInterval(() => {
+        setLanes(
+          [...laneFrames.current.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([index, frame]) => ({ index, arena: frame })),
+        );
+      }, 100);
       setLogs([]);
       stopped.current = false;
       setRunning(true);
@@ -294,6 +305,7 @@ export function Train() {
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
 
+      clearInterval(paint);
       setRunning(false);
       series.flush();
       // Kept alive: the Save button reads the merged state from the pool, and terminating
@@ -329,6 +341,7 @@ export function Train() {
       setHistory([]);
       setTps(0);
       laneFrames.current.clear();
+      setLanes([]);
       setPreview(null);
       // The log describes weights that were just thrown away.
       setLogs([]);
@@ -407,6 +420,7 @@ export function Train() {
     }
   }, [modelId, episodesDone, refresh]);
 
+  const board = model?.training?.board ?? { width: 20, height: 20 };
   const lifetime = Number(
     (model?.training?.metrics as Record<string, unknown> | undefined)?.total_episodes ?? 0,
   );
@@ -621,14 +635,71 @@ export function Train() {
           </div>
         </section>
 
-        <InferencePreview
-          result={preview}
-          busy={previewBusy}
-          onRefresh={() => void generatePreview()}
-          title="Inference preview"
-          note="One episode played from the current training weights, kept so it can be scrubbed. Nothing is trained and nothing is saved."
-        />
+        <section className="panel">
+          <h2>Watch it learn</h2>
+          <p className="muted" style={{ fontSize: "0.75rem" }}>
+            Every lane's board, live at {board.width}×{board.height}.
+          </p>
+          {lanes.length > 1 ? (
+            <div className="row" style={{ gap: "0.35rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
+              {lanes.map((lane) => {
+                const hue = laneHue(lane.index);
+                const hidden = hiddenLanes.has(lane.index);
+                return (
+                  <button
+                    key={lane.index}
+                    className="small"
+                    aria-pressed={!hidden}
+                    onClick={() =>
+                      setHiddenLanes((current) => {
+                        const next = new Set(current);
+                        if (next.has(lane.index)) next.delete(lane.index);
+                        else next.add(lane.index);
+                        return next;
+                      })
+                    }
+                    style={{
+                      opacity: hidden ? 0.35 : 1,
+                      borderColor: `hsl(${hue}, 70%, 50%)`,
+                      color: `hsl(${hue}, 70%, 62%)`,
+                    }}
+                    title={hidden ? "Show this lane" : "Hide this lane"}
+                  >
+                    lane {lane.index + 1}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          <div style={{ display: "grid", placeItems: "center", minHeight: 340 }}>
+            {lanes.length ? (
+              <Board
+                lanes={lanes.map((lane) => ({
+                  index: lane.index,
+                  arena: lane.arena,
+                  visible: !hiddenLanes.has(lane.index),
+                }))}
+                size={320}
+                label="training state"
+              />
+            ) : (
+              <p className="muted" style={{ fontSize: "0.8rem" }}>
+                Start a session and the arenas appear here.
+              </p>
+            )}
+          </div>
+        </section>
       </div>
+
+      {/* Below the live view, and only for browser training: the server panel has no live
+          board, so its preview is the only way to see the result. */}
+      <InferencePreview
+        result={preview}
+        busy={previewBusy}
+        onRefresh={() => void generatePreview()}
+        title="Inference preview"
+        note="One episode played from the current training weights, kept so it can be scrubbed. Nothing is trained and nothing is saved."
+      />
 
       <ProgramPicker
         open={pickerOpen}
