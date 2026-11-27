@@ -366,13 +366,21 @@ th.num {
 }
 
 /* A nine-layer graph is about 1800px wide, so the canvas needs every pixel it can get.
-   The shell bleeds past the page's max-width and the side panels stay narrow. */
+   The shell bleeds past the page's max-width and the side panels stay narrow.
+
+   The row is 1fr, not auto, and the children set min-height: 0. Without that the grid row
+   sizes itself to React Flow's content instead of the viewport: a 33-block graph made the
+   canvas 1349px tall, which pushed the page into scrolling and carried the palette off the
+   top of the screen. Dropping a block then resized the canvas underneath the cursor, which
+   reads as the view zooming. Everything now fits the viewport and each column scrolls on
+   its own. */
 .graph-shell {
   display: grid;
-  grid-template-columns: 168px 1fr 240px;
+  grid-template-columns: 168px minmax(0, 1fr) 240px;
+  grid-template-rows: minmax(0, 1fr);
   gap: 0.75rem;
-  height: calc(100vh - 200px);
-  min-height: 520px;
+  height: calc(100vh - 190px);
+  min-height: 420px;
   width: calc(100vw - 3rem);
   max-width: none;
   margin-left: calc(50% - 50vw + 1.5rem);
@@ -381,18 +389,47 @@ th.num {
 @media (max-width: 1000px) {
   .graph-shell {
     grid-template-columns: 1fr;
+    grid-template-rows: auto;
     height: auto;
+  }
+  /* Below this width the columns stack, so the page has to scroll again; give the canvas
+     a definite height instead of letting it collapse. */
+  .graph-canvas {
+    height: 70vh;
+  }
+  .graph-column {
+    overflow: visible;
   }
 }
 
 .graph-canvas {
   border: 2px solid var(--line-strong);
   background: #080808;
-  min-height: 480px;
+  /* Fill the row, never grow past it. A canvas that sizes to its content makes the page
+     scroll, which is what moved the view on every drop. */
+  height: 100%;
+  min-height: 0;
   /* React Flow positions nodes in a transformed layer that is not clipped, so without
      this the graph paints over the palette and the inspector. */
   overflow: hidden;
   position: relative;
+}
+
+/* The palette and the inspector are their own scrolling columns, each as tall as the
+   canvas. Scrolling them must never move the page. */
+.graph-column {
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  /* Room for the scrollbar so the last button is not flush against it. */
+  padding-right: 0.15rem;
+}
+
+.graph-column > .panel {
+  margin-bottom: 0;
 }
 
 .graph-node {

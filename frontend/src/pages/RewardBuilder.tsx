@@ -2,16 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth";
 import { SaveDialog } from "../components/SaveDialog";
+import { GraphShell } from "../components/GraphShell";
 import {
-  Background,
-  BackgroundVariant,
-  Controls,
   Handle,
-  MiniMap,
   Position,
-  ReactFlow,
   ReactFlowProvider,
-  SelectionMode,
   addEdge,
   useEdgesState,
   useNodesState,
@@ -20,7 +15,6 @@ import {
   type Edge,
   type Node,
   type NodeProps,
-  type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
@@ -44,7 +38,7 @@ import { evaluate } from "../reward/evaluate";
 import { createSolo } from "../game/spawn";
 import { copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
 import { useCanvasEditing } from "../graphKit/editing";
-import { usePaletteDrag, readDrop, dropPosition } from "../graphKit/drag";
+import { usePaletteDrag } from "../graphKit/drag";
 import { layoutGraph } from "../graphLayout";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
 import { ContextMenu } from "../components/ContextMenu";
@@ -186,7 +180,7 @@ export function RewardBuilder() {
 
 function RewardBuilderInner() {
   const { id } = useParams();
-  const { fitView, screenToFlowPosition, getViewport } = useReactFlow();
+  const { fitView } = useReactFlow();
 
   const [program, setProgram] = useState<RewardProgram>(() => PRESETS.default.build());
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
@@ -278,10 +272,13 @@ function RewardBuilderInner() {
   const fitted = useRef(false);
   useEffect(() => {
     if (fitted.current || !nodes.length) return;
-    fitted.current = true;
+    /* Latch only once the fit has actually run. Marking it before the timer fires meant a
+       second node update within the delay cancelled the timer and left the graph unfitted
+       for the life of the page. */
     const timer = setTimeout(() => {
+      fitted.current = true;
       void fitView({ padding: 0.12, minZoom: 0.25, maxZoom: 1 });
-    }, 120);
+    }, 260);
     return () => clearTimeout(timer);
   }, [nodes.length, fitView]);
 
@@ -765,8 +762,25 @@ function RewardBuilderInner() {
         </div>
       )}
 
-      <div className="graph-shell">
-        <aside className="panel">
+      <GraphShell
+        nodes={nodes}
+        edges={edges}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onConnect={onConnect}
+        nodeTypes={nodeTypes}
+        onNodeClick={setSelected}
+        onSelectionChange={(nodeIds, edgeIds) => {
+          setSelectedIds(nodeIds);
+          // A click on a connector selects it on its own, so one wire can be removed
+          // without touching the blocks at either end.
+          setSelectedEdgeId(edgeIds.length === 1 ? edgeIds[0] : null);
+        }}
+        onDropBlock={(kind, config, at) => spawnBlock(kind, config, at)}
+        onContextMenu={(at) => setMenu(at)}
+        toolbar={null}
+        palette={
+          <>
           {["source", "math", "logic", "geometry", "board", "output"].map((category) => (
             <div key={category}>
               <div className="muted" style={{ fontSize: "0.65rem", marginTop: "0.5rem" }}>
@@ -786,75 +800,10 @@ function RewardBuilderInner() {
               ))}
             </div>
           ))}
-        </aside>
-
-        <div className="graph-canvas">
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onNodeClick={(_, node) => setSelected(node.id)}
-            onSelectionChange={(params: OnSelectionChangeParams) => {
-              setSelectedIds(params.nodes.map((node) => node.id));
-              // A click on a connector selects it on its own, so one wire can be removed
-              // without touching the blocks at either end.
-              setSelectedEdgeId(params.edges.length === 1 ? params.edges[0].id : null);
-            }}
-            onPaneContextMenu={(event) => {
-              event.preventDefault();
-              const bounds = (event.target as HTMLElement)
-                .closest(".graph-canvas")
-                ?.getBoundingClientRect();
-              setMenu({ x: event.clientX, y: event.clientY });
-              void bounds;
-            }}
-            onNodeContextMenu={(event) => {
-              event.preventDefault();
-              setMenu({ x: event.clientX, y: event.clientY });
-            }}
-            onDragOver={(event) => {
-              // Only claim the drop when a palette item is actually in flight, so a file
-              // dragged over the canvas still behaves normally.
-              if (event.dataTransfer.types.includes("application/x-snake-block")) {
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "copy";
-              }
-            }}
-            onDrop={(event) => {
-              event.preventDefault();
-              const payload = readDrop(event);
-              palette.end();
-              if (!payload) return;
-              const at = dropPosition(event, { screenToFlowPosition, getViewport } as never);
-              spawnBlock(payload.kind, payload.config, at);
-            }}
-            /* Factorio-style: plain left drag always pans. A selection box only exists
-               while Ctrl or Cmd is held, so the common action never fights the rare one.
-               Shift-drag also selects, for the habit. */
-            selectionOnDrag={false}
-            selectionMode={SelectionMode.Partial}
-            selectionKeyCode={["Control", "Meta"]}
-            panOnDrag={[0, 1, 2]}
-            multiSelectionKeyCode={["Control", "Meta", "Shift"]}
-            deleteKeyCode={["Delete", "Backspace"]}
-            onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
-            onPaneClick={() => setSelectedEdgeId(null)}
-            nodeTypes={nodeTypes}
-            fitView
-            fitViewOptions={{ padding: 0.12, minZoom: 0.25, maxZoom: 1 }}
-            minZoom={0.4}
-            maxZoom={1.6}
-            proOptions={{ hideAttribution: true }}
-          >
-            <Background variant={BackgroundVariant.Lines} gap={24} color="#161616" />
-            <Controls showInteractive={false} />
-            <MiniMap pannable zoomable nodeColor="#2a2a2a" maskColor="#00000099" />
-          </ReactFlow>
-        </div>
-
-        <aside className="panel">
+          </>
+        }
+        inspector={
+          <>
           <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
             <strong style={{ fontSize: "0.7rem" }}>Inspector</strong>
             {selectedBlock && (
@@ -1038,8 +987,9 @@ function RewardBuilderInner() {
           </div>
             </>
           )}
-        </aside>
-      </div>
+          </>
+        }
+      />
     </div>
   );
 }

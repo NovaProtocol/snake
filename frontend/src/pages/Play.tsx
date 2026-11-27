@@ -13,6 +13,11 @@ interface PublicModel {
   model_url: string;
 }
 
+/** Anything in the 32-bit range the rng accepts. */
+function randomSeed(): number {
+  return Math.floor(Math.random() * 0x7fffffff);
+}
+
 export function Play() {
   const [models, setModels] = useState<PublicModel[]>([]);
   const [board, setBoard] = useState({ width: 20, height: 20 });
@@ -25,6 +30,7 @@ export function Play() {
   const [error, setError] = useState<string | null>(null);
   const [pace, setPace] = useState(50);
   const [result, setResult] = useState<string | null>(null);
+  const [seed, setSeed] = useState(() => randomSeed());
   const stopRef = useRef(false);
 
   useEffect(() => {
@@ -51,16 +57,22 @@ export function Play() {
     setResult(null);
     setRunning(true);
     stopRef.current = false;
+    // Re-roll so pressing Run twice does not replay the identical game.
+    const runSeed = randomSeed();
+    setSeed(runSeed);
 
     try {
       // Weights arrive as tensors and run on jax-js; there is no ONNX session any more.
       const modelA = await loadModel(aId);
       const modelB = mode === "versus" && bId ? await loadModel(bId) : null;
 
+      /* A fresh seed per run. The food position comes out of this seed, so a fixed one
+         meant versus mode opened on the same cell every time and played out identically -
+         there was nothing to watch. */
       const arenaState =
         mode === "versus" && modelB
-          ? createVersus(board.width, board.height, 1337, decayEvery, 4000)
-          : createSolo(board.width, board.height, 1337, 4000);
+          ? createVersus(board.width, board.height, runSeed, decayEvery, 4000)
+          : createSolo(board.width, board.height, runSeed, 4000);
 
       setArena({ ...arenaState, snakes: [...arenaState.snakes] });
 
@@ -79,7 +91,7 @@ export function Play() {
     } finally {
       setRunning(false);
     }
-  }, [aId, bId, board, decayEvery, mode, pace, models]);
+  }, [aId, bId, board, decayEvery, mode, pace, models, seed]);
 
   return (
     <div>
@@ -172,6 +184,9 @@ export function Play() {
               Stop
             </button>
             {result && <span className="badge badge--ok">{result}</span>}
+            <span className="muted" style={{ fontSize: "0.7rem" }}>
+              seed {seed}
+            </span>
           </div>
 
           {models.length === 0 && (
