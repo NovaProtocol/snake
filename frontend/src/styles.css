@@ -476,6 +476,7 @@ th.num {
 }
 
 .graph-node {
+  position: relative;
   border: 2px solid var(--line-strong);
   background: #000;
   padding: 0.4rem 0.6rem;
@@ -485,6 +486,51 @@ th.num {
 
 .graph-node.is-error {
   border-color: var(--danger);
+}
+
+/* A block that cannot run: outlined red but left in place.
+
+   Removing it, or refusing to save the graph it lives in, punishes someone mid-edit - the
+   graph is always half-built while you are building it. The block stays, marked, and the
+   note on the right says what is missing.
+
+   The side bars mark which end is wrong. A block missing an input should not look like its
+   output is broken too, so each side is drawn independently. */
+.graph-node.is-broken {
+  border-color: var(--danger);
+  background: #140a0a;
+}
+
+.graph-node__side {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 3px;
+  background: var(--danger);
+}
+
+.graph-node__side--in {
+  left: -2px;
+}
+
+.graph-node__side--out {
+  right: -2px;
+}
+
+/* The port that is actually the problem, so a five-input block does not leave you guessing
+   which one is unwired. */
+.reward-port.is-bad > span,
+.reward-port.is-bad > em {
+  color: var(--danger);
+}
+
+.reward-port.is-bad::after {
+  content: "";
+  position: absolute;
+  inset: -1px -3px;
+  border: 1px solid var(--danger);
+  border-radius: 3px;
+  pointer-events: none;
 }
 
 .graph-node__kind {

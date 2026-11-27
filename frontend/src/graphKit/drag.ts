@@ -33,7 +33,15 @@ export interface DragPayload {
 export function usePaletteDrag() {
   const [dragging, setDragging] = useState<DragPayload | null>(null);
 
-  const start = useCallback((event: React.DragEvent, payload: DragPayload) => {
+  /**
+   * Begin a drag.
+   *
+   * `scale` is the canvas's current zoom. The drag image is a bitmap taken at screen pixels,
+   * so a ghost rendered at 1:1 is wrong the moment the canvas is not: too large zoomed out,
+   * too small zoomed in. Scaling the offscreen element to match means the block under the
+   * pointer is the size it will be when it lands.
+   */
+  const start = useCallback((event: React.DragEvent, payload: DragPayload, scale = 1) => {
     event.dataTransfer.setData(DRAG_TYPE, JSON.stringify(payload));
     // Some browsers need a plain-text copy before they will start a drag at all.
     event.dataTransfer.setData("text/plain", payload.kind);
@@ -43,11 +51,17 @@ export function usePaletteDrag() {
        is missing, the browser's default image is used and nothing breaks. */
     const ghost = document.querySelector(`[${GHOST_ATTR}="${payload.kind}"]`);
     if (ghost instanceof HTMLElement) {
-      const box = ghost.getBoundingClientRect();
+      const inner = (ghost.firstElementChild as HTMLElement | null) ?? ghost;
+      /* Match the canvas zoom, and lay the element out at its scaled size before measuring:
+         the drag image is captured from the element as rendered, so a transform alone would
+         be ignored by some browsers. */
+      inner.style.transform = `scale(${scale})`;
+      inner.style.transformOrigin = "top left";
+      const box = inner.getBoundingClientRect();
       if (box.width > 0) {
         // Grab near the top-left, where the pointer actually took hold of the block, so the
-        // ghost does not float a whole node away from the cursor.
-        event.dataTransfer.setDragImage(ghost, 18, 14);
+        // ghost does not float a whole node away from the pointer.
+        event.dataTransfer.setDragImage(inner, 18 * scale, 14 * scale);
       }
     }
 
@@ -70,17 +84,38 @@ export function readDrop(event: React.DragEvent): DragPayload | null {
   }
 }
 
-/** Screen position of a drop, translated into canvas coordinates. */
+/** The background grid, in flow units. Must match `Background`'s gap. */
+export const GRID = 24;
+
+/**
+ * Move a position to the next grid cell.
+ *
+ * Deliberately rounds *up*, not to the nearest line. A block dragged to a point is placed in
+ * the cell whose top-left is at or after that point, so it never lands on top of the block
+ * that was already there - which is what "snap to the next size" means when you are placing
+ * things against a grid you can see. A zero position stays at zero.
+ */
+export function snapUp(value: number): number {
+  if (value <= 0) return 0;
+  return Math.ceil(value / GRID) * GRID;
+}
+
+export function snapPosition(point: { x: number; y: number }): { x: number; y: number } {
+  return { x: snapUp(point.x), y: snapUp(point.y) };
+}
+
+/** Screen position of a drop, translated into canvas coordinates.
+
+    `screenToFlowPosition` already subtracts the canvas's own offset and applies the pan and
+    zoom transform. Subtracting the element's bounds first, as this used to, corrected for
+    the offset twice and left the error growing with the zoom: the block landed somewhere
+    other than where it was dropped, further off the more the canvas was scaled. */
 export function dropPosition(
   event: React.DragEvent,
   instance: ReactFlowInstance | null,
 ): { x: number; y: number } {
   if (!instance) return { x: 0, y: 0 };
-  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  return instance.screenToFlowPosition({
-    x: event.clientX - bounds.left,
-    y: event.clientY - bounds.top,
-  });
+  return snapPosition(instance.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
 }
 
 /**
@@ -129,7 +164,18 @@ export function useNodeDragGuard(
 
       const before = origins.current;
       origins.current = new Map();
-      if (inside || !before.size) return;
+      if (inside && before.size) {
+        // Snap on release: the node slides to the grid line, so a dragged block lines up
+        // with its neighbours instead of sitting a few pixels off.
+        setNodes((current) =>
+          current.map((item) => {
+            if (!before.has(item.id)) return item;
+            return { ...item, position: snapPosition(item.position) };
+          }),
+        );
+        return;
+      }
+      if (!before.size) return;
 
       setNodes((current) =>
         current.map((item) => {

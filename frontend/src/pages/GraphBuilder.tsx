@@ -688,7 +688,7 @@ function Builder() {
         onNodeDragStart={dragGuard.onNodeDragStart}
         onNodeDragStop={dragGuard.onNodeDragStop}
         toolbar={null}
-        palette={
+        palette={({ start }) => (
           <>
           <div className="muted" style={{ fontSize: "0.65rem" }}>
             Inputs
@@ -722,7 +722,7 @@ function Builder() {
               key={item.kind}
               draggable
               onDragStart={(event) =>
-                palette.start(event, { kind: item.kind, config: item.defaults })
+                start(event, { kind: item.kind, config: item.defaults })
               }
               onDragEnd={palette.end}
               style={{ cursor: "grab" }}
@@ -745,7 +745,7 @@ function Builder() {
             Direction scores
           </button>
           </>
-        }
+        )}
         inspector={
           <>
           <div className="row row--between" style={{ marginBottom: "0.5rem" }}>

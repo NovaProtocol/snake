@@ -36,6 +36,7 @@ import {
   outputsOf,
   validateProgram,
   type PortSpec,
+  type ProgramIssue,
 } from "../reward/blocks";
 import { evaluate } from "../reward/evaluate";
 import { createSolo } from "../game/spawn";
@@ -78,6 +79,10 @@ interface BlockData extends Record<string, unknown> {
    node data meant a state write on every connection change, which re-ran the effect that
    wrote it: an infinite render loop. */
 let liveEdges: ProgramEdge[] = [];
+/* React Flow renders nodes through a component, so per-node errors have to reach it without
+   being part of the node data (which is what gets serialised on save). A module-level map
+   is the same trick already used for edges above, and is refreshed on every validation. */
+let liveIssues = new Map<string, ProgramIssue[]>();
 
 /* The body of a block, with no React Flow in it.
 
@@ -91,22 +96,35 @@ function BlockBody({
   selected,
   left,
   right,
+  issues = [],
 }: {
   block: BlockInstance;
   selected?: boolean;
   left?: (port: PortSpec) => ReactNode;
   right?: (port: PortSpec) => ReactNode;
+  /** Problems with this block. A broken one is outlined red rather than removed. */
+  issues?: ProgramIssue[];
 }) {
   const spec = BLOCK_BY_KIND.get(block.kind);
   const inputs = inputsOf(block, liveEdges);
   const outputs = outputsOf(block);
   const isReward = block.kind === "reward";
 
+  /* An error on one side turns that side red and leaves the other alone: a block missing its
+     second input should not look like its output is also broken. A whole-block error paints
+     the outline. */
+  const inError = issues.some((issue) => issue.side === "in" || issue.side === "block");
+  const outError = issues.some((issue) => issue.side === "out" || issue.side === "block");
+  const broken = issues.length > 0;
+
   return (
     <div
-      className={`graph-node reward-node${isReward ? " is-reward" : ""}`}
+      className={`graph-node reward-node${isReward ? " is-reward" : ""}${broken ? " is-broken" : ""}`}
       style={{ borderColor: selected ? "var(--accent)" : undefined }}
+      data-broken={broken || undefined}
     >
+      {inError ? <div className="graph-node__side graph-node__side--in" /> : null}
+      {outError ? <div className="graph-node__side graph-node__side--out" /> : null}
       <div className="graph-node__kind">
         {block.kind === "read"
           ? SUBJECTS.find((s) => s.key === block.config.subject)?.label ?? "read"
@@ -116,13 +134,20 @@ function BlockBody({
 
       <div className="reward-node__ports">
         <div className="reward-node__col">
-          {inputs.map((port) => (
-            <div className="reward-port reward-port--in" key={port.name}>
-              {left?.(port)}
-              <span>{port.label ?? port.name}</span>
-              <em style={{ color: TYPE_COLOR[port.type] }}>{TYPE_LABEL[port.type]}</em>
-            </div>
-          ))}
+          {inputs.map((port) => {
+            const bad = issues.some((issue) => issue.side === "in" && issue.port === port.name);
+            return (
+              <div
+                className={`reward-port reward-port--in${bad ? " is-bad" : ""}`}
+                key={port.name}
+                title={bad ? issues.find((i) => i.port === port.name)?.message : undefined}
+              >
+                {left?.(port)}
+                <span>{port.label ?? port.name}</span>
+                <em style={{ color: TYPE_COLOR[port.type] }}>{TYPE_LABEL[port.type]}</em>
+              </div>
+            );
+          })}
         </div>
         <div className="reward-node__col">
           {outputs.map((port) => (
@@ -144,6 +169,7 @@ function BlockNode({ data, selected }: NodeProps) {
     <BlockBody
       block={block}
       selected={selected}
+      issues={liveIssues.get(block.id) ?? []}
       left={(port) => (
         <Handle
           type="target"
@@ -342,6 +368,19 @@ function RewardBuilderInner() {
   } = canvas;
 
   const issues = useMemo(() => validateProgram(current), [current]);
+
+  /* Publishes per-block errors to the node component. Done here, after validation, because
+     a node cannot read the page's state and this is what its render depends on. */
+  const issuesByBlock = useMemo(() => {
+    const map = new Map<string, ProgramIssue[]>();
+    for (const issue of issues) {
+      if (!issue.blockId) continue;
+      map.set(issue.blockId, [...(map.get(issue.blockId) ?? []), issue]);
+    }
+    // The node component reads this during its own render, which is downstream of here.
+    liveIssues = map;
+    return map;
+  }, [issues]);
   const fatal = issues.filter((issue) => issue.fatal);
 
   /* Sample the program on a real arena so the user sees the number they are producing,
@@ -472,7 +511,6 @@ function RewardBuilderInner() {
     setSaving(true);
     setError(null);
     try {
-      if (fatal.length) throw new Error(fatal[0].message);
       const body = { ...current, ...dialog };
 
       /* Compared through the shared rule, not raw strings. Stored names can predate the
@@ -575,6 +613,7 @@ function RewardBuilderInner() {
 
   const selectedNode = nodes.find((node) => node.id === selected) ?? null;
   const selectedBlock = selectedNode ? (selectedNode.data as BlockData).block : null;
+  const selectedIssues = selectedBlock ? (issuesByBlock.get(selectedBlock.id) ?? []) : [];
   const selectedSpec = selectedBlock ? BLOCK_BY_KIND.get(selectedBlock.kind) : null;
 
   return (
@@ -831,7 +870,7 @@ function RewardBuilderInner() {
         onNodeDragStart={dragGuard.onNodeDragStart}
         onNodeDragStop={dragGuard.onNodeDragStop}
         toolbar={null}
-        palette={
+        palette={({ start }) => (
           <>
           {["source", "math", "logic", "geometry", "board", "output"].map((category) => (
             <div key={category}>
@@ -842,7 +881,7 @@ function RewardBuilderInner() {
                 <button
                   key={block.kind}
                   draggable
-                  onDragStart={(event) => palette.start(event, { kind: block.kind })}
+                  onDragStart={(event) => start(event, { kind: block.kind })}
                   onDragEnd={palette.end}
                   style={{ display: "block", width: "100%", marginBottom: 2, cursor: "grab" }}
                   title={`${block.description}  Drag onto the canvas to add it.`}
@@ -853,7 +892,7 @@ function RewardBuilderInner() {
             </div>
           ))}
           </>
-        }
+        )}
         inspector={
           <>
           <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
@@ -888,6 +927,18 @@ function RewardBuilderInner() {
                       <em className="muted" style={{ fontSize: "0.62rem" }}>
                         {TYPE_LABEL[port.type]}
                       </em>
+                      {port.optional ? null : (
+                        // Red, because "required" is the reason a block is outlined and
+                        // this is where you find out which port is the one missing.
+                        <em style={{ color: "var(--danger)", fontSize: "0.62rem" }}>
+                          {" "}(required)
+                        </em>
+                      )}
+                      {(port.maxConnections ?? 1) > 1 ? (
+                        <em className="muted" style={{ fontSize: "0.62rem" }}>
+                          {" "}· up to {port.maxConnections}
+                        </em>
+                      ) : null}
                     </p>
                   ))}
                 </div>
@@ -992,6 +1043,21 @@ function RewardBuilderInner() {
                   ))}
                 </div>
               )}
+
+              {/* What is wrong with this block, at the bottom where you look after reading
+                  what it expects. The block stays on the canvas; only running is refused. */}
+              {selectedIssues.length > 0 && (
+                <div style={{ marginTop: "0.6rem", borderTop: "1px solid #3a1a1a", paddingTop: "0.4rem" }}>
+                  {selectedIssues.map((issue, index) => (
+                    <p
+                      key={index}
+                      style={{ color: "var(--danger)", fontSize: "0.7rem", margin: "0.15rem 0" }}
+                    >
+                      ERROR: {issue.message}
+                    </p>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1026,16 +1092,12 @@ function RewardBuilderInner() {
               <p className="muted">Connect a Reward block to preview the value.</p>
             )}
 
-            {fatal.length > 0 && (
-              <div style={{ color: "#ff8b8b", marginTop: "0.4rem" }}>
-                {fatal.length} problem{fatal.length === 1 ? "" : "s"}:
-                <ul style={{ margin: "0.2rem 0 0 1rem", padding: 0 }}>
-                  {fatal.slice(0, 4).map((issue, index) => (
-                    <li key={index}>{issue.message}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            {fatal.length > 0 ? (
+              <p style={{ color: "var(--danger)", margin: "0.4rem 0 0", fontSize: "0.7rem" }}>
+                {fatal.length} block{fatal.length === 1 ? "" : "s"} cannot run yet. Saving is
+                unaffected; training will not start until they are fixed.
+              </p>
+            ) : null}
           </div>
             </>
           )}

@@ -30,11 +30,13 @@ import {
 } from "@xyflow/react";
 import { CANVAS_PROPS } from "../graphKit/editing";
 import { ScrollArea } from "./ScrollArea";
-import { dropPosition, readDrop, usePaletteDrag } from "../graphKit/drag";
+import { dropPosition, GRID, readDrop, usePaletteDrag } from "../graphKit/drag";
 
 export interface GraphShellProps {
-  /** Palette contents: the left column. */
-  palette: React.ReactNode;
+  /** Palette contents. Receives `start`, which begins a drag with the canvas's zoom. */
+  palette: (api: {
+    start: (event: React.DragEvent, payload: { kind: string; config?: Record<string, unknown> }) => void;
+  }) => React.ReactNode;
   /** Inspector contents: the right column. */
   inspector: React.ReactNode;
   /** The toolbar row above the canvas. */
@@ -84,6 +86,9 @@ function GraphShellInnerImpl({
   onNodeDragStop,
 }: GraphShellProps) {
   const drag = usePaletteDrag();
+  // The palette lives outside the canvas, so it needs the canvas's zoom to size its ghost.
+  const { getViewport } = useReactFlow();
+  const zoom = getViewport().zoom;
   const instance = useReactFlow();
 
   /* The canvas keeps its own viewport. Nothing here fits or centres the view on a change:
@@ -116,7 +121,7 @@ function GraphShellInnerImpl({
   return (
     <div className="graph-shell">
       <aside className="panel node-palette graph-column">
-        <ScrollArea>{palette}</ScrollArea>
+        <ScrollArea>{palette({ start: (event, payload) => drag.start(event, payload, zoom) })}</ScrollArea>
       </aside>
 
       <div className="graph-canvas">
@@ -148,6 +153,10 @@ function GraphShellInnerImpl({
           }}
           onDrop={handleDrop}
           nodeTypes={types}
+          /* Live snapping: the node tracks the grid while it moves, so it lands where the
+             preview shows. Release-snapping alone makes the block jump at the end. */
+          snapToGrid
+          snapGrid={[GRID, GRID]}
           minZoom={0.2}
           maxZoom={1.6}
           proOptions={{ hideAttribution: true }}

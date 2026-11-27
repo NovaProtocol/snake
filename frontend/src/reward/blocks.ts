@@ -16,6 +16,8 @@ export interface PortSpec {
   optional?: boolean;
   /** How the port reads in the inspector. */
   label?: string;
+  /** How many wires may arrive. Default 1. Use Infinity for "as many as you like". */
+  maxConnections?: number;
 }
 
 export type BlockCategory = "source" | "math" | "logic" | "geometry" | "board" | "output";
@@ -618,10 +620,21 @@ export function inputsOf(block: BlockInstance, edges: ProgramEdge[]): PortSpec[]
 export interface ProgramIssue {
   blockId: string | null;
   message: string;
+  /** Stops the program running. Reported on the block, but never blocks saving. */
   fatal: boolean;
+  /** Which side of the block the problem is on, so only that side goes red. */
+  port?: string;
+  side?: "in" | "out" | "block";
 }
 
-/** Check the wiring. Fatal issues stop training; warnings are advice. */
+/**
+ * Check the wiring.
+ *
+ * Nothing here prevents saving. A graph under construction is always half-broken, and being
+ * unable to save until every port is wired makes the editor hostile - you lose the layout
+ * you were building. A broken block is marked instead: red outline, a note saying what is
+ * wrong, and training refuses to start until it is fixed.
+ */
 export function validateProgram(program: RewardProgram): ProgramIssue[] {
   const issues: ProgramIssue[] = [];
   const blocks = new Map(program.blocks.map((block) => [block.id, block]));
@@ -666,6 +679,28 @@ export function validateProgram(program: RewardProgram): ProgramIssue[] {
     }
   }
 
+  /* More wires into a port than it can take. One input means one value, so a second wire is
+     silently ignored by the evaluator - better to say so than to let it look connected. */
+  for (const block of program.blocks) {
+    const spec = BLOCK_BY_KIND.get(block.kind);
+    if (!spec) continue;
+    for (const port of inputsOf(block, program.edges)) {
+      const limit = port.maxConnections ?? 1;
+      const arriving = program.edges.filter(
+        (edge) => edge.to === block.id && edge.toPort === port.name,
+      );
+      if (arriving.length > limit) {
+        issues.push({
+          blockId: block.id,
+          message: `${spec.label}: ${port.label ?? port.name} takes ${limit === 1 ? "one connection" : `${limit} connections`}, but ${arriving.length} are wired to it.`,
+          fatal: true,
+          port: port.name,
+          side: "in",
+        });
+      }
+    }
+  }
+
   for (const block of program.blocks) {
     const spec = BLOCK_BY_KIND.get(block.kind);
     if (!spec) {
@@ -685,6 +720,8 @@ export function validateProgram(program: RewardProgram): ProgramIssue[] {
           blockId: block.id,
           message: `${spec.label}: ${port.label ?? port.name} is not connected.`,
           fatal: true,
+          port: port.name,
+          side: "in",
         });
       }
     }
@@ -693,6 +730,7 @@ export function validateProgram(program: RewardProgram): ProgramIssue[] {
         blockId: block.id,
         message: "Read: tick at least one field to give it an output.",
         fatal: true,
+        side: "block",
       });
     }
   }
