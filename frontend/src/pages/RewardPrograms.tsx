@@ -131,8 +131,7 @@ export function RewardPrograms() {
         <div>
           <h1>Reward programs</h1>
           <p className="muted" style={{ margin: 0 }}>
-            The number a model is trained against, built as a block graph. Public programs
-            can be used by anyone.
+            The number a model is trained against, built as a block graph.
           </p>
         </div>
       </div>

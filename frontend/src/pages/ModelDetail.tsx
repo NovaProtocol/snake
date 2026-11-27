@@ -183,7 +183,7 @@ export function ModelDetail() {
           <h2>Live model</h2>
           {!live ? (
             <p className="muted">
-              Nothing published yet. Train, then promote the training state.
+              Nothing published yet.
             </p>
           ) : (
             <table>
@@ -273,8 +273,7 @@ export function ModelDetail() {
           <div>
             <h2>Benchmark</h2>
             <p className="muted" style={{ fontSize: "0.75rem", margin: 0 }}>
-              Plays the model on 20 fixed seeds and reports how it does. Nothing is trained
-              here, and the seed set is the same for every model so the numbers compare.
+              Plays the model on 20 fixed seeds.
             </p>
           </div>
           <div className="row">
@@ -298,8 +297,7 @@ export function ModelDetail() {
 
         {!evaluation ? (
           <p className="muted" style={{ fontSize: "0.75rem" }}>
-            No benchmark yet. Run one to see success rate, average length and how often the
-            board gets filled.
+            No benchmark yet.
           </p>
         ) : (
           <div className="grid grid--three">
@@ -389,11 +387,7 @@ export function ModelDetail() {
 
       <section className="panel">
         <h2>Actions</h2>
-        <p className="muted" style={{ fontSize: "0.75rem" }}>
-          Training mutates the working state in place. Promoting copies it into the
-          live slot with a new version number, which is what the arena and ranked
-          matches use.
-        </p>
+
         <div className="row">
           <Link to={`/models/${modelId}/train`}>
             <button>Start a training run</button>

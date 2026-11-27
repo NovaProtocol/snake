@@ -98,10 +98,7 @@ export function Play() {
       <div className="row row--between">
         <div>
           <h1>Arena</h1>
-          <p className="muted">
-            Inference runs here in your browser. Both snakes act on the same tick;
-            a slower model holds the tick for both.
-          </p>
+          <p className="muted">Both snakes act on the same tick.</p>
         </div>
         <span className="badge">
           {board.width}×{board.height}
@@ -197,8 +194,7 @@ export function Play() {
 
           {mode === "versus" && (
             <p className="muted" style={{ marginTop: "0.75rem", fontSize: "0.75rem" }}>
-              Score decays every {decayEvery} ticks; at zero the snake is eliminated.
-              A head-into-head or a wall ends the round.
+              Score decays every {decayEvery} ticks. At zero the snake is out.
             </p>
           )}
         </section>

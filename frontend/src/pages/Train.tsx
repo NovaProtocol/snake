@@ -169,7 +169,11 @@ export function Train() {
               `length ${snake?.cells.length ?? 0}`,
           );
           const elapsed = (performance.now() - startedAt) / 1000;
-          if (elapsed > 0.5) setTps(pool.ticks / elapsed);
+          /* Average across lanes, not the total. `pool.ticks` counts every lane's ticks, so
+             dividing by the lane count gives the speed of one snake - which is what the
+             running graph shows. The total made four lanes look four times faster than one
+             when they were only slightly ahead. */
+          if (elapsed > 0.5) setTps(pool.ticks / elapsed / Math.max(1, parallel));
         },
         onReward: (reward, _tick, episode, lane) => {
           // One buffer per lane, each a little longer than the graph draws so the visible
@@ -402,10 +406,7 @@ export function Train() {
       <div className="row row--between">
         <div>
           <h1>{model?.name ?? "Train"}</h1>
-          <p className="muted">
-            Your machine runs the training. Nothing is computed on the server, and the weights
-            are uploaded when you are done.
-          </p>
+
         </div>
         <span className="badge">{model?.training?.status ?? "no state"}</span>
       </div>
@@ -455,11 +456,7 @@ export function Train() {
             </label>
             <label
               className="field"
-              title={
-                "Each lane trains its own copy and the pool averages them together. " +
-                `This machine has ${coreSummary()}. One lane per physical core is the ` +
-                "default; more lanes oversubscribe the cores and mostly add contention."
-              }
+              title={`${coreSummary()}. One lane per physical core by default.`}
             >
               Parallel
               <input
@@ -540,9 +537,7 @@ export function Train() {
             </div>
             {schedule.length === 0 ? (
               <p className="muted" style={{ fontSize: "0.7rem", margin: 0 }}>
-                One program for the whole run. Add a stage to switch part-way. This machine
-                has {coreSummary()}, so it runs {workerCount()} lane
-                {workerCount() === 1 ? "" : "s"} by default.
+                One program for the whole run. Add a stage to switch part-way.
               </p>
             ) : (
               <div className="schedule">
@@ -588,8 +583,7 @@ export function Train() {
                   </div>
                 ))}
                 <p className="muted" style={{ fontSize: "0.68rem", margin: "0.2rem 0 0" }}>
-                  A stage of 0 episodes runs everything that remains. The last stage applies
-                  for the rest of the run.
+                  0 episodes runs everything that remains.
                 </p>
               </div>
             )}
@@ -616,7 +610,7 @@ export function Train() {
                 avg food <strong>{average.toFixed(2)}</strong>
               </span>
             ) : null}
-            <span title="Simulated ticks per second on this machine, for this page only">
+            <span title="Simulated ticks per second, per lane">
               speed <strong>{tps > 0 ? `${tps.toFixed(0)} tps` : "-"}</strong>
             </span>
           </div>

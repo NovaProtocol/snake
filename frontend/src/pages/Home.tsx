@@ -10,9 +10,7 @@ export function Home() {
         <h1>Competitive AI Snake</h1>
         <p className="muted" style={{ maxWidth: "60ch" }}>
           Build a neural network on a canvas, train it against your own reward
-          settings on the server, promote the trained state, and race or fight it.
-          Inference runs in your browser; ranked matches run on the server with a
-          fair tick barrier.
+          settings, then race or fight it.
         </p>
       </section>
 
@@ -20,8 +18,7 @@ export function Home() {
         <div className="panel">
           <h2>01 · Build</h2>
           <p className="muted">
-            Wire any graph you like — activations straight on the board, odd
-            branch merges, unusual layer orders. Only tensor shapes are checked.
+            Wire any graph you like. Only tensor shapes are checked.
           </p>
           <Link to={user ? "/models" : "/login"}>
             <button className="primary">
@@ -32,10 +29,7 @@ export function Home() {
 
         <div className="panel">
           <h2>02 · Train</h2>
-          <p className="muted">
-            Solo or versus. The server owns the run and writes checkpoints; you
-            can watch the live training state without leaving the page.
-          </p>
+          <p className="muted">Solo or versus, running in your browser.</p>
           <Link to={user ? "/models" : "/login"}>
             <button>{user ? "Start a run" : "Log in to train"}</button>
           </Link>
