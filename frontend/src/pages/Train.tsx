@@ -6,6 +6,7 @@ import { Board, laneHue } from "../components/Board";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ServerTraining } from "../components/ServerTraining";
+import { useTrainingQueue } from "../components/useTrainingQueue";
 import { InferencePreview, type PreviewResult } from "../components/InferencePreview";
 import { playEpisode, PREVIEW_SEED } from "../train/preview";
 import { checkGraph } from "../train/graphCost";
@@ -65,6 +66,9 @@ export function Train() {
   const trainer = useRef<TrainerPool | null>(null);
   const stopped = useRef(true);
   const series = useSeries(modelId, mode);
+  /* One poll for the whole page. The browser trainer has to know whether a server run is
+     queued or training, because the two write the same weights file. */
+  const training = useTrainingQueue();
 
   /**
    * Play one episode from whatever the training state currently holds.
@@ -99,6 +103,17 @@ export function Train() {
       setPreviewBusy(false);
     }
   }, [modelId]);
+
+  /* Refresh the preview whenever the server finishes a batch, so the right-hand board keeps
+     up with what the run is producing instead of showing the weights it started with. */
+  const finishedBatches = training.job?.batches_done ?? 0;
+  const lastPreviewed = useRef(0);
+  useEffect(() => {
+    if (where !== "server" || previewBusy) return;
+    if (finishedBatches <= lastPreviewed.current) return;
+    lastPreviewed.current = finishedBatches;
+    void generatePreview();
+  }, [finishedBatches, where, previewBusy, generatePreview]);
 
   const refresh = useCallback(async () => {
     try {
@@ -157,6 +172,12 @@ export function Train() {
 
   const start = useCallback(async () => {
     setError(null);
+    /* A server run writes the same weights, so the two cannot be allowed to overlap. Starting
+       here takes the machine: the queued or running job is cancelled rather than silently
+       losing work to whichever finished last. */
+    if (training.blocking) {
+      await training.cancel();
+    }
     setStatus("loading the graph and weights…");
     setEpisodesDone(0);
     setHistory([]);
@@ -318,7 +339,7 @@ export function Train() {
       setRunning(false);
       setError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, [modelId, episodes, untilStopped, series]);
+  }, [modelId, episodes, untilStopped, series, training]);
 
   const stop = useCallback(() => {
     stopped.current = true;
@@ -483,6 +504,7 @@ export function Train() {
 
       {where === "server" ? (
         <ServerTraining
+          training={training}
           modelId={modelId}
           program={program}
           onPickProgram={() => {
@@ -496,6 +518,8 @@ export function Train() {
           saving={uploading}
           resetting={resetBusy}
           onPreview={() => void generatePreview()}
+          preview={preview}
+          previewBusy={previewBusy}
         />
       ) : null}
 
@@ -564,7 +588,16 @@ export function Train() {
                 Stop
               </button>
             ) : (
-              <button className="primary" onClick={() => void start()}>
+              <button
+                className="primary"
+                onClick={() => void start()}
+                disabled={Boolean(training.blocking)}
+                title={
+                  training.blocking
+                    ? "a server run holds this model - cancel it, or wait for it to finish"
+                    : "train here, on this machine"
+                }
+              >
                 Start training
               </button>
             )}

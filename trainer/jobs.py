@@ -169,7 +169,9 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 "episodes": stats.episodes,
                 "ticks": stats.ticks,
                 "food": stats.food,
-                "eps": round(job.batches_done / elapsed, 3) if elapsed > 0 else 0,
+                # Seconds per batch. Batches per second reads as 0.06, which says nothing to
+                # anyone; 16 is a number you can compare against the last run.
+                "seconds_per_batch": round(elapsed / job.batches_done, 2) if job.batches_done else 0,
             },
         )
         append_console(

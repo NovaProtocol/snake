@@ -10,49 +10,18 @@
    someone who closed the tab, so the loop lives where the intent does. */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { HistoryPoint, useTrainingQueue } from "./useTrainingQueue";
+import { InferencePreview } from "./InferencePreview";
+import type { PreviewResult } from "./InferencePreview";
 import type { RewardProgram } from "../reward/blocks";
 import { compileProgram } from "../reward/compile";
-
-interface QueuePlace {
-  state: "queued" | "next" | "running";
-  ahead: number;
-  total: number;
-}
-
-interface HistoryPoint {
-  batch: number;
-  length: number;
-  min_length: number;
-  max_length: number;
-  episodes: number;
-  ticks: number;
-  food: number;
-  eps: number;
-}
-
-interface Job {
-  id: number;
-  model_id: number;
-  status: string;
-  mode: string;
-  batches: number;
-  batches_done: number;
-  batch_size: number;
-  error: string | null;
-  cancel_requested: boolean;
-  queue: QueuePlace;
-  history: HistoryPoint[];
-  console: Array<{ at: string; line: string }>;
-  summary: Record<string, unknown>;
-  date_started: string | null;
-  date_finished: string | null;
-}
 
 /** Batches per run. Short enough that a queue moves, long enough to learn something. */
 const DEFAULT_BATCHES = 20;
 const MAX_BATCH = 1024;
 
 export function ServerTraining({
+  training,
   modelId,
   program,
   onPickProgram,
@@ -63,7 +32,11 @@ export function ServerTraining({
   saving,
   resetting,
   onPreview,
+  preview,
+  previewBusy,
 }: {
+  /** The shared queue: one poll for the whole page, so browser and server cannot disagree. */
+  training: ReturnType<typeof useTrainingQueue>;
   modelId: number;
   program: RewardProgram | null;
   onPickProgram: () => void;
@@ -74,16 +47,23 @@ export function ServerTraining({
   saving: boolean;
   resetting: boolean;
   onPreview: () => void;
+  preview: PreviewResult | null;
+  previewBusy: boolean;
 }) {
-  const [job, setJob] = useState<Job | null>(null);
+  const { job, setJob, cancel } = training;
   const [batches, setBatches] = useState(DEFAULT_BATCHES);
   const [untilStopped, setUntilStopped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const timer = useRef<number | null>(null);
   /* The last job this component re-queued from, so a finished job is followed by exactly one
      new one rather than a new one on every poll. */
   const requeued = useRef<number | null>(null);
+  /* Whether this session was started deliberately by pressing Start.
+
+     Ticking "until stopped" must not begin training - it only says what should happen once
+     training does start. Without this, the page loaded with a finished job from last time,
+     the effect saw "done" and queued a new run the moment the box was clicked. */
+  const started = useRef(false);
 
   const queue = useCallback(async () => {
     setError(null);
@@ -109,7 +89,7 @@ export function ServerTraining({
       if (!response.ok) {
         throw new Error(body.detail ? String(body.detail) : `could not queue (${response.status})`);
       }
-      setJob(body as Job);
+      setJob(body);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -117,31 +97,12 @@ export function ServerTraining({
     }
   }, [program, modelId, batches, mode]);
 
-  const poll = useCallback(async () => {
-    try {
-      const response = await fetch(`/api/training/queue`);
-      if (!response.ok) return;
-      const body = await response.json();
-      setJob(body.mine ?? null);
-    } catch {
-      // A dropped poll is not worth reporting; the next one will succeed or it will not.
-    }
-  }, []);
-
-  useEffect(() => {
-    void poll();
-    timer.current = window.setInterval(() => void poll(), 2000);
-    return () => {
-      if (timer.current) window.clearInterval(timer.current);
-    };
-  }, [poll]);
-
   /* Until stopped: queue again when the last job finishes.
 
      The server only ever sees a finite job, so a closed tab stops the loop by simply not
      running this code. That is the whole reason the flag is not sent to the server. */
   useEffect(() => {
-    if (!untilStopped || !job) return;
+    if (!untilStopped || !started.current || !job) return;
     if (job.status !== "done" && job.status !== "failed" && job.status !== "cancelled") return;
     if (requeued.current === job.id) return;
     requeued.current = job.id;
@@ -150,24 +111,13 @@ export function ServerTraining({
     return () => window.clearTimeout(timer);
   }, [untilStopped, job, queue]);
 
-  async function cancel() {
-    if (!job) return;
-    setUntilStopped(false);
-    setBusy(true);
-    try {
-      const response = await fetch(`/api/training/jobs/${job.id}/cancel`, { method: "POST" });
-      if (response.ok) setJob((await response.json()) as Job);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const live = job && (job.status === "queued" || job.status === "running");
   const done = job ? job.batches_done : 0;
   const total = job ? job.batches : 0;
   const percent = total ? Math.round((done / total) * 100) : 0;
 
   return (
+    <div className="grid grid--two">
     <section className="panel">
       <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
         <strong style={{ fontSize: "0.8rem", letterSpacing: "0.08em" }}>TRAIN ON THE SERVER</strong>
@@ -234,11 +184,25 @@ export function ServerTraining({
 
       <div className="row">
         {live ? (
-          <button className="danger" onClick={() => void cancel()} disabled={busy}>
+          <button
+            className="danger"
+            onClick={() => {
+              started.current = false;
+              void cancel();
+            }}
+            disabled={busy}
+          >
             {job!.status === "queued" ? "Leave queue" : "Cancel"}
           </button>
         ) : (
-          <button className="primary" onClick={() => void queue()} disabled={busy || !program}>
+          <button
+            className="primary"
+            onClick={() => {
+              started.current = true;
+              void queue();
+            }}
+            disabled={busy || !program}
+          >
             {busy ? "Queuing…" : "Start training"}
           </button>
         )}
@@ -360,12 +324,18 @@ export function ServerTraining({
         </div>
       ) : null}
 
-      <div className="row" style={{ marginTop: "0.6rem" }}>
-        <button onClick={onPreview} className="small">
-          Preview the trained model
-        </button>
-      </div>
     </section>
+
+    {/* The preview sits where the browser view keeps its live board: same place, same size,
+        so switching trainers does not move the thing you are watching. */}
+    <InferencePreview
+      result={preview}
+      busy={previewBusy}
+      onRefresh={onPreview}
+      title="Inference preview"
+      note="Replayed from the weights after the last finished batch. Nothing is trained."
+    />
+    </div>
   );
 }
 
@@ -379,7 +349,17 @@ function BatchStats({ points }: { points: HistoryPoint[] }) {
       <Stat label="length max" value={last.max_length.toFixed(0)} />
       <Stat label="episodes" value={String(last.episodes)} />
       <Stat label="ticks" value={String(last.ticks)} />
-      <Stat label="batches/s" value={last.eps.toFixed(2)} />
+      <Stat
+        label="sec / batch"
+        value={
+          last.seconds_per_batch != null
+            ? last.seconds_per_batch.toFixed(1)
+            : /* Older points carry only the rate; show it converted rather than a gap. */
+              (last as { eps?: number }).eps
+              ? (1 / (last as { eps?: number }).eps!).toFixed(1)
+              : "—"
+        }
+      />
     </div>
   );
 }
