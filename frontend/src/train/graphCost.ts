@@ -73,6 +73,36 @@ export interface GraphCost {
  * Throws if the graph is not shape-valid, which is the same condition the compile path
  * rejects - so a graph that cannot be costed cannot be trained either.
  */
+/**
+ * The nodes that actually reach the output.
+ *
+ * A block wired to nothing costs nothing: it is never executed, so it holds no activation
+ * and no parameter is used. Counting it would make the readout disagree with the run, and
+ * the run is the thing being estimated. Two blocks wired to each other but not to the output
+ * are equally dead and equally excluded.
+ */
+export function liveNodes(graph: GraphDef): Set<string> {
+  const output = graph.nodes.find((node) => node.kind === "output");
+  if (!output) return new Set();
+
+  // Walk backwards: a node is live if it feeds something live.
+  const parents = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    parents.set(edge.to, [...(parents.get(edge.to) ?? []), edge.from]);
+  }
+  const live = new Set<string>([output.id]);
+  const stack = [output.id];
+  while (stack.length) {
+    const id = stack.pop()!;
+    for (const from of parents.get(id) ?? []) {
+      if (live.has(from)) continue;
+      live.add(from);
+      stack.push(from);
+    }
+  }
+  return live;
+}
+
 export function estimateGraph(
   graph: GraphDef,
   width: number,
@@ -80,6 +110,7 @@ export function estimateGraph(
   batch: number,
 ): GraphCost {
   const shapes = shapeGraph(graph, width, height);
+  const live = liveNodes(graph);
   const cells = width * height;
 
   let params = 0;
@@ -88,6 +119,8 @@ export function estimateGraph(
   let peakActivation = 0;
 
   for (const node of graph.nodes) {
+    // A block not connected to the output is never run, so it costs nothing.
+    if (!live.has(node.id)) continue;
     const out = shapes.get(node.id);
     if (!out) continue;
     const elements = out.reduce((a, b) => a * b, 1);

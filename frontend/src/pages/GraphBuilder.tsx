@@ -23,6 +23,8 @@ import { fillBoard, helpFor } from "../graphHelp";
 import { copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
 import { useCanvasEditing } from "../graphKit/editing";
 import { GraphShell } from "../components/GraphShell";
+import { tidyPositions } from "../graphKit/tidy";
+import { CostReadout } from "../components/CostReadout";
 import { GhostNode } from "../components/GhostNode";
 import { usePaletteDrag, useNodeDragGuard } from "../graphKit/drag";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
@@ -396,12 +398,12 @@ function Builder() {
   }
 
   function tidy() {
-    const positions = layoutGraph(
-      nodes.map((node) => ({
-        id: node.id,
-        kind: (node.data as unknown as NodeData).kind,
-      })),
-      edges.map((edge) => ({ from: edge.source, to: edge.target })),
+    /* Only the wired-up part is laid out. An orphan has no place in the flow, so moving it
+       loses where the user put it and makes the tidy-up look like it scrambled the canvas. */
+    const positions = tidyPositions(
+      nodes,
+      edges,
+      (node) => (node.data as unknown as NodeData).kind,
     );
     canvas.history.commit(nodes, edges);
     setNodes((current) =>
@@ -558,6 +560,7 @@ function Builder() {
           <span className="muted">
             {saved ? `training graph saved ${saved}` : "unsaved"}
           </span>
+          <CostReadout definition={toDefinition(nodes, edges)} />
           <button onClick={tidy} title="Re-arrange the blocks from scratch">
             Re-format
           </button>
@@ -622,6 +625,26 @@ function Builder() {
             }}
           >
             Cut wire
+          </button>
+          <button
+            disabled={!selectedIds.length}
+            className="danger"
+            title="Delete the selected blocks"
+            onClick={() => {
+              const doomed = new Set(selectedIds);
+              const nextNodes = nodes.filter((node) => !doomed.has(node.id));
+              const nextEdges = edges.filter(
+                (edge) => !doomed.has(edge.source) && !doomed.has(edge.target),
+              );
+              canvas.history.commit(nodes, edges);
+              setNodes(nextNodes);
+              setEdges(nextEdges);
+              canvas.history.adopt(nextNodes, nextEdges);
+              setSelectedIds([]);
+              setSaved(`deleted ${doomed.size} block(s)`);
+            }}
+          >
+            Delete
           </button>
           <button onClick={() => void exportString()}>Share string</button>
           <button onClick={() => void importString()}>Import string</button>

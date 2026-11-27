@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth";
 import { SaveDialog } from "../components/SaveDialog";
 import { GhostNode } from "../components/GhostNode";
+import { tidyPositions } from "../graphKit/tidy";
 import { sameProgramName } from "../reward/naming";
 import { GraphShell } from "../components/GraphShell";
 import {
@@ -43,7 +44,6 @@ import { createSolo } from "../game/spawn";
 import { copySelection, pasteClipboard, clipboardSize } from "../graphKit/history";
 import { useCanvasEditing } from "../graphKit/editing";
 import { usePaletteDrag, useNodeDragGuard } from "../graphKit/drag";
-import { layoutGraph } from "../graphLayout";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
 import { ContextMenu } from "../components/ContextMenu";
 
@@ -766,9 +766,12 @@ function RewardBuilderInner() {
           <button onClick={() => void importString()}>Import string</button>
           <button
             onClick={() => {
-              const positions = layoutGraph(
-                current.blocks.map((block) => ({ id: block.id, kind: block.kind })),
-                current.edges.map((edge) => ({ from: edge.from, to: edge.to })),
+              /* Only blocks that reach the Reward block are laid out. A block wired to
+                 nothing has no place in the flow, and moving it loses where it was put. */
+              const positions = tidyPositions(
+                nodes,
+                edges,
+                (node) => (node.data as BlockData).block.kind,
               );
               canvas.history.commit(nodes, edges);
               setNodes((currentNodes) =>
