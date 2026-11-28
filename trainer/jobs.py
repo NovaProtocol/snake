@@ -11,6 +11,7 @@ a queued job can be stopped within one batch rather than at the end.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from pathlib import Path
@@ -25,7 +26,7 @@ from shared.config import get_config
 from shared.models import ModelGraph, ModelVersion, TrainingJob, utcnow
 from shared.queue import append_console, append_history, finish
 from shared.series import append_point
-from trainer.batched import BatchedTrainer
+from trainer.batched import BatchStats, BatchedTrainer
 from trainer.export import save_state, write_weight_mirror
 from trainer.to_torch import build
 from trainer.worker import model_dir
@@ -36,10 +37,6 @@ log = logging.getLogger("trainer")
 # die. This is only a guard: a policy that never dies must not hang the worker, and 20,000
 # ticks is fifty crossings of a 20x20 board.
 MAX_TICKS_PER_BATCH = 20_000
-
-# Ticks a batch runs before returning to check for a cancel. Small enough that the button
-# responds in a few seconds, large enough that the bookkeeping is noise.
-SLICE_TICKS = 2_000
 
 
 def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
@@ -83,26 +80,6 @@ def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
     missing, _unexpected = module.load_state_dict(loaded, strict=False)
     report["missing"] = len(missing or [])
     return report
-
-
-def _merge_slices(slices: list, batch: int):
-    """Fold a batch's slices into one report.
-
-    A sliced batch trains once per slice (the optimiser steps each time), which is a slightly
-    different update than one step over the whole batch - but the alternative is a cancel that
-    takes twenty minutes, and the difference in the update is not what anyone is watching.
-    """
-    from trainer.batched import BatchStats
-
-    merged = BatchStats()
-    for part in slices:
-        merged.episodes += part.episodes
-        merged.ticks += part.ticks
-        merged.food += part.food
-        merged.rewards += part.rewards
-        merged.lengths.extend(part.lengths)
-        merged.complete = part.complete
-    return merged
 
 
 async def run_job(db: AsyncSession, job: TrainingJob) -> None:
@@ -183,27 +160,38 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
 
     for index in range(job.batches_done, job.batches):
         await db.refresh(job)
-        cancel_flag[0] = bool(job.cancel_requested)
+        cancel_flag[0] = bool(job.cancel_requested or job.force_stop)
 
-        # A batch is one life per arena, which is minutes of work. Run it in slices so a
-        # cancel is noticed within SLICE_TICKS rather than after the whole batch, and so the
-        # console shows progress while it happens.
+        # The batch runs in a thread while this coroutine polls for a stop.
+        #
+        # The trainer is synchronous and the session is not, so a poll inside the tick loop
+        # would have to be a synchronous query - and the session cannot be used off the event
+        # loop. A thread lets the batch run at full speed while the flag is refreshed here,
+        # which is the only arrangement where a stop lands mid-batch rather than after it.
         batch_started = time.perf_counter()
-        slice_stats: list = []
-        while True:
-            part = trainer.train_batch(
-                max_ticks=MAX_TICKS_PER_BATCH, tick_limit=SLICE_TICKS
-            )
-            slice_stats.append(part)
-            if part.complete:
-                break
+        loop = asyncio.get_running_loop()
+        outcome: dict = {}
+
+        def run_batch() -> None:
+            try:
+                outcome["stats"] = trainer.train_batch(max_ticks=MAX_TICKS_PER_BATCH)
+            except Exception as caught:  # noqa: BLE001 - reported below
+                outcome["error"] = caught
+
+        worker = loop.run_in_executor(None, run_batch)
+
+        while not worker.done():
+            await asyncio.sleep(0.5)
             await db.refresh(job)
             cancel_flag[0] = bool(job.cancel_requested or job.force_stop)
             if cancel_flag[0]:
+                # The trainer sees this on its next tick and returns what it has.
                 break
 
-        # The slices are one batch; fold them together for the report.
-        stats = _merge_slices(slice_stats, batch)
+        await worker
+        if "error" in outcome:
+            raise outcome["error"]
+        stats = outcome.get("stats") or BatchStats()
         total_ticks += stats.ticks
 
         # Two kinds of stop, and the difference is what happens to this batch.
@@ -212,6 +200,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # after the last completed batch, so pressing it twice in a row changes nothing the
         # second time. A plain cancel keeps the batch's work, which is the gentler option and
         # the one that used to be the only option - when it discarded everything.
+        # `job` was refreshed inside the slice loop, so this reads the flag the user set.
         if job.force_stop:
             append_console(
                 job,

@@ -148,22 +148,22 @@ class BatchedTrainer:
 
     # -- one batch -------------------------------------------------------------------
 
-    def train_batch(self, max_ticks: int = 20_000, tick_limit: int | None = None) -> BatchStats:
+    def train_batch(self, max_ticks: int = 20_000) -> BatchStats:
         """Play one life per arena to completion, then update once.
 
-        `tick_limit` stops early and returns what was learned. It exists so a long batch can
-        be split into slices that check for a cancel between them: a batch is one life per
-        arena and a life runs hundreds of ticks, so without slicing a cancel could take
-        twenty minutes to land.
+        A batch is one episode per arena and ends when they have all died, so `episodes`
+        equals the batch size and every point on the curve describes complete lives rather
+        than a snapshot of snakes mid-wander.
 
-        A batch is one episode per arena, not a fixed slice of ticks. Every arena starts a
-        fresh life, and the batch ends when they have all died — so `episodes` equals the
-        batch size, and every point on the curve describes complete lives rather than a
-        snapshot of snakes that happen to be mid-wander.
+        It used to take a `tick_limit` so a long batch could be sliced for cancellation, but a
+        slice cannot work here: the batch's state is the arenas, their trajectories and the
+        accumulated gradient, and re-entering the method resets all three - so slicing made
+        the batch restart every 100 ticks and no life ever finished. Cancellation is handled
+        inside the loop instead, through `should_stop`, which the job points at a database
+        poll.
 
-        The only bound is `max_ticks`, which exists so a policy that never dies cannot hang
-        the worker. It is far above any natural death: a snake crossing the whole board is
-        400 ticks, and the block program's own stall guard ends one sooner than that.
+        `max_ticks` is only a guard: a policy that never dies must not hang the worker, and
+        20,000 is fifty crossings of a 20x20 board.
         """
         if not self.arenas:
             self.reset()
@@ -181,15 +181,13 @@ class BatchedTrainer:
         # Which arenas have finished their life. All of them must, or the batch is partial.
         finished = [False] * self.batch
 
-        played = 0
         for _step in range(max_ticks):
+            # Checked every tick. The job polls the database from this callback, so a stop
+            # lands within a second rather than at the end of a batch.
             if self.should_stop():
-                break
-            if tick_limit is not None and played >= tick_limit:
                 break
             if all(finished):
                 break
-            played += 1
 
             observations = [self._observe(slot) for slot in range(self.batch)]
             logits = self._forward(observations)
