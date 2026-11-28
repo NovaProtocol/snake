@@ -12,7 +12,7 @@
 import type { ArenaState } from "../game/engine";
 import type { GraphDef, WeightTensor } from "./jaxGraph";
 import { loadModel, decide } from "./jaxInference";
-import { createSolo } from "../game/spawn";
+import { createSolo, createVersus } from "../game/spawn";
 import { resolveTick, OUTPUT_ORDER } from "../game/engine";
 
 export interface PreviewFrame {
@@ -65,17 +65,28 @@ export function playEpisodes(
     seeds: number[];
     maxTicks?: number;
     keep?: number;
+    /**
+     * An opponent to play against. Its weights are loaded once, beside the first model, so a
+     * versus preview costs two loads rather than eighteen.
+     */
+    opponent?: { weights: WeightTensor[]; graph: GraphDef } | null;
+    decayEvery?: number;
   },
 ): PreviewSet {
   const model = loadModel(graph, weights, options.width, options.height);
+  const rival = options.opponent
+    ? loadModel(options.opponent.graph, options.opponent.weights, options.width, options.height)
+    : null;
+
   return {
     runs: options.seeds.map((seed) =>
-      playOne(model, {
+      playOne(model, rival, {
         width: options.width,
         height: options.height,
         seed,
         maxTicks: options.maxTicks,
         keep: options.keep,
+        decayEvery: options.decayEvery,
       }),
     ),
   };
@@ -84,18 +95,30 @@ export function playEpisodes(
 /** One episode on an already-loaded model. */
 function playOne(
   model: ReturnType<typeof loadModel>,
-  options: { width: number; height: number; seed: number; maxTicks?: number; keep?: number },
+  rival: ReturnType<typeof loadModel> | null,
+  options: {
+    width: number;
+    height: number;
+    seed: number;
+    maxTicks?: number;
+    keep?: number;
+    decayEvery?: number;
+  },
 ): PreviewResult {
-  const { width, height, seed, maxTicks = 2000, keep = 400 } = options;
-  const arena = createSolo(width, height, seed, maxTicks);
+  const { width, height, seed, maxTicks = 2000, keep = 400, decayEvery = 50 } = options;
+  const arena = rival
+    ? createVersus(width, height, seed, decayEvery, maxTicks)
+    : createSolo(width, height, seed, maxTicks);
 
   const frames: PreviewFrame[] = [{ arena: snapshot(arena), ticks: arena.ticks }];
   let stride = 1;
 
   while (!arena.done && arena.ticks < maxTicks) {
-    const direction = decide(model, arena, 0);
-    if (!direction) break;
-    resolveTick(arena, [direction]);
+    // Both snakes act on the same tick, which is what the arena does; a versus preview that
+    // stepped them separately would not be the game.
+    const directions = [decide(model, arena, 0)];
+    if (rival) directions.push(decide(rival, arena, 1));
+    resolveTick(arena, directions);
 
     /* Keep every frame until the cap, then every other, then every third. The early frames
        are the ones that show the opening; losing them to a long tail would be the wrong

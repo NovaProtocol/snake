@@ -257,26 +257,20 @@ function RewardBuilderInner() {
   const owner = user?.username ?? "me";
   const [board, setBoard] = useState({ width: 20, height: 20 });
   const [range, setRange] = useState<{ low: number; high: number } | null>(null);
-  /* Two ways in:
+  /* One way in: /reward-program/{id}, a library program by its own id.
 
-       /models/{modelId}/reward   edits the program attached to a model
-       /reward-program/{id}       opens a library program by its own id
-
-     They are different ids and the old code treated both as a model id, so opening
-     /reward-program/26 asked for the program of model 26 and showed the wrong thing. */
-  const isLibrary = window.location.pathname.includes("/reward-program/");
-  const programId = isLibrary && id ? Number(id) : null;
-  /* Kept read-only: a model's own program is still reachable at /models/:id/reward, and
-     the load path needs the id. Reward programs and models are otherwise unrelated, which
-     is why the editor no longer offers a model picker. */
-  const [modelId] = useState<number | null>(isLibrary || !id ? null : Number(id));
+     There used to be a second, /models/{modelId}/reward, which implied a program belonged to
+     a model. Programs and models are independent - they are combined when a run is started and
+     never stored together - so that route is gone and this editor no longer knows what a model
+     is. */
+  const programId = id ? Number(id) : null;
   const [canEdit, setCanEdit] = useState(true);
   const [programName, setProgramName] = useState<string>("");
   const [shareText, setShareText] = useState<string | null>(null);
   const palette = usePaletteDrag();
 
   const load = useCallback(
-    async (target: { programId: number } | { modelId: number }) => {
+    async (target: { programId: number }) => {
       try {
         const spec = await api.spec().catch(() => null);
         if (spec) setBoard(spec.board);
@@ -299,12 +293,6 @@ function RewardBuilderInner() {
           };
           setProgramName(body.name ?? "");
           setCanEdit(Boolean(body.can_edit ?? body.mine));
-        } else {
-          const response = await fetch(`/api/models/${target.modelId}/reward-program`);
-          const body = response.ok ? await response.json() : null;
-          loaded = body?.program ?? null;
-          setProgramName(loaded?.name ?? "");
-          setCanEdit(true);
         }
 
         const next = loaded ?? PRESETS.default.build();
@@ -321,8 +309,7 @@ function RewardBuilderInner() {
 
   useEffect(() => {
     if (programId != null && Number.isFinite(programId)) void load({ programId });
-    else if (modelId != null && Number.isFinite(modelId)) void load({ modelId });
-  }, [programId, modelId, load]);
+  }, [programId, load]);
 
   /* Fit the view once, when a graph first loads - not on every edit.
 

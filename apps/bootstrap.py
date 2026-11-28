@@ -60,6 +60,7 @@ async def migrate() -> None:
 
         await _add_missing_columns(connection, sorted(set(Base.metadata.tables) & set(names)))
         await _drop_stale_constraints(connection, sorted(set(Base.metadata.tables) & set(names)))
+        await _loosen_columns(connection, sorted(set(Base.metadata.tables) & set(names)))
 
 
 def _existing_columns(connection, table: str) -> set[str]:
@@ -125,6 +126,38 @@ async def _rebuild_without_constraint(
 
 def _index_names(connection, table: str) -> list[str]:
     return [index["name"] for index in inspect(connection).get_indexes(table)]
+
+
+# Columns the code now allows to be empty but the table still declares NOT NULL.
+#
+# `create_all` never alters an existing column, so a database created before the change keeps
+# the old constraint and every insert of a NULL fails - which is how the reward library broke
+# the moment a program stopped needing a model.
+NULLABLE_NOW: dict[str, tuple[str, ...]] = {
+    # A reward program is a standalone library entry: not attached to a model, not owned by
+    # one. Older rows keep whatever value they had; nothing reads it.
+    "reward_programs": ("model_id",),
+}
+
+
+async def _loosen_columns(connection: AsyncConnection, tables: list[str]) -> None:
+    """Drop NOT NULL from columns the code now allows to be empty."""
+    for table, columns in NULLABLE_NOW.items():
+        if table not in tables:
+            continue
+        for column in columns:
+            try:
+                if connection.dialect.name == "mysql":
+                    await connection.execute(
+                        text(f"ALTER TABLE {table} MODIFY `{column}` INT NULL")
+                    )
+                else:
+                    # SQLite cannot alter a column's nullability in place. Tests build the
+                    # schema from the model, so it is already correct there.
+                    continue
+                log.info("loosened %s.%s", table, column)
+            except Exception as caught:  # noqa: BLE001 - a migration must not stop the boot
+                log.warning("could not loosen %s.%s: %s", table, column, caught)
 
 
 async def _add_missing_columns(connection: AsyncConnection, tables: list[str]) -> None:
@@ -289,18 +322,16 @@ async def _seed_reward_programs(session, admin: User) -> None:
             continue
         # A starter program has no model of its own; it is a library entry. Zero is not a
         # valid foreign key, so it attaches to the seeded sample model but is owned by the
-        # system account and listed for everyone.
-        model = (await session.execute(select(Model).limit(1))).scalar_one_or_none()
-        if model is None:
-            return
-        # A leftover unique constraint can still reject a second entry for the same model.
-        # Saving inside a savepoint means that one failure skips this program instead of
-        # taking the whole application down on startup.
+        # system account and listed for everyone. No model is involved: a program is a
+        # standalone library entry, so the library seeds on an install with no models at all.
+        #
+        # Saving inside a savepoint means one bad row skips that program instead of taking the
+        # whole application down on startup.
         try:
             async with session.begin_nested():
                 session.add(
                     RewardProgramRow(
-                        model_id=model.id,
+                        model_id=None,
                         owner_id=owner_id,
                         name=name,
                         visibility="public",

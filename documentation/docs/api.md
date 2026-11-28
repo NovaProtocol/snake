@@ -55,6 +55,22 @@ The check shapes **partially**, so an unwired block is fine — dropping a node 
 wiring it is normal. Only what reaches the output is charged for, matching the trainer, which
 never evaluates a disconnected branch.
 
+## Reward programs are independent of models
+
+A program is a standalone library entry. It is not attached to a model, no model owns one, and
+the API exposes no `/models/{id}/reward-program` route — the two are combined when a run is
+started and never stored together.
+
+`reward_programs.model_id` is nullable and unused; older rows keep whatever value they had.
+
+## Releasing a model
+
+`POST /api/models/{id}/publish` copies the training **graph and weights together** onto the
+public model, in one step. They used to be published separately, which let the live slot hold
+weights trained on one architecture while public play loaded another.
+
+There is no `/graph/publish` route.
+
 ## Graph benchmark
 
 A graph must be **measured before it can be saved**. One run holds the only queue slot for its

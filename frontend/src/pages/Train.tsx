@@ -128,17 +128,11 @@ export function Train() {
 
   useEffect(() => {
     void refresh();
-    /* Every reward is a program, so a run needs one even when the model has none of its
-       own. The model's saved program wins; otherwise the system "Default" from the program
-       library is used, so pressing Start always works. */
-    fetch(`/api/models/${modelId}/reward-program`)
-      .then((response) => (response.ok ? response.json() : null))
-      .then(async (body) => {
-        if (body?.program) {
-          setProgram(body.program);
-          setProgramName(body.program.name ?? "custom");
-          return;
-        }
+    /* Every run needs a program, and a model does not own one - the two are independent, so
+       there is nothing model-scoped to look up. The system "Default" from the library is
+       loaded instead, and the picker replaces it if the user wants another. */
+    void (async () => {
+      try {
         const response = await fetch("/api/reward-programs/browse?sort=favourites");
         if (!response.ok) return;
         const list = await response.json();
@@ -158,8 +152,10 @@ export function Train() {
           edges: loaded.edges ?? [],
         });
         setProgramName(`${loaded.name} (system)`);
-      })
-      .catch(() => undefined);
+      } catch {
+        // Without a program the Start button stays disabled, which is the honest state.
+      }
+    })();
   }, [modelId, refresh]);
 
   // Leaving the page must stop the loop and dispose the workers, or a background tab would

@@ -456,33 +456,6 @@ async def get_benchmark(
     }
 
 
-@router.post("/{model_id}/graph/publish")
-async def publish_graph(
-    model_id: int,
-    user: User = Depends(require_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Copy the training graph onto the public one.
-
-    Separate from the save on purpose. Editing and publishing are different decisions: a
-    model being experimented on should not change what the arena plays until its owner
-    says so from the model page.
-    """
-    from shared.models import utcnow
-
-    model = await load_owned(db, model_id, user)
-    graph = (
-        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
-    ).scalar_one_or_none()
-    if graph is None:
-        raise HTTPException(status_code=400, detail="Save a graph first")
-
-    graph.public_definition = dict(graph.definition or {})
-    await db.commit()
-    # The model row carries the publish time, so the page can say what is live.
-    return {"ok": True, "published_at": utcnow().isoformat()}
-
-
 @router.post("/{model_id}/graph/validate")
 async def validate_graph(
     model_id: int,

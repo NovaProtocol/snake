@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.artifacts import state_path_for
-from shared.models import Model, ModelVersion, utcnow
+from shared.models import Model, ModelGraph, ModelVersion, utcnow
 
 
 class PromotionError(Exception):
@@ -98,6 +98,16 @@ async def promote_training_state(db: AsyncSession, model: Model) -> dict[str, An
     mirror = source.parent / "weights.json"
     if mirror.is_file():
         shutil.copy2(mirror, target.parent / "weights.json")
+
+    # The architecture goes public with the weights, in one step. Publishing them separately
+    # let the two halves drift: the live slot could hold weights trained on one graph while
+    # public play loaded another, and nothing said so. What is public is now exactly what was
+    # trained, copied at the same moment.
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalars().first()
+    if graph is not None:
+        graph.public_definition = dict(graph.definition or {})
 
     await db.commit()
     return {"ok": True, "version": live.version, "evaluation": report}

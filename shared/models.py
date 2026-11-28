@@ -141,13 +141,14 @@ class RewardProgramRow(Base):
     """
 
     __tablename__ = "reward_programs"
-    # No unique constraint on model_id. A program is a library entry that can be owned by
-    # the system or a user and reused by any model, so several may share a model_id (the
-    # seeded ones do).
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    model_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("models.id", ondelete="CASCADE"), nullable=False, index=True
+    # Nullable, and no longer meaningful. A program is a standalone library entry: it is not
+    # attached to a model, and no model owns one. The column survives only because older rows
+    # carry a value and dropping a column means a migration; nothing reads it to decide what a
+    # model may do. Treat `model_id IS NULL` as the normal state for anything new.
+    model_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("models.id", ondelete="SET NULL"), nullable=True, index=True
     )
     owner_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id"), nullable=False, index=True

@@ -24,7 +24,6 @@ from apps.access import require_owner, require_view
 from shared.db import get_db
 from shared.models import (
     Model,
-    RewardPlan,
     RewardProgramMark,
     RewardProgramRow,
     User,
@@ -100,76 +99,6 @@ async def _owned(db: AsyncSession, model_id: int, user: User) -> Model:
     return await load_owned_model(db, model_id, user)
 
 
-@router.get("/models/{model_id}/reward-program")
-async def get_program(
-    model_id: int,
-    user: User = Depends(require_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """The model's own program, or null when it has none and the built-in terms apply.
-
-    A model can legitimately have several: the starter programs are library entries that
-    attach to the seeded sample model rather than owning one, so more than one row shares
-    its model_id. `scalar_one_or_none` raised on that and turned a working page into a 500.
-    The oldest row wins, which is the one a user would have created first.
-    """
-    await _owned(db, model_id, user)
-    row = (
-        await db.execute(
-            select(RewardProgramRow)
-            .where(RewardProgramRow.model_id == model_id)
-            .order_by(RewardProgramRow.id)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        return {"program": None}
-    return {
-        "program": {
-            "version": 1,
-            "name": row.name,
-            "visibility": row.visibility,
-            "description": row.description,
-            "blocks": row.blocks or [],
-            "edges": row.edges or [],
-        },
-        "updated": row.date_modified.isoformat() if row.date_modified else None,
-    }
-
-
-@router.put("/models/{model_id}/reward-program")
-async def put_program(
-    model_id: int,
-    payload: ProgramPut,
-    user: User = Depends(require_user),
-    db: AsyncSession = Depends(get_db),
-):
-    await _owned(db, model_id, user)
-    _check(payload.program)
-
-    # Oldest row wins, matching the read route: several library programs may share a
-    # model_id because they attach to the seeded sample model rather than owning one.
-    row = (
-        await db.execute(
-            select(RewardProgramRow)
-            .where(RewardProgramRow.model_id == model_id)
-            .order_by(RewardProgramRow.id)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        row = RewardProgramRow(model_id=model_id, owner_id=user.id)
-        db.add(row)
-
-    row.name = payload.program.name
-    row.visibility = payload.program.visibility
-    row.description = payload.program.description
-    row.blocks = payload.program.blocks
-    row.edges = payload.program.edges
-    await db.commit()
-    return {"ok": True}
-
-
 @router.get("/reward-programs")
 async def list_public_programs(
     user: User = Depends(require_user),
@@ -201,96 +130,6 @@ async def list_public_programs(
             }
             for row in rows
         ]
-    }
-
-
-@router.delete("/models/{model_id}/reward-program", status_code=204)
-async def delete_program(
-    model_id: int,
-    user: User = Depends(require_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Remove the program so the built-in reward terms apply again."""
-    await _owned(db, model_id, user)
-    # Oldest row wins, matching the read route: several library programs may share a
-    # model_id because they attach to the seeded sample model rather than owning one.
-    row = (
-        await db.execute(
-            select(RewardProgramRow)
-            .where(RewardProgramRow.model_id == model_id)
-            .order_by(RewardProgramRow.id)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if row is not None:
-        await db.delete(row)
-        await db.commit()
-
-
-class VoteIn(BaseModel):
-    vote: int = Field(default=0, ge=-1, le=1)
-
-
-class FavouriteIn(BaseModel):
-    favourite: bool
-
-
-class PlanIn(BaseModel):
-    segments: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
-
-
-def _summary(
-    row: RewardProgramRow,
-    mine: bool,
-    mark,
-    owner: str | None = None,
-) -> dict:
-    """One program as the client sees it.
-
-    `name` is the bare name; `qualified` is `owner/name`, which is what a listing shows so
-    two people can each have an "early-game" without them looking identical.
-    """
-    return {
-        "id": row.id,
-        "model_id": row.model_id,
-        "name": row.name,
-        "qualified": f"{owner}/{clean_name(row.name)}" if owner else clean_name(row.name),
-        "owner": owner,
-        "visibility": row.visibility,
-        "description": row.description,
-        "tags": row.tags or [],
-        "blocks": row.blocks or [],
-        "edges": row.edges or [],
-        "mine": mine,
-        "my_vote": int(mark.vote) if mark else 0,
-        "favourite": bool(mark.favourite) if mark else False,
-    }
-
-
-async def _totals(db: AsyncSession, program_ids: list[int]) -> dict[int, dict[str, int]]:
-    """Upvotes, downvotes and favourite counts, in one grouped query."""
-    if not program_ids:
-        return {}
-    rows = (
-        await db.execute(
-            select(
-                RewardProgramMark.program_id,
-                func.sum(case((RewardProgramMark.vote > 0, 1), else_=0)),
-                func.sum(case((RewardProgramMark.vote < 0, 1), else_=0)),
-                func.sum(case((RewardProgramMark.favourite.is_(True), 1), else_=0)),
-            )
-            .where(RewardProgramMark.program_id.in_(program_ids))
-            .group_by(RewardProgramMark.program_id)
-        )
-    ).all()
-    return {
-        int(program_id): {
-            "up": int(up or 0),
-            "down": int(down or 0),
-            "favourites": int(fav or 0),
-            "score": int(up or 0) - int(down or 0),
-        }
-        for program_id, up, down, fav in rows
     }
 
 
@@ -359,9 +198,9 @@ async def create_program(
 ):
     """Create a new library program under this user's name.
 
-    A program has to hang off a model row because of the original schema. The library
-    programs are attached to the seeded sample model rather than owning one, which is why
-    several may share a model_id.
+    Standalone: a program is not attached to a model, and no model owns one. The old schema
+    forced a `model_id`, which is why creation used to fail on an empty install and why the
+    rewards page appeared to belong to a model. That coupling is gone.
     """
     _check(payload.program)
     name = clean_name(payload.program.name)
@@ -383,12 +222,8 @@ async def create_program(
             detail={"error": "name_taken", "message": "You already have a program by that name."},
         )
 
-    host = (await db.execute(select(Model).limit(1))).scalar_one_or_none()
-    if host is None:
-        raise HTTPException(status_code=409, detail="No model exists to attach a program to")
-
     row = RewardProgramRow(
-        model_id=host.id,
+        model_id=None,
         owner_id=user.id,
         name=name,
         visibility=payload.program.visibility,
@@ -562,86 +397,3 @@ async def _mark(db: AsyncSession, program_id: int, user_id: int) -> RewardProgra
         db.add(mark)
         await db.flush()
     return mark
-
-
-@router.get("/models/{model_id}/reward-plan")
-async def get_plan(
-    model_id: int,
-    user: User = Depends(require_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """The program schedule for this model, empty when it trains on one program."""
-    await _owned(db, model_id, user)
-    row = (
-        await db.execute(select(RewardPlan).where(RewardPlan.model_id == model_id))
-    ).scalar_one_or_none()
-    return {"segments": (row.segments if row else []) or []}
-
-
-@router.put("/models/{model_id}/reward-plan")
-async def put_plan(
-    model_id: int,
-    payload: PlanIn,
-    user: User = Depends(require_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Replace the schedule.
-
-    A segment is `{program_id, episodes}`. `program_id: null` means the built-in reward
-    terms, and `episodes: 0` means "everything that is left", so a plan always ends with a
-    catch-all rather than leaving late episodes without a program.
-    """
-    await _owned(db, model_id, user)
-
-    row = (
-        await db.execute(select(RewardPlan).where(RewardPlan.model_id == model_id))
-    ).scalar_one_or_none()
-    if row is None:
-        row = RewardPlan(model_id=model_id)
-        db.add(row)
-
-    cleaned = []
-    for segment in payload.segments:
-        program_id = segment.get("program_id")
-        episodes = int(segment.get("episodes") or 0)
-        if program_id is not None:
-            program = await db.get(RewardProgramRow, int(program_id))
-            if program is None:
-                raise HTTPException(
-                    status_code=422, detail=f"program {program_id} does not exist"
-                )
-            require_view(
-                program.owner_id,
-                user,
-                public=program.visibility == "public",
-                what=f"program {program_id}",
-            )
-        cleaned.append({"program_id": program_id, "episodes": max(0, episodes)})
-
-    row.segments = cleaned
-    await db.commit()
-    return {"ok": True, "segments": cleaned}
-
-
-@router.put("/reward-programs/{program_id}")
-async def update_program(
-    program_id: int,
-    payload: ProgramPut,
-    user: User = Depends(require_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Edit a library program in place. Only its owner may change it."""
-    row = await db.get(RewardProgramRow, program_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="Program not found")
-    require_owner(row.owner_id, user, "program")
-
-    _check(payload.program)
-    row.name = clean_name(payload.program.name)
-    row.visibility = payload.program.visibility
-    row.description = payload.program.description
-    row.blocks = payload.program.blocks
-    row.edges = payload.program.edges
-    row.tags = payload.program.tags
-    await db.commit()
-    return {"ok": True, "id": row.id}

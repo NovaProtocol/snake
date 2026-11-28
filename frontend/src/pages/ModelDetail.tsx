@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, type ModelSummary } from "../api";
+import { ModelPreview } from "../components/ModelPreview";
 
 function formatWeights(value: unknown): string {
   if (!value || typeof value !== "object") return "not saved yet";
@@ -19,6 +20,9 @@ export function ModelDetail() {
   const modelId = Number(id);
   const navigate = useNavigate();
   const [model, setModel] = useState<ModelSummary | null>(null);
+  /* Public models this one can be played against. Fetched separately because the preview needs
+     a list of candidates rather than a relationship - a model does not know its rivals. */
+  const [opponents, setOpponents] = useState<Array<{ id: number; name: string }>>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
@@ -35,31 +39,30 @@ export function ModelDetail() {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    void (async () => {
+      try {
+        const response = await fetch("/api/public/models");
+        if (!response.ok) return;
+        const body = await response.json();
+        setOpponents(
+          (body.data ?? [])
+            // The model cannot play itself, and an entry without weights cannot play at all.
+            .filter((item: { id: number }) => item.id !== modelId)
+            .map((item: { id: number; name: string }) => ({ id: item.id, name: item.name })),
+        );
+      } catch {
+        // Without opponents the versus selector is empty; solo still works.
+      }
+    })();
+  }, [modelId]);
+
   /* One action: compile, benchmark, go live. The two old buttons were a trap. Compile
      queued work for the worker and returned before it finished, so the page said "queued"
      and never updated; and nothing told you whether the result was public or not. */
   /* Queue the publish, then poll. The work runs in the trainer worker, not in this
      request: doing it inline outlasted the proxy's 100-second timeout, so the browser got
      an HTML 504 while the server finished the job and the page never said so. */
-  /* Separate from publishing the trained weights: the graph is what the network looks
-     like, the weights are what it learned. Editing either stays private until this page
-     says otherwise. */
-  const [graphBusy, setGraphBusy] = useState(false);
-  async function publishGraph() {
-    setError(null);
-    setNotice(null);
-    setGraphBusy(true);
-    try {
-      await api.publishGraph(modelId);
-      setNotice("Published. The public graph now matches the training graph.");
-      await refresh();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setGraphBusy(false);
-    }
-  }
-
   async function publish() {
     setError(null);
     setNotice("Queued. Compiling and benchmarking…");
@@ -127,19 +130,11 @@ export function ModelDetail() {
         <div className="row">
           <button onClick={() => navigate(`/models/${modelId}/graph`)}>Graph</button>
           <button onClick={() => navigate(`/models/${modelId}/train`)}>Train</button>
-          <button onClick={() => navigate(`/models/${modelId}/reward`)}>Reward</button>
-          <button
-            onClick={() => void publishGraph()}
-            disabled={graphBusy}
-            title="Copy the training graph to the public one. Weights are published separately."
-          >
-            {graphBusy ? "Publishing graph…" : "Publish graph"}
-          </button>
           <button
             className="primary"
             onClick={() => void publish()}
             disabled={publishing}
-            title="Compile the training state, benchmark it, and make it the public model"
+            title="Copy the training graph and its weights onto the public model, in one step"
           >
             {publishing ? "Publishing…" : "Update public state"}
           </button>
@@ -239,6 +234,14 @@ export function ModelDetail() {
         </section>
       </div>
 
+
+      <ModelPreview
+        modelId={modelId}
+        hasPublic={Boolean(live)}
+        hasTraining={Boolean(training)}
+        board={boardRef ?? { width: 20, height: 20 }}
+        opponents={opponents}
+      />
     </div>
   );
 }
