@@ -173,6 +173,7 @@ async def reclaim_stale(db: AsyncSession) -> int:
         row.status = "queued"
         row.date_started = None
         row.cancel_requested = False
+        row.force_stop = False
         append_console(row, "reclaimed after the worker stopped responding")
         recovered += 1
 
@@ -224,14 +225,25 @@ async def finish(
     await db.commit()
 
 
-async def request_cancel(db: AsyncSession, job: TrainingJob) -> TrainingJob:
+async def request_cancel(db: AsyncSession, job: TrainingJob, *, force: bool = False) -> TrainingJob:
     """Leave the queue, or stop a running job.
 
-    A flag rather than a delete: the worker holds this row and may be mid-batch, and a
-    vanished row would leave it writing to something that no longer exists. Queued jobs are
-    marked cancelled immediately since nothing is reading them.
+    Two kinds of stop, because they mean different things:
+
+    - **Cancel** (`force=False`) ends the run but keeps what it has learned. The trainer stops
+      at the next slice, learns from the lives already finished, and saves.
+    - **Force stop** (`force=True`) ends it and throws away the batch in progress. What was
+      saved before that batch started is kept, so the model is not lost - only the work since
+      the last completed batch.
+
+    Both are flags rather than a delete: the worker holds this row and may be mid-batch, and a
+    vanished row would leave it writing to something that no longer exists. A queued job has
+    no worker reading it, so it is detached from the line immediately either way.
     """
-    job.cancel_requested = True
+    if force:
+        job.force_stop = True
+    else:
+        job.cancel_requested = True
     if job.status == "queued":
         job.status = "cancelled"
         job.date_finished = utcnow()
@@ -253,6 +265,7 @@ async def progress(db: AsyncSession, job: TrainingJob) -> dict:
         "batch_size": job.batch_size,
         "error": job.error,
         "cancel_requested": job.cancel_requested,
+        "force_stop": job.force_stop,
         "queue": place,
         "history": metrics.get("history") or [],
         "console": metrics.get("console") or [],

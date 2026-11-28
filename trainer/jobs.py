@@ -198,7 +198,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             if part.complete:
                 break
             await db.refresh(job)
-            cancel_flag[0] = bool(job.cancel_requested)
+            cancel_flag[0] = bool(job.cancel_requested or job.force_stop)
             if cancel_flag[0]:
                 break
 
@@ -206,9 +206,21 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         stats = _merge_slices(slice_stats, batch)
         total_ticks += stats.ticks
 
-        # A stopped batch still learns from what it played, and those weights are saved
-        # before returning. Cancelling used to discard the whole run, which made the button
-        # dangerous: twenty minutes of training lost to one press.
+        # Two kinds of stop, and the difference is what happens to this batch.
+        #
+        # A force stop throws away the batch in progress: the weights are left as they were
+        # after the last completed batch, so pressing it twice in a row changes nothing the
+        # second time. A plain cancel keeps the batch's work, which is the gentler option and
+        # the one that used to be the only option - when it discarded everything.
+        if job.force_stop:
+            append_console(
+                job,
+                f"force stopped during batch {job.batches_done + 1}; "
+                f"the batch in progress was discarded",
+            )
+            await finish(db, job, status="cancelled")
+            return
+
         if cancel_flag[0]:
             save_state(
                 module,

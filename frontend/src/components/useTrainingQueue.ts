@@ -73,6 +73,7 @@ export function useTrainingQueue() {
   }, [poll]);
 
   /** Leave the queue, or stop a running job. */
+  /** Stop gracefully: the batch in progress is learned from and saved. */
   const cancel = useCallback(async () => {
     if (!job) return;
     try {
@@ -83,9 +84,20 @@ export function useTrainingQueue() {
     }
   }, [job]);
 
+  /** Stop now, discarding the batch in progress. What was saved before it is kept. */
+  const forceStop = useCallback(async () => {
+    if (!job) return;
+    try {
+      const response = await fetch(`/api/training/jobs/${job.id}/force-stop`, { method: "POST" });
+      if (response.ok) setJob((await response.json()) as Job);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [job]);
+
   /** A server run that would conflict with training in this browser. */
   const blocking =
     job !== null && (job.status === "queued" || job.status === "running") ? job : null;
 
-  return { job, setJob, error, setError, poll, cancel, blocking };
+  return { job, setJob, error, setError, poll, cancel, forceStop, blocking };
 }

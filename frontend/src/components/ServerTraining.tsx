@@ -50,7 +50,7 @@ export function ServerTraining({
   preview: PreviewResult | null;
   previewBusy: boolean;
 }) {
-  const { job, setJob, cancel } = training;
+  const { job, setJob, cancel, forceStop } = training;
   const [batches, setBatches] = useState(DEFAULT_BATCHES);
   const [untilStopped, setUntilStopped] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -184,6 +184,7 @@ export function ServerTraining({
 
       <div className="row">
         {live ? (
+          <>
           <button
             className="danger"
             onClick={() => {
@@ -195,6 +196,28 @@ export function ServerTraining({
           >
             {job!.status === "queued" ? "Leave queue" : "Stop and keep"}
           </button>
+          {job!.status === "running" ? (
+            <button
+              className="danger"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Force stop?\n\nThe batch in progress is discarded. What was saved before " +
+                      "it started is kept, so the model will not be lost - only the work since " +
+                      "the last completed batch.",
+                  )
+                ) {
+                  started.current = false;
+                  void forceStop();
+                }
+              }}
+              disabled={busy}
+              title="Stop immediately, discarding the batch in progress"
+            >
+              Force stop
+            </button>
+          ) : null}
+          </>
         ) : (
           <button
             className="primary"

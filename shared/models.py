@@ -245,6 +245,10 @@ class TrainingJob(Base):
     # Queue ordering. A job is queued, then running, then finished; `cancel_requested` lets a
     # user leave the line without needing the worker's permission.
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A hard stop, distinct from `cancel_requested`. A cancel keeps whatever the run has
+    # learned; a force stop discards the batch in progress and keeps only what was saved
+    # before it started. Both detach a queued job from the line immediately.
+    force_stop: Mapped[bool] = mapped_column(Boolean, default=False)
     queue_seq: Mapped[int] = mapped_column(Integer, default=0, index=True)
     date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
     date_started: Mapped[dt.datetime | None] = mapped_column(DateTime)

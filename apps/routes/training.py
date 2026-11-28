@@ -128,7 +128,7 @@ async def cancel_job(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Leave the queue, or stop a running job.
+    """Leave the queue, or stop a running job, keeping what it has learned.
 
     Sets a flag rather than deleting the row: the worker may be mid-batch, and a row that
     vanished underneath it would leave it writing to nothing.
@@ -137,7 +137,28 @@ async def cancel_job(
     if row is None:
         raise HTTPException(status_code=404, detail="Job not found")
     require_owner(row.owner_id, user, "job")
-    await request_cancel(db, row)
+    await request_cancel(db, row, force=False)
+    from shared.queue import progress
+
+    return await progress(db, row)
+
+
+@router.post("/jobs/{job_id}/force-stop")
+async def force_stop_job(
+    job_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stop immediately, discarding the batch in progress.
+
+    What was saved before this batch started is kept, so the model is not lost - only the work
+    since the last completed batch. A queued job simply leaves the line.
+    """
+    row = await db.get(TrainingJob, job_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    require_owner(row.owner_id, user, "job")
+    await request_cancel(db, row, force=True)
     from shared.queue import progress
 
     return await progress(db, row)
