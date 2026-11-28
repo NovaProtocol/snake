@@ -1055,3 +1055,29 @@ a.button:hover {
     overflow-y: auto;
   }
 }
+
+/* The benchmark readout. A grid rather than sentences: these are numbers to compare between
+   graphs, and the labels line up so two runs can be read against each other. */
+.bench-result {
+  margin-top: 0.6rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 0.82rem;
+}
+
+.bench-headline {
+  font-weight: 600;
+  margin-bottom: 0.4rem;
+}
+
+.bench-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.15rem 0.9rem;
+}
+
+.bench-grid > span:nth-child(odd) {
+  color: var(--muted);
+}

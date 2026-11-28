@@ -23,6 +23,8 @@ All JSON. Session auth uses an `HttpOnly` cookie (`snake_token`, `SameSite=Lax`)
 | GET | `/api/models/{id}/tensor-spec` | shapes and orders for the current board |
 | GET/PUT | `/api/models/{id}/rewards` | legacy reward config; the loss now comes from a reward program |
 | POST | `/api/models/{id}/publish` | compile, benchmark and promote in one call; waits for the worker and returns the report |
+| POST | `/api/models/{id}/benchmark` | 202 `{id}` — times 3 real learning ticks on the trainer container; poll for the result |
+| GET | `/api/benchmarks/{id}` | `{status, error, result}` — `failed` carries the reason, never a zero |
 | POST | `/api/models/{id}/compile` | queue a compile only; does not affect the public model |
 | POST | `/api/models/{id}/promote` | promote an already-compiled state |
 | GET | `/api/models/{id}/training-weights` | current training weights as JSON, for client training |
@@ -34,6 +36,29 @@ All JSON. Session auth uses an `HttpOnly` cookie (`snake_token`, `SameSite=Lax`)
 | POST | `/api/models/{id}/series` | append episodes to a curve; keyed by episode so a resend does not duplicate |
 | POST | `/api/models/{id}/promote` | training → live, bumps the version |
 | GET | `/api/models/{id}/versions` | |
+
+## Benchmarks
+
+A benchmark answers "how long would this take" before anyone spends twenty batches finding out.
+It runs in the trainer container because that is where torch is, and the web process
+deliberately does not ship it — a boundary test enforces that.
+
+```json
+{ "status": "done", "error": null, "result": {
+  "ok": true,
+  "forward_ms": 132.4, "backward_ms": 510.1, "observe_ms": 67.0, "reward_ms": 267.3,
+  "total_ms": 976.8, "tps_per_instance": 1.02, "estimated_seconds_per_batch": 371,
+  "params": 40292, "batch": 1024, "ticks": 3, "notes": ["..."]
+}}
+```
+
+Every millisecond figure is per tick across the whole batch. `estimated_seconds_per_batch`
+assumes ~380 ticks per life; measured against a real 511 s batch it came out at 371 s, so treat
+it as a warning rather than a schedule.
+
+A benchmark never takes a queue slot and never touches stored weights — it builds a throwaway
+trainer and measures that. Hard limits (10 s forward, 20 s backward, 90 s total) mean a
+pathological graph returns `failed` with a reason instead of occupying the worker.
 
 ## Training
 

@@ -106,6 +106,24 @@ the world would be worse than an error. Asking for that pairing returns
   episodes accumulate instead of restarting from a random initialisation. Only a model with
   no saved state begins fresh.
 
+### Presets, and what they cost
+
+`training` is the default: two convolution layers over the full grid, 40,292 parameters. `sprint`
+is the dense-only alternative — the three planes are stacked and flattened to `3 x width x
+height` (1,200 at 20x20) and fed straight to a Dense layer, 175,204 parameters.
+
+Measured on the deployment hardware, in the real training loop, 256 arenas:
+
+| | params | ticks/snake | one batch |
+|---|---|---|---|
+| `training` | 40,292 | 2.07 | ~511 s |
+| `sprint` | 175,204 | 5.14 | ~206 s |
+
+The gap is kernel efficiency, not arithmetic: dense matmul reaches ~24 GFLOP/s on this CPU where
+3x3 convolutions at 32 channels reach ~2.4. It is not free — a convolution shares nine weights
+across the whole board, and flattening throws that away, so every one of the 1,200 inputs needs
+its own weights and the model has to learn from data that nearby cells matter more.
+
 ### Editing a graph after training
 
 The saved state is keyed by node id, so an edit is judged by whether the tensors still fit:

@@ -216,6 +216,33 @@ class RewardPlan(Base):
     )
 
 
+class BenchmarkRequest(Base):
+    """A one-off measurement of a graph, run where torch is.
+
+    Deliberately separate from `TrainingJob`: a benchmark must not take a queue slot, must not
+    touch the model's stored weights, and must never be resumable. It exists to answer "how
+    long would this take" before anyone spends twenty batches finding out.
+    """
+
+    __tablename__ = "benchmark_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(Integer, ForeignKey("models.id"), nullable=False, index=True)
+    owner_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    definition: Mapped[dict] = mapped_column(JSON, default=dict)
+    program: Mapped[dict] = mapped_column(JSON, default=dict)
+    board_w: Mapped[int] = mapped_column(Integer, default=20)
+    board_h: Mapped[int] = mapped_column(Integer, default=20)
+    ticks: Mapped[int] = mapped_column(Integer, default=3)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    # `result` holds the measured numbers; `error` holds why it could not be measured. A
+    # failed benchmark must never look like a fast one.
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=dt.datetime.utcnow)
+    date_finished: Mapped[dt.datetime | None] = mapped_column(DateTime)
+
+
 class TrainingJob(Base):
     __tablename__ = "training_jobs"
 

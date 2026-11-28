@@ -14,6 +14,8 @@ import type { HistoryPoint, useTrainingQueue } from "./useTrainingQueue";
 import { InferencePreview } from "./InferencePreview";
 import type { PreviewResult } from "../train/preview";
 import type { RewardProgram } from "../reward/blocks";
+import { useBenchmark } from "./useBenchmark";
+import type { GraphDef } from "../train/jaxGraph.ts";
 import { compileProgram } from "../reward/compile";
 
 /** Batches per run. Short enough that a queue moves, long enough to learn something. */
@@ -24,6 +26,7 @@ export function ServerTraining({
   training,
   modelId,
   program,
+  graph,
   onPickProgram,
   mode,
   onMode,
@@ -39,6 +42,8 @@ export function ServerTraining({
   training: ReturnType<typeof useTrainingQueue>;
   modelId: number;
   program: RewardProgram | null;
+  /** The graph to time. Null until the page has loaded it. */
+  graph: GraphDef | null;
   onPickProgram: () => void;
   mode: "solo" | "versus";
   onMode: (mode: "solo" | "versus") => void;
@@ -54,6 +59,7 @@ export function ServerTraining({
   const [batches, setBatches] = useState(DEFAULT_BATCHES);
   const [untilStopped, setUntilStopped] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const bench = useBenchmark(modelId);
   const [busy, setBusy] = useState(false);
   /* The last job this component re-queued from, so a finished job is followed by exactly one
      new one rather than a new one on every poll. */
@@ -230,6 +236,16 @@ export function ServerTraining({
             {busy ? "Queuing…" : "Start training"}
           </button>
         )}
+        <button
+          onClick={() => {
+            if (!program || !graph) return;
+            void bench.run(graph, program);
+          }}
+          disabled={bench.running || !program || !graph || Boolean(live)}
+          title="Time one learning tick on the server before committing to a run"
+        >
+          {bench.running ? "Measuring…" : "Benchmark"}
+        </button>
         <button onClick={onSaveAndPublish} disabled={saving} title="Compile, benchmark and publish">
           {saving ? "Publishing…" : "Save and publish"}
         </button>
@@ -243,6 +259,51 @@ export function ServerTraining({
       </div>
 
       {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
+
+      {(bench.result || bench.error) && (
+        <div className="bench-result">
+          {bench.error ? (
+            <div className="error">{bench.error}</div>
+          ) : (
+            <>
+              <div className="bench-headline">
+                {bench.result!.total_ms!.toFixed(0)} ms per tick across{" "}
+                {bench.result!.batch!.toLocaleString()} snakes
+                <span className="muted">
+                  {" "}
+                  · {bench.result!.tps_per_instance!.toFixed(2)} ticks per second per snake
+                </span>
+              </div>
+              <div className="bench-grid">
+                <span>Forward</span>
+                <span>{bench.result!.forward_ms!.toFixed(1)} ms</span>
+                <span>Backward</span>
+                <span>{bench.result!.backward_ms!.toFixed(1)} ms</span>
+                <span>Observe</span>
+                <span>{bench.result!.observe_ms!.toFixed(1)} ms</span>
+                <span>Reward</span>
+                <span>{bench.result!.reward_ms!.toFixed(1)} ms</span>
+                <span>One batch</span>
+                <span>
+                  about{" "}
+                  {Math.round(bench.result!.estimated_seconds_per_batch! / 60)} min
+                  <span className="muted">
+                    {" "}
+                    at ~380 ticks per life
+                  </span>
+                </span>
+                <span>Parameters</span>
+                <span>{bench.result!.params!.toLocaleString()}</span>
+              </div>
+              {bench.result!.notes?.map((note) => (
+                <div className="muted" key={note}>
+                  {note}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
       {job?.error && <div className="error" style={{ marginTop: "0.5rem" }}>{job.error}</div>}
 
       {/* Always says what is happening, including when nothing is.

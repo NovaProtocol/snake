@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.auth import require_user
 from apps.access import require_owner
 from shared.db import get_db
-from shared.models import Model, ModelVersion, TrainingJob, User
+from shared.models import Model, ModelGraph, ModelVersion, TrainingJob, User
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
@@ -120,6 +120,84 @@ async def queue_training(
     from shared.queue import progress
 
     return {**(await progress(db, job)), "model_id": job.model_id}
+
+
+class BenchRequest(BaseModel):
+    """A graph and a reward program to time before committing to a run."""
+
+    definition: dict[str, Any]
+    program: dict[str, Any]
+    ticks: int = Field(default=3, ge=1, le=20)
+
+
+@router.post("/models/{model_id}/benchmark", status_code=202)
+async def benchmark_model(
+    model_id: int,
+    payload: BenchRequest,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Queue a measurement of one learning tick, so the estimate is measured, not guessed.
+
+    The timing has to run where torch is, which is the trainer container - the web process
+    deliberately does not ship torch, and the boundary test enforces it. So this stores the
+    request and returns immediately; the page polls `GET /benchmarks/{id}`.
+
+    A benchmark is not a training job: it takes the weights nowhere near the model, writes no
+    state, and touches no queue slot.
+    """
+    from shared.models import BenchmarkRequest
+
+    model = await db.get(Model, model_id)
+    if model is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+    require_owner(model.owner_id, user, "model")
+
+    if not payload.program.get("ops"):
+        raise HTTPException(status_code=422, detail="the reward program did not compile")
+
+    graph_row = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model_id))
+    ).scalars().first()
+    width = graph_row.board_w if graph_row else 20
+    height = graph_row.board_h if graph_row else 20
+
+    row = BenchmarkRequest(
+        model_id=model_id,
+        owner_id=user.id,
+        definition=payload.definition,
+        program=payload.program,
+        board_w=width,
+        board_h=height,
+        ticks=payload.ticks,
+        status="queued",
+        result={},
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id, "status": row.status}
+
+
+@router.get("/benchmarks/{bench_id}")
+async def get_benchmark(
+    bench_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The measurement, or the reason it could not be taken."""
+    from shared.models import BenchmarkRequest
+
+    row = await db.get(BenchmarkRequest, bench_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Benchmark not found")
+    require_owner(row.owner_id, user, "benchmark")
+    return {
+        "id": row.id,
+        "status": row.status,
+        "error": row.error,
+        "result": row.result or {},
+    }
 
 
 @router.post("/jobs/{job_id}/cancel")

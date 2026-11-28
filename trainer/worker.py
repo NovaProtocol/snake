@@ -10,6 +10,7 @@ through the shared database, which is how the web app observes progress.
 
 from __future__ import annotations
 
+import datetime as dt
 import asyncio
 import json
 import logging
@@ -237,6 +238,67 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
     return version
 
 
+async def claim_benchmark(stop: asyncio.Event) -> bool:
+    """Service a queued benchmark.
+
+    Runs in the worker because it needs torch, and the web image deliberately does not ship it.
+    A benchmark takes no queue slot and never touches stored weights: it builds a throwaway
+    trainer and times a few ticks of it.
+    """
+    from shared.models import BenchmarkRequest
+
+    async with session_factory()() as db:
+        row = (
+            await db.execute(
+                select(BenchmarkRequest)
+                .where(BenchmarkRequest.status == "queued")
+                .order_by(BenchmarkRequest.id)
+            )
+        ).scalars().first()
+        if row is None:
+            return False
+
+        row.status = "running"
+        await db.commit()
+
+        try:
+            result = await asyncio.to_thread(
+                _run_benchmark,
+                row.definition,
+                row.program,
+                row.board_w,
+                row.board_h,
+                row.ticks,
+            )
+        except Exception as exc:  # noqa: BLE001 - a bad graph is an answer, not a crash
+            row.status = "failed"
+            row.error = str(exc)
+            row.date_finished = dt.datetime.utcnow()
+            await db.commit()
+            log.warning("benchmark %s failed: %s", row.id, exc)
+            return True
+
+        row.result = result.as_dict()
+        row.status = "done" if result.ok else "failed"
+        row.error = None if result.ok else result.reason
+        row.date_finished = dt.datetime.utcnow()
+        await db.commit()
+        log.info(
+            "benchmark %s: %s",
+            row.id,
+            f"{result.total_ms:.0f}ms/tick" if result.ok else f"aborted - {result.reason}",
+        )
+        return True
+
+
+def _run_benchmark(
+    definition: dict, program: dict, width: int, height: int, ticks: int
+):
+    from trainer.bench import benchmark
+
+    return benchmark(definition, program, width, height, ticks=ticks)
+
+
 async def claim_compile(stop: asyncio.Event) -> bool:
     """Service a queued compile request.
 
@@ -349,6 +411,8 @@ async def claim_loop(stop: asyncio.Event) -> None:
                 if recovered:
                     log.info("reclaimed %s orphaned job(s)", recovered)
 
+            if await claim_benchmark(stop):
+                continue
             if await claim_compile(stop):
                 continue
             if await claim_training(stop):

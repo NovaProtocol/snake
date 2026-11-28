@@ -4,6 +4,7 @@ import { api, type ModelSummary } from "../api";
 import { useAuth } from "../auth";
 
 const PRESETS = [
+  { id: "sprint", label: "Sprint (flattened, no conv - fastest to train)" },
   { id: "training", label: "Training (two conv layers, wider)" },
   { id: "two_branch", label: "Two-Branch Board + Extras" },
   { id: "simple_hidden", label: "Simple Hidden Layer" },

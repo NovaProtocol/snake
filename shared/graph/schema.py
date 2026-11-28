@@ -228,10 +228,70 @@ def simple_hidden(width: int = 20, height: int = 20) -> dict[str, Any]:
     }
 
 
+def sprint_preset(width: int = 20, height: int = 20) -> dict[str, Any]:
+    """A dense-only graph, for training that is fast rather than clever.
+
+    No convolution anywhere: the three board planes are stacked and flattened to
+    `3 x width x height` values (1,200 at 20x20) and fed straight to a Dense layer.
+
+    The trade, measured on the deployment hardware rather than assumed:
+
+      - 2.5x the throughput of the conv champion in the real training loop (2.07 to 5.14
+        ticks per second per snake), because dense matmul runs at ~24 GFLOP/s where these
+        small convolutions reach ~2.4.
+      - 4.3x the parameters (175k against 40k), nearly all in the first layer: every one of
+        the 1,200 inputs gets a weight to every unit.
+      - No translation invariance. A convolution shares nine weights across the whole board;
+        this has to learn that a nearby cell matters more than a distant one, from data.
+
+    It exists to make iteration cheap. If the curves do not keep up with the conv graph, the
+    conv graph is the better model and this one was a detour.
+    """
+    return {
+        "version": 1,
+        "board_w": width,
+        "board_h": height,
+        "nodes": [
+            {"id": "self", "kind": "input", "input": "board.self"},
+            {"id": "enemy", "kind": "input", "input": "board.enemy"},
+            {"id": "food", "kind": "input", "input": "board.food"},
+            {"id": "stack", "kind": "concat", "config": {"axis": 0}},
+            {"id": "flat", "kind": "flatten"},
+            {"id": "board", "kind": "linear", "config": {"units": 128}},
+            {"id": "board_act", "kind": "relu"},
+            {"id": "extras", "kind": "input", "input": "extras"},
+            {"id": "extras_dense", "kind": "linear", "config": {"units": 32}},
+            {"id": "extras_act", "kind": "relu"},
+            {"id": "merge", "kind": "concat", "config": {"axis": -1}},
+            {"id": "hidden", "kind": "linear", "config": {"units": 128}},
+            {"id": "hidden_act", "kind": "relu"},
+            {"id": "head", "kind": "linear", "config": {"units": 4}},
+            {"id": "scores", "kind": "output"},
+        ],
+        "edges": [
+            {"from": "self", "to": "stack", "slot": 0},
+            {"from": "enemy", "to": "stack", "slot": 1},
+            {"from": "food", "to": "stack", "slot": 2},
+            {"from": "stack", "to": "flat", "slot": 0},
+            {"from": "flat", "to": "board", "slot": 0},
+            {"from": "board", "to": "board_act", "slot": 0},
+            {"from": "extras", "to": "extras_dense", "slot": 0},
+            {"from": "extras_dense", "to": "extras_act", "slot": 0},
+            {"from": "board_act", "to": "merge", "slot": 0},
+            {"from": "extras_act", "to": "merge", "slot": 1},
+            {"from": "merge", "to": "hidden", "slot": 0},
+            {"from": "hidden", "to": "hidden_act", "slot": 0},
+            {"from": "hidden_act", "to": "head", "slot": 0},
+            {"from": "head", "to": "scores", "slot": 0},
+        ],
+    }
+
+
 PRESETS: dict[str, dict[str, Any]] = {
     "two_branch": default_graph(),
     "simple_hidden": simple_hidden(),
     "training": training_preset(),
+    "sprint": sprint_preset(),
 }
 
 

@@ -46,14 +46,14 @@ class Flatten(nn.Module):
     folded into the features. The rank decides, so one module serves both.
     """
 
-    def __init__(self, batched: bool = False) -> None:
-        super().__init__()
-        self.batched = batched
-
     def forward(self, tensor: torch.Tensor) -> torch.Tensor:
         if tensor.dim() == 1:
             return tensor
-        return torch.flatten(tensor, start_dim=1 if self.batched else 0)
+        # A plane carries a channel axis and a batch carries one more, so the rank decides
+        # where flattening starts. The old `batched` flag was never set by the builder, so a
+        # batched graph flattened the batch into the features - `(256,3,20,20)` became
+        # `(1,307200)` and the first dense layer rejected it.
+        return torch.flatten(tensor, start_dim=1) if tensor.dim() == 4 else torch.flatten(tensor, start_dim=0)
 
 
 class MaxPool2D(nn.Module):
