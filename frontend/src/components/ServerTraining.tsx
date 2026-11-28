@@ -287,10 +287,7 @@ export function ServerTraining({
                 <span>
                   about{" "}
                   {Math.round(bench.result!.estimated_seconds_per_batch! / 60)} min
-                  <span className="muted">
-                    {" "}
-                    at ~380 ticks per life
-                  </span>
+                  <span className="muted">{" "}at ~260 ticks per life</span>
                 </span>
                 <span>Parameters</span>
                 <span>{bench.result!.params!.toLocaleString()}</span>

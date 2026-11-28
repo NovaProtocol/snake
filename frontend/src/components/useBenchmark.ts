@@ -48,7 +48,7 @@ export function useBenchmark(modelId: number) {
       try {
         // Compiled here, because the server has no block-graph implementation by design.
         const compiled = compileProgram(program);
-        const response = await fetch(`/api/models/${modelId}/benchmark`, {
+        const response = await fetch(`/api/training/models/${modelId}/benchmark`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ definition, program: compiled, ticks: 3 }),
@@ -73,7 +73,7 @@ export function useBenchmark(modelId: number) {
         if (cancelled.current) return;
 
         try {
-          const poll = await fetch(`/api/benchmarks/${id}`);
+          const poll = await fetch(`/api/training/benchmarks/${id}`);
           if (!poll.ok) continue;
           const body = (await poll.json()) as {
             status: string;

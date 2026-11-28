@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from shared.graph import GraphShapeError, shape_graph
-from shared.graph.schema import default_graph, graph_hash, simple_hidden
+from shared.graph.schema import PRESETS, default_graph, graph_hash, simple_hidden, sprint_preset
 
 
 def test_both_presets_are_valid():
@@ -165,3 +165,53 @@ def test_hash_changes_when_wiring_changes():
     b["nodes"] = [node for node in b["nodes"] if node["id"] != "extras"]
     b["edges"] = [edge for edge in b["edges"] if edge["from"] != "extras"]
     assert graph_hash(a) != graph_hash(b)
+
+
+def test_every_preset_shapes_and_the_flattening_one_is_batched():
+    """A preset that shapes but does not run in a batch would ship broken.
+
+    The sprint preset flattens a `(3, 20, 20)` plane to 1,200 values. `Flatten` used to ignore
+    the batch axis - the builder never set its flag - so a batched graph turned `(256,3,20,20)`
+    into `(1,307200)` and the first dense layer rejected it. Shaping alone passed; only running
+    the module caught it.
+    """
+    torch = pytest.importorskip("torch")
+
+    from trainer.to_torch import build
+
+    for name, preset in PRESETS.items():
+        shapes = shape_graph(preset, 20, 20)
+        assert shapes["scores"].dims == (4,), name
+
+    module, _, _ = build(sprint_preset(), 20, 20)
+    # `module.order` is the node ids in contract order, which is not the order the nodes
+    # appear in the definition - so the tensors have to be built from it, not from the list.
+    inputs = [
+        torch.randn(8, 10) if module.input_nodes[node_id] == "extras"
+        else torch.randn(8, 1, 20, 20)  # one plane per input, batch axis leading
+        for node_id in module.order
+    ]
+    scores = module(*inputs)
+    assert tuple(scores.shape) == (8, 4), "the batch axis must survive flattening"
+
+
+def test_sprint_has_no_convolution_and_more_parameters():
+    """The preset exists to be fast, and the trade it makes is measurable.
+
+    2.5x the throughput comes with more parameters, nearly all of them in the first layer:
+    flattening gives every one of the 1,200 inputs its own weights, where a convolution shares
+    nine across the board. This guards the shape of that trade, not the exact numbers.
+    """
+    kinds = {node["kind"] for node in sprint_preset()["nodes"]}
+    assert "conv" not in kinds, "the fast preset must not use convolutions"
+    assert "flatten" in kinds
+
+    torch = pytest.importorskip("torch")
+
+    from trainer.to_torch import build
+
+    flat, _, _ = build(sprint_preset(), 20, 20)
+    conv, _, _ = build(PRESETS["training"], 20, 20)
+    flat_params = sum(p.numel() for p in flat.parameters())
+    conv_params = sum(p.numel() for p in conv.parameters())
+    assert flat_params > conv_params, "the dense preset is expected to be wider"

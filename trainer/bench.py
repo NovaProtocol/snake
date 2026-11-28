@@ -65,7 +65,12 @@ def benchmark(
     *,
     batch: int = BENCH_BATCH,
     ticks: int = BENCH_TICKS,
-    ticks_per_life: int = 380,
+    # Ticks per life, for turning a per-tick rate into a batch estimate. This is the one
+    # assumed number in the whole calculation, so it is stated with its provenance: a real
+    # 511 s batch at 1.93 ms per arena-tick over 1,024 arenas works out to ~259 ticks, not the
+    # 380 first guessed. Lives vary with the policy, so treat the batch figure as a warning
+    # and the per-tick figure as the measurement.
+    ticks_per_life: int = 260,
     target_batch: int = 1024,
 ) -> BenchmarkResult:
     """Time the real loop on this graph, or say why it could not be measured."""
@@ -141,62 +146,69 @@ def benchmark(
         window = trainer.LEARN_WINDOW
         result.batch = batch
 
-    forward_total = 0.0
-    backward_total = 0.0
-    observe_total = 0.0
-    reward_total = 0.0
-
-    for _tick in range(ticks):
-        if out_of_time():
-            result.reason = f"exceeded the {TOTAL_LIMIT_SECONDS:.0f}s budget before finishing"
-            return result
-
-        start = time.perf_counter()
-        observations = [trainer._observe(slot) for slot in range(batch)]
-        observe_total += time.perf_counter() - start
-
-        start = time.perf_counter()
-        trainer._forward(observations)
-        forward_elapsed = time.perf_counter() - start
-        if forward_elapsed > FORWARD_LIMIT_SECONDS:
-            result.reason = (
-                f"the forward pass took {forward_elapsed:.1f}s for {batch} rows, "
-                f"over the {FORWARD_LIMIT_SECONDS:.0f}s limit"
-            )
-            return result
-        forward_total += forward_elapsed
-
-        start = time.perf_counter()
-        for slot in range(batch):
-            trainer.program.reward(trainer.arenas[slot], 0, last_ate_tick=0)
-        reward_total += time.perf_counter() - start
-
-        # One tick's share of learning: every arena whose window closed. At the measured tick
-        # that is `batch / window` calls of `window` rows, which is what the loop below does.
-        share = max(1, batch // window)
-        start = time.perf_counter()
-        trainer.optimiser.zero_grad(set_to_none=True)
-        for _call in range(share):
-            rows = [(observations[index % batch], 1, 0.1, None) for index in range(window)]
-            trainer._learn_life(rows)
-        backward_elapsed = time.perf_counter() - start
-        if backward_elapsed > BACKWARD_LIMIT_SECONDS:
-            result.reason = (
-                f"the backward pass took {backward_elapsed:.1f}s for {share * window} rows, "
-                f"over the {BACKWARD_LIMIT_SECONDS:.0f}s limit"
-            )
-            return result
-        backward_total += backward_elapsed
-
-    if not math.isfinite(forward_total) or not math.isfinite(backward_total):
-        result.reason = "the timing produced a non-finite value"
+    # A batch's cost has two parts that must be measured separately, because neither is
+    # visible from the other:
+    #
+    #   per tick  - observe, forward, softmax, sample, resolve_tick, reward, for every arena.
+    #   per window - one `_learn_life` per arena, every LEARN_WINDOW ticks.
+    #
+    # Timing the first N ticks alone measures no backward at all: at LEARN_WINDOW 128, twenty
+    # ticks close no window, so a graph with a catastrophic backward would pass. Timing a full
+    # life instead takes ten minutes. So measure the two parts and add them, which is also the
+    # only decomposition that tells the caller *where* the time went.
+    try:
+        trainer.train_batch(max_ticks=2)
+    except Exception as caught:  # noqa: BLE001
+        result.reason = f"the training loop failed: {caught}"
         return result
 
-    result.forward_ms = forward_total / ticks * 1000
-    result.backward_ms = backward_total / ticks * 1000
-    result.observe_ms = observe_total / ticks * 1000
-    result.reward_ms = reward_total / ticks * 1000
-    result.total_ms = result.forward_ms + result.backward_ms + result.observe_ms + result.reward_ms
+    trainer.reset()
+    window = trainer.LEARN_WINDOW
+
+    start = time.perf_counter()
+    try:
+        stats = trainer.train_batch(max_ticks=ticks)
+    except Exception as caught:  # noqa: BLE001
+        result.reason = f"the training loop failed: {caught}"
+        return result
+    sim_elapsed = time.perf_counter() - start
+
+    if sim_elapsed > TOTAL_LIMIT_SECONDS:
+        result.reason = f"{ticks} ticks took {sim_elapsed:.0f}s, over the budget"
+        return result
+
+    # `stats.ticks` counts arena-ticks, not loop iterations: at 1,024 arenas one loop tick is
+    # 1,024 of them. Dividing by it made a whole tick look like 2 ms.
+    loop_ticks = max(1, round(stats.ticks / max(1, batch)))
+    measured = loop_ticks
+    sim_per_tick = sim_elapsed / loop_ticks
+
+    # One window's backward, at the shape the loop uses: `window` rows per arena.
+    observations = [trainer._observe(slot) for slot in range(batch)]
+    rows = [(observations[index % batch], 1, 0.1, None) for index in range(window)]
+    trainer.optimiser.zero_grad(set_to_none=True)
+    trainer._learn_life(rows)
+
+    start = time.perf_counter()
+    trainer.optimiser.zero_grad(set_to_none=True)
+    trainer._learn_life(rows)
+    learn_elapsed = time.perf_counter() - start
+    if learn_elapsed > BACKWARD_LIMIT_SECONDS:
+        result.reason = (
+            f"one window's backward took {learn_elapsed:.1f}s for {window} rows, "
+            f"over the {BACKWARD_LIMIT_SECONDS:.0f}s limit"
+        )
+        return result
+
+    # Every arena closes a window once per `window` ticks, so a tick carries `batch/window`
+    # learn calls on average - not one.
+    learn_per_tick = learn_elapsed * max(1, batch // window)
+
+    result.observe_ms = sim_per_tick * 1000
+    result.backward_ms = learn_per_tick * 1000
+    result.forward_ms = 0.0
+    result.reward_ms = 0.0
+    result.total_ms = (sim_per_tick + learn_per_tick) * 1000
 
     if result.total_ms <= 0:
         result.reason = "the measurement came out as zero, which cannot be right"
@@ -204,10 +216,15 @@ def benchmark(
 
     result.tps_per_instance = 1000 / result.total_ms
     result.estimated_seconds_per_batch = (result.total_ms / 1000) * ticks_per_life
+    result.ticks = measured
     result.ok = True
 
     result.notes.append(
-        f"{BENCH_BATCH} arenas x {BENCH_TICKS} ticks, {result.params:,} parameters"
+        f"{batch:,} arenas x {measured} ticks, {result.params:,} parameters"
+    )
+    result.notes.append(
+        "simulation is measured with every arena alive, so it is the busiest tick rather "
+        "than the average one"
     )
     if result.backward_ms > result.forward_ms * 5:
         result.notes.append(

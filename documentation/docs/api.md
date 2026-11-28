@@ -23,8 +23,8 @@ All JSON. Session auth uses an `HttpOnly` cookie (`snake_token`, `SameSite=Lax`)
 | GET | `/api/models/{id}/tensor-spec` | shapes and orders for the current board |
 | GET/PUT | `/api/models/{id}/rewards` | legacy reward config; the loss now comes from a reward program |
 | POST | `/api/models/{id}/publish` | compile, benchmark and promote in one call; waits for the worker and returns the report |
-| POST | `/api/models/{id}/benchmark` | 202 `{id}` — times 3 real learning ticks on the trainer container; poll for the result |
-| GET | `/api/benchmarks/{id}` | `{status, error, result}` — `failed` carries the reason, never a zero |
+| POST | `/api/training/models/{id}/benchmark` | 202 `{id}` — times 3 real learning ticks on the trainer container; poll for the result |
+| GET | `/api/training/benchmarks/{id}` | `{status, error, result}` — `failed` carries the reason, never a zero |
 | POST | `/api/models/{id}/compile` | queue a compile only; does not affect the public model |
 | POST | `/api/models/{id}/promote` | promote an already-compiled state |
 | GET | `/api/models/{id}/training-weights` | current training weights as JSON, for client training |
