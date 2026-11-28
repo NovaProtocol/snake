@@ -20,6 +20,7 @@ export function InferencePreview({
   title = "Inference preview",
   note,
   size = 128,
+  embedded = false,
 }: {
   runs: PreviewResult[] | null;
   onRefresh: () => void;
@@ -28,6 +29,14 @@ export function InferencePreview({
   note?: string;
   /** Pixels per board. Nine of these fit a panel column at 128. */
   size?: number;
+  /**
+   * Render only the boards and their controls, inside a panel the caller already owns.
+   *
+   * A page that supplies its own header, state selector and Play button must not get a second
+   * copy of all three - which is what happened when the model page embedded this: two
+   * headings, two Play buttons and two explanations of the same nine boards.
+   */
+  embedded?: boolean;
 }) {
   const [tick, setTick] = useState(0);
   const [running, setRunning] = useState(false);
@@ -69,32 +78,7 @@ export function InferencePreview({
     ? runs.reduce((total, run) => total + run.length, 0) / runs.length
     : 0;
 
-  return (
-    <section className="panel">
-      <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
-        <h2 style={{ margin: 0 }}>{title}</h2>
-        <div className="row" style={{ gap: "0.35rem" }}>
-          <button
-            onClick={() => {
-              stop();
-              setTick(0);
-              onRefresh();
-            }}
-            disabled={busy}
-          >
-            {busy ? "Playing…" : "Refresh"}
-          </button>
-          {runs?.length ? (
-            <button onClick={running ? stop : play}>{running ? "Pause" : "Play"}</button>
-          ) : null}
-        </div>
-      </div>
-
-      <p className="muted" style={{ fontSize: "0.75rem", marginTop: 0 }}>
-        {note ?? "Nine episodes from the current weights, played together so a lucky opening is obvious."}
-      </p>
-
-      {runs?.length ? (
+  const boards = runs?.length ? (
         <>
           <div
             style={{
@@ -147,9 +131,62 @@ export function InferencePreview({
         </>
       ) : (
         <p className="muted" style={{ fontSize: "0.8rem" }}>
-          Press Refresh to play the current weights nine times.
+          Press Play to run the current weights nine times.
         </p>
-      )}
+      );
+
+  /* Embedded: the caller owns the panel and the primary controls, so this contributes the
+     grid, the scrubber and Pause. Not embedded: a self-contained panel, as the trainer uses. */
+  if (embedded) {
+    return (
+      <div>
+        <div className="row" style={{ gap: "0.35rem", marginBottom: "0.4rem" }}>
+          <button
+            onClick={() => {
+              stop();
+              setTick(0);
+              onRefresh();
+            }}
+            disabled={busy}
+          >
+            {busy ? "Playing…" : "Refresh"}
+          </button>
+          {runs?.length ? (
+            <button onClick={running ? stop : play}>{running ? "Pause" : "Play"}</button>
+          ) : null}
+        </div>
+        {boards}
+      </div>
+    );
+  }
+
+  return (
+    <section className="panel">
+      <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
+        <h2 style={{ margin: 0 }}>{title}</h2>
+        <div className="row" style={{ gap: "0.35rem" }}>
+          <button
+            onClick={() => {
+              stop();
+              setTick(0);
+              onRefresh();
+            }}
+            disabled={busy}
+          >
+            {busy ? "Playing…" : "Refresh"}
+          </button>
+          {runs?.length ? (
+            <button onClick={running ? stop : play}>{running ? "Pause" : "Play"}</button>
+          ) : null}
+        </div>
+      </div>
+
+      <p className="muted" style={{ fontSize: "0.75rem", marginTop: 0 }}>
+        {note ??
+          "Nine episodes from the current weights, played together so a lucky opening is obvious."}
+      </p>
+
+      {boards}
     </section>
   );
 }

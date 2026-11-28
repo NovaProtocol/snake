@@ -11,7 +11,6 @@ import { Link } from "react-router-dom";
 export interface ProgramSummary {
   id: number;
   model_id: number;
-  model_name: string | null;
   name: string;
   visibility: string;
   description: string;
@@ -156,7 +155,7 @@ export function ProgramPicker({ open, onClose, onPick, activeId }: Props) {
                   </strong>
                   <span className="muted" style={{ fontSize: "0.65rem" }}>
                     {program.visibility}
-                    {program.mine ? " / mine" : program.model_name ? ` / ${program.model_name}` : ""}
+                    {program.mine ? " / mine" : ""}
                   </span>
                 </div>
                 <div className="muted" style={{ fontSize: "0.68rem" }}>

@@ -133,6 +133,60 @@ async def list_public_programs(
     }
 
 
+def _summary(
+    row: RewardProgramRow,
+    mine: bool,
+    mark,
+    owner: str | None = None,
+) -> dict:
+    """One program as the client sees it.
+
+    `name` is the bare name; `qualified` is `owner/name`, which is what a listing shows so
+    two people can each have an "early-game" without them looking identical.
+    """
+    return {
+        "id": row.id,
+        "name": row.name,
+        "qualified": f"{owner}/{clean_name(row.name)}" if owner else clean_name(row.name),
+        "owner": owner,
+        "visibility": row.visibility,
+        "description": row.description,
+        "tags": row.tags or [],
+        "blocks": row.blocks or [],
+        "edges": row.edges or [],
+        "mine": mine,
+        "my_vote": int(mark.vote) if mark else 0,
+        "favourite": bool(mark.favourite) if mark else False,
+    }
+
+
+async def _totals(db: AsyncSession, program_ids: list[int]) -> dict[int, dict[str, int]]:
+    """Upvotes, downvotes and favourite counts, in one grouped query."""
+    if not program_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                RewardProgramMark.program_id,
+                func.sum(case((RewardProgramMark.vote > 0, 1), else_=0)),
+                func.sum(case((RewardProgramMark.vote < 0, 1), else_=0)),
+                func.sum(case((RewardProgramMark.favourite.is_(True), 1), else_=0)),
+            )
+            .where(RewardProgramMark.program_id.in_(program_ids))
+            .group_by(RewardProgramMark.program_id)
+        )
+    ).all()
+    return {
+        int(program_id): {
+            "up": int(up or 0),
+            "down": int(down or 0),
+            "favourites": int(fav or 0),
+            "score": int(up or 0) - int(down or 0),
+        }
+        for program_id, up, down, fav in rows
+    }
+
+
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 
 

@@ -166,7 +166,9 @@ export function ModelPreview({
 
       {error && <div className="error">{error}</div>}
 
-      <InferencePreview runs={runs} onRefresh={() => void play()} busy={busy} />
+      {/* The boards and the play loop only: this panel already has the heading, the state and
+          the mode. Without `embedded` the page showed two headings and two Play buttons. */}
+      <InferencePreview runs={runs} onRefresh={() => void play()} busy={busy} embedded />
     </section>
   );
 }

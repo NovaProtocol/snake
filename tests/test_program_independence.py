@@ -108,3 +108,38 @@ def test_a_program_is_listed_without_reference_to_a_model(client, admin):
     listing = client.get("/api/reward-programs").json()["data"]
     names = {row["name"] for row in listing}
     assert "No-Model-Needed" in names
+
+
+def test_browse_returns_programs_with_their_totals(client, admin):
+    """The picker's endpoint.
+
+    It calls `_totals` and `_summary`, and both were deleted by a careless route removal -
+    nothing exercised this route, so the page failed with a 500 and every test still passed.
+    """
+    created = client.post("/api/reward-programs", json=_program("Browsable", "public"))
+    assert created.status_code == 201, created.text
+    program_id = created.json()["id"]
+
+    response = client.get("/api/reward-programs/browse?sort=favourites")
+    assert response.status_code == 200, response.text
+
+    rows = response.json()["data"]
+    row = next(item for item in rows if item["id"] == program_id)
+    # The summary fields the picker renders, including the vote totals from `_totals`.
+    assert row["name"] == "Browsable"
+    assert row["qualified"].endswith("Browsable")
+    assert row["up"] == 0 and row["down"] == 0
+    assert row["mine"] is True
+
+
+def test_browse_sorts_and_searches(client, admin):
+    """Sorting happens server-side because vote totals are in another table."""
+    client.post("/api/reward-programs", json=_program("Find-Me", "public"))
+
+    found = client.get("/api/reward-programs/browse?search=find-me")
+    assert found.status_code == 200, found.text
+    assert any(item["name"] == "Find-Me" for item in found.json()["data"])
+
+    for sort in ("favourites", "top", "newest", "name", "mine"):
+        response = client.get(f"/api/reward-programs/browse?sort={sort}")
+        assert response.status_code == 200, f"{sort}: {response.text}"
