@@ -26,7 +26,7 @@ from shared.models import ModelGraph, ModelVersion, TrainingJob, utcnow
 from shared.queue import append_console, append_history, finish
 from shared.series import append_point
 from trainer.batched import BatchedTrainer
-from trainer.export import save_state
+from trainer.export import save_state, write_weight_mirror
 from trainer.to_torch import build
 from trainer.worker import model_dir
 
@@ -233,6 +233,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                     "updated": utcnow().isoformat(),
                 },
             )
+            write_weight_mirror(module, artifact, "server-training")
             job.metrics = {
                 **(job.metrics or {}),
                 "summary": {
@@ -316,6 +317,9 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             "updated": utcnow().isoformat(),
         },
     )
+    # The JSON mirror too, or the browser keeps reading the last compile's weights: training
+    # wrote only the torch file, which the torch-less web image cannot read.
+    write_weight_mirror(module, artifact, "server-training")
 
     elapsed = time.perf_counter() - started
     total_instance_tps = total_ticks / max(elapsed, 1e-9) / max(1, batch)

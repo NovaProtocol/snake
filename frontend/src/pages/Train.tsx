@@ -7,8 +7,8 @@ import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ServerTraining } from "../components/ServerTraining";
 import { useTrainingQueue } from "../components/useTrainingQueue";
-import { InferencePreview, type PreviewResult } from "../components/InferencePreview";
-import { playEpisode, PREVIEW_SEED } from "../train/preview";
+import type { PreviewResult } from "../train/preview";
+import { playEpisodes, previewSeeds } from "../train/preview";
 import { checkGraph } from "../train/graphCost";
 import type { EpisodeStats } from "../train/browserTrainer";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
@@ -59,8 +59,8 @@ export function Train() {
   const [parallel] = useState(() => workerCount());
   /** Which trainer the page is showing. Both exist; only one is on screen at a time. */
   const [where, setWhere] = useState<"browser" | "server">("browser");
-  /** The inference preview: one episode played from the current weights. */
-  const [preview, setPreview] = useState<PreviewResult | null>(null);
+  /** The inference preview: nine episodes played from the current weights. */
+  const [preview, setPreview] = useState<PreviewResult[] | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
 
   const trainer = useRef<TrainerPool | null>(null);
@@ -90,13 +90,15 @@ export function Train() {
       const tensors = weights?.tensors ?? [];
       if (!tensors.length) throw new Error("this model has no weights to preview yet");
 
-      setPreview(
-        playEpisode(tensors, definition, {
-          width: body.board?.width ?? 20,
-          height: body.board?.height ?? 20,
-          seed: PREVIEW_SEED,
-        }),
-      );
+      /* Nine episodes from one model load. Fresh seeds every time, so pressing Refresh asks
+         a new question instead of replaying the same food position - a fixed seed made a
+         model that happened to play badly on that one board look broken. */
+      const runs = playEpisodes(tensors, definition, {
+        width: body.board?.width ?? 20,
+        height: body.board?.height ?? 20,
+        seeds: previewSeeds(),
+      });
+      setPreview(runs.runs);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -725,16 +727,6 @@ export function Train() {
           </div>
         </section>
       </div>
-
-      {/* Below the live view, and only for browser training: the server panel has no live
-          board, so its preview is the only way to see the result. */}
-      <InferencePreview
-        result={preview}
-        busy={previewBusy}
-        onRefresh={() => void generatePreview()}
-        title="Inference preview"
-        note="One episode played from the current training weights, kept so it can be scrubbed. Nothing is trained and nothing is saved."
-      />
 
       <ProgramPicker
         open={pickerOpen}

@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HistoryPoint, useTrainingQueue } from "./useTrainingQueue";
 import { InferencePreview } from "./InferencePreview";
-import type { PreviewResult } from "./InferencePreview";
+import type { PreviewResult } from "../train/preview";
 import type { RewardProgram } from "../reward/blocks";
 import { compileProgram } from "../reward/compile";
 
@@ -47,7 +47,7 @@ export function ServerTraining({
   saving: boolean;
   resetting: boolean;
   onPreview: () => void;
-  preview: PreviewResult | null;
+  preview: PreviewResult[] | null;
   previewBusy: boolean;
 }) {
   const { job, setJob, cancel, forceStop } = training;
@@ -353,7 +353,7 @@ export function ServerTraining({
     {/* The preview sits where the browser view keeps its live board: same place, same size,
         so switching trainers does not move the thing you are watching. */}
     <InferencePreview
-      result={preview}
+      runs={preview}
       busy={previewBusy}
       onRefresh={onPreview}
       title="Inference preview"

@@ -40,20 +40,53 @@ function snapshot(arena: ArenaState): ArenaState {
   };
 }
 
-export function playEpisode(
+export interface PreviewSet {
+  /** Nine episodes, laid out row by row. */
+  runs: PreviewResult[];
+}
+
+/** How many episodes a preview shows at once: a 3x3 grid. */
+export const PREVIEW_COUNT = 9;
+
+/**
+ * Play several episodes from one loaded model.
+ *
+ * The model is loaded once and every episode runs against it - nine separate loads would
+ * decompile the same tensors nine times for no reason, and the point is to see variation in
+ * the *play*, not to prove the weights load repeatedly.
+ */
+export function playEpisodes(
   weights: WeightTensor[],
   graph: GraphDef,
   options: {
     width: number;
     height: number;
-    seed?: number;
+    /** Seeds, one per episode. A different food position each run. */
+    seeds: number[];
     maxTicks?: number;
-    /** Frames kept. Past this, later frames are sampled rather than all kept. */
     keep?: number;
   },
+): PreviewSet {
+  const model = loadModel(graph, weights, options.width, options.height);
+  return {
+    runs: options.seeds.map((seed) =>
+      playOne(model, {
+        width: options.width,
+        height: options.height,
+        seed,
+        maxTicks: options.maxTicks,
+        keep: options.keep,
+      }),
+    ),
+  };
+}
+
+/** One episode on an already-loaded model. */
+function playOne(
+  model: ReturnType<typeof loadModel>,
+  options: { width: number; height: number; seed: number; maxTicks?: number; keep?: number },
 ): PreviewResult {
-  const { width, height, seed = 90210, maxTicks = 2000, keep = 600 } = options;
-  const model = loadModel(graph, weights, width, height);
+  const { width, height, seed, maxTicks = 2000, keep = 400 } = options;
   const arena = createSolo(width, height, seed, maxTicks);
 
   const frames: PreviewFrame[] = [{ arena: snapshot(arena), ticks: arena.ticks }];
@@ -82,7 +115,15 @@ export function playEpisode(
   };
 }
 
-/** A stable seed so pressing Refresh shows the same opening and the same food. */
-export const PREVIEW_SEED = 90210;
+/**
+ * Seeds for one preview, fresh every call.
+ *
+ * A fixed seed showed the same food position on every refresh, which made a model that
+ * happened to play badly on that board look broken. Nine different openings is the honest
+ * picture, and pressing Refresh asks a genuinely new question.
+ */
+export function previewSeeds(count = PREVIEW_COUNT): number[] {
+  return Array.from({ length: count }, () => Math.floor(Math.random() * 2_000_000_000));
+}
 
 export { OUTPUT_ORDER };

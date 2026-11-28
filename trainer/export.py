@@ -146,3 +146,35 @@ def load_state(
     module.load_state_dict(merged, strict=False)
     return report
 
+
+
+def write_weight_mirror(module, artifact: Path, source: str) -> Path:
+    """Write the JSON mirror the web image serves to browsers.
+
+    The web container has no torch, so it cannot read a `.state.pt`. This is the same tensors
+    in plain JSON, written beside the artifact.
+
+    Both writers call it - the compile step and the training job - because a mirror that only
+    one of them updates serves stale weights: the inference preview kept replaying whatever
+    the last compile produced while training wrote its results somewhere the browser never
+    read.
+    """
+    import json
+
+    target = artifact.parent / "weights.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps(
+            {
+                "tensors": {
+                    name: {
+                        "shape": list(tensor.shape),
+                        "data": tensor.detach().flatten().tolist(),
+                    }
+                    for name, tensor in module.state_dict().items()
+                },
+                "meta": {"source": source},
+            }
+        )
+    )
+    return target

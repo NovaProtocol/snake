@@ -1,129 +1,157 @@
-/* A finished episode, played back frame by frame.
+/* Nine episodes played from one model, side by side.
 
-   The closest thing to watching the model play without starting a run: load the current
-   weights, play one episode to its end on the client, and keep every frame so the whole
-   thing can be scrubbed. Nothing is trained and nothing is saved - the result exists only
-   while the page is open, which is what makes it cheap enough to regenerate on a refresh.
+   One board cannot tell you whether a policy is good or lucky: a single bad opening looks
+   like a broken model, and a single good one hides a policy that mostly dies. Nine openings
+   at once show the spread, and pressing Refresh asks a new question rather than replaying the
+   same food position.
 
-   Used by both trainers, because how a model plays does not depend on where it was trained.
-   What differs is which weights are loaded: the browser trainer reads the training state it
-   just wrote, the server panel reads the state a finished job left behind. */
+   The model is loaded once and every board runs against it, so Play drives nine boards from a
+   single set of weights. Stepping is by tick index rather than nine timelines: they advance
+   together, which is what makes the comparison fair. */
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Board } from "./Board";
-import type { ArenaState } from "../game/engine";
-
-export interface PreviewFrame {
-  arena: ArenaState;
-  ticks: number;
-}
-
-export interface PreviewResult {
-  frames: PreviewFrame[];
-  length: number;
-  food: number;
-  ticks: number;
-  result: string;
-}
+import type { PreviewResult } from "../train/preview";
 
 export function InferencePreview({
-  result,
+  runs,
   onRefresh,
   busy,
   title = "Inference preview",
   note,
+  size = 128,
 }: {
-  result: PreviewResult | null;
+  runs: PreviewResult[] | null;
   onRefresh: () => void;
   busy?: boolean;
   title?: string;
   note?: string;
+  /** Pixels per board. Nine of these fit a panel column at 128. */
+  size?: number;
 }) {
-  const [index, setIndex] = useState(0);
-  const playing = useRef<number | null>(null);
+  const [tick, setTick] = useState(0);
   const [running, setRunning] = useState(false);
+  const timer = useRef<number | null>(null);
 
-  const frame = result?.frames[Math.min(index, Math.max(0, (result?.frames.length ?? 1) - 1))];
+  /* The longest run decides how far the scrubber goes; a board that died earlier holds its
+     last frame, so the grid stays full while the others catch up. */
+  const longest = runs?.length
+    ? Math.max(...runs.map((run) => Math.max(0, run.frames.length - 1)))
+    : 0;
+
+  const stop = useCallback(() => {
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = null;
+    setRunning(false);
+  }, []);
 
   const play = useCallback(() => {
-    if (!result?.frames.length) return;
+    if (!runs?.length) return;
     setRunning(true);
     const step = () => {
-      setIndex((current) => {
-        if (current + 1 >= result.frames.length) {
+      setTick((current) => {
+        if (current + 1 > longest) {
           setRunning(false);
           return current;
         }
-        playing.current = window.setTimeout(step, 60);
+        // Slow enough to follow a snake, fast enough to finish a run quickly.
+        timer.current = window.setTimeout(step, 55);
         return current + 1;
       });
     };
-    playing.current = window.setTimeout(step, 60);
-  }, [result]);
+    timer.current = window.setTimeout(step, 55);
+  }, [runs, longest]);
 
-  const stop = useCallback(() => {
-    if (playing.current) window.clearTimeout(playing.current);
-    playing.current = null;
-    setRunning(false);
-  }, []);
+  useEffect(() => stop, [stop]);
+
+  const died = runs?.filter((run) => run.result === "ended" || run.result === "dead").length ?? 0;
+  const meanLength = runs?.length
+    ? runs.reduce((total, run) => total + run.length, 0) / runs.length
+    : 0;
 
   return (
     <section className="panel">
       <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
         <h2 style={{ margin: 0 }}>{title}</h2>
         <div className="row" style={{ gap: "0.35rem" }}>
-          <button onClick={() => {
-            stop();
-            setIndex(0);
-            onRefresh();
-          }} disabled={busy}>
+          <button
+            onClick={() => {
+              stop();
+              setTick(0);
+              onRefresh();
+            }}
+            disabled={busy}
+          >
             {busy ? "Playing…" : "Refresh"}
           </button>
-          {result?.frames.length ? (
-            <>
-              <button onClick={running ? stop : play}>
-                {running ? "Pause" : "Play"}
-              </button>
-            </>
+          {runs?.length ? (
+            <button onClick={running ? stop : play}>{running ? "Pause" : "Play"}</button>
           ) : null}
         </div>
       </div>
 
       <p className="muted" style={{ fontSize: "0.75rem", marginTop: 0 }}>
-        {note ?? "One episode played from the current weights, kept so it can be scrubbed."}
+        {note ?? "Nine episodes from the current weights, played together so a lucky opening is obvious."}
       </p>
 
-      {result ? (
+      {runs?.length ? (
         <>
-          <div style={{ display: "grid", placeItems: "center", minHeight: 340 }}>
-            {frame ? <Board arena={frame.arena} size={320} label="preview" /> : null}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: `repeat(3, ${size}px)`,
+              gap: "0.35rem",
+              justifyContent: "center",
+            }}
+          >
+            {runs.map((run, index) => {
+              // Past the end of a short run, hold its final frame rather than leaving a hole.
+              const frame = run.frames[Math.min(tick, run.frames.length - 1)];
+              const snake = (frame?.arena as { snakes?: Array<{ alive: boolean }> } | undefined)
+                ?.snakes?.[0];
+              return (
+                <div
+                  key={index}
+                  style={{
+                    border: snake && !snake.alive ? "1px solid var(--danger)" : "1px solid var(--line-strong)",
+                  }}
+                  title={`run ${index + 1}: length ${run.length}, food ${run.food}, ${run.result}`}
+                >
+                  {frame ? (
+                    <Board arena={frame.arena as never} size={size} label={`run ${index + 1}`} />
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
+
           <input
             type="range"
             min={0}
-            max={Math.max(0, result.frames.length - 1)}
-            value={Math.min(index, Math.max(0, result.frames.length - 1))}
+            max={longest}
+            value={Math.min(tick, longest)}
             onChange={(event) => {
               stop();
-              setIndex(Number(event.target.value));
+              setTick(Number(event.target.value));
             }}
             style={{ width: "100%", marginTop: "0.5rem" }}
           />
+
           <div className="row row--between" style={{ fontSize: "0.7rem" }}>
+            <span className="muted">tick {Math.min(tick, longest)}</span>
             <span className="muted">
-              tick {frame?.ticks ?? 0} of {result.ticks}
-            </span>
-            <span className="muted">
-              length <strong>{frame?.arena.snakes[0]?.cells.length ?? 0}</strong> · food{" "}
-              <strong>{result.food}</strong> · {result.result}
+              mean length <strong>{meanLength.toFixed(1)}</strong> · died{" "}
+              <strong>{died}</strong> of {runs.length}
             </span>
           </div>
         </>
       ) : (
         <p className="muted" style={{ fontSize: "0.8rem" }}>
-          Press Refresh to play the current weights once and watch it back.
+          Press Refresh to play the current weights nine times.
         </p>
       )}
     </section>
   );
 }
+
+export type { PreviewResult };
