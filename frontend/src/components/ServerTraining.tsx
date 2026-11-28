@@ -191,8 +191,9 @@ export function ServerTraining({
               void cancel();
             }}
             disabled={busy}
+            title="Stop this run. Whatever it has learned up to now is saved, so the next run continues from it."
           >
-            {job!.status === "queued" ? "Leave queue" : "Cancel"}
+            {job!.status === "queued" ? "Leave queue" : "Stop and keep"}
           </button>
         ) : (
           <button

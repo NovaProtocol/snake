@@ -41,6 +41,8 @@ class BatchStats:
     food: int = 0
     lengths: list[int] = field(default_factory=list)
     rewards: float = 0.0
+    # True when every arena finished its life, rather than the slice running out.
+    complete: bool = False
 
     @property
     def mean_length(self) -> float:
@@ -146,8 +148,13 @@ class BatchedTrainer:
 
     # -- one batch -------------------------------------------------------------------
 
-    def train_batch(self, max_ticks: int = 20_000) -> BatchStats:
+    def train_batch(self, max_ticks: int = 20_000, tick_limit: int | None = None) -> BatchStats:
         """Play one life per arena to completion, then update once.
+
+        `tick_limit` stops early and returns what was learned. It exists so a long batch can
+        be split into slices that check for a cancel between them: a batch is one life per
+        arena and a life runs hundreds of ticks, so without slicing a cancel could take
+        twenty minutes to land.
 
         A batch is one episode per arena, not a fixed slice of ticks. Every arena starts a
         fresh life, and the batch ends when they have all died — so `episodes` equals the
@@ -174,11 +181,15 @@ class BatchedTrainer:
         # Which arenas have finished their life. All of them must, or the batch is partial.
         finished = [False] * self.batch
 
+        played = 0
         for _step in range(max_ticks):
             if self.should_stop():
                 break
+            if tick_limit is not None and played >= tick_limit:
+                break
             if all(finished):
                 break
+            played += 1
 
             observations = [self._observe(slot) for slot in range(self.batch)]
             logits = self._forward(observations)
@@ -271,9 +282,20 @@ class BatchedTrainer:
                     self.arenas[slot] = self._spawn(slot)
                     self.last_ate[slot] = 0
 
+        # Whatever has been played so far is still learned from. A stop mid-batch - a cancel,
+        # or the worker shutting down - should leave the weights better than they started,
+        # not discard the partial batch.
+        for slot, arena in enumerate(self.arenas):
+            if rows[slot]:
+                self._learn_life(rows[slot])
+                rows[slot].clear()
+
         # The gradient has been accumulated life by life; apply it once for the batch.
         torch.nn.utils.clip_grad_norm_(self.module.parameters(), 1.0)
         self.optimiser.step()
+
+        # Whether every arena finished its life, for the caller to know if the batch is done.
+        stats.complete = all(finished)
 
         # Every arena's length, not only the ones that ended. A batch where nothing died is a
         # good batch, and reporting zero because no episode completed made a working run look

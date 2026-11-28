@@ -37,6 +37,10 @@ log = logging.getLogger("trainer")
 # ticks is fifty crossings of a 20x20 board.
 MAX_TICKS_PER_BATCH = 20_000
 
+# Ticks a batch runs before returning to check for a cancel. Small enough that the button
+# responds in a few seconds, large enough that the bookkeeping is noise.
+SLICE_TICKS = 2_000
+
 
 def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
     """Restore whatever was saved, keeping the overlap for a resized layer."""
@@ -79,6 +83,26 @@ def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
     missing, _unexpected = module.load_state_dict(loaded, strict=False)
     report["missing"] = len(missing or [])
     return report
+
+
+def _merge_slices(slices: list, batch: int):
+    """Fold a batch's slices into one report.
+
+    A sliced batch trains once per slice (the optimiser steps each time), which is a slightly
+    different update than one step over the whole batch - but the alternative is a cancel that
+    takes twenty minutes, and the difference in the update is not what anyone is watching.
+    """
+    from trainer.batched import BatchStats
+
+    merged = BatchStats()
+    for part in slices:
+        merged.episodes += part.episodes
+        merged.ticks += part.ticks
+        merged.food += part.food
+        merged.rewards += part.rewards
+        merged.lengths.extend(part.lengths)
+        merged.complete = part.complete
+    return merged
 
 
 async def run_job(db: AsyncSession, job: TrainingJob) -> None:
@@ -128,6 +152,13 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         for existing in stored.get("solo" if job.mode != "versus" else "versus") or []:
             offset = max(offset, int(existing.get("episode") or 0))
 
+    # Cancellation.
+    #
+    # The tick loop is synchronous and the database session is not, so the flag is refreshed
+    # between slices of a batch rather than inside it. The cell is mutable so the trainer's
+    # `should_stop` closure sees the update without rebinding.
+    cancel_flag = [False]
+
     started = time.perf_counter()
     append_console(
         job,
@@ -145,18 +176,64 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         batch=batch,
         mode=job.mode,
         learning_rate=3e-4,
+        should_stop=lambda: cancel_flag[0],
     )
     trainer.reset()
 
     for index in range(job.batches_done, job.batches):
         await db.refresh(job)
-        if job.cancel_requested:
-            append_console(job, f"cancelled at batch {job.batches_done} of {job.batches}")
+        cancel_flag[0] = bool(job.cancel_requested)
+
+        # A batch is one life per arena, which is minutes of work. Run it in slices so a
+        # cancel is noticed within SLICE_TICKS rather than after the whole batch, and so the
+        # console shows progress while it happens.
+        slice_stats: list = []
+        while True:
+            part = trainer.train_batch(
+                max_ticks=MAX_TICKS_PER_BATCH, tick_limit=SLICE_TICKS
+            )
+            slice_stats.append(part)
+            if part.complete:
+                break
+            await db.refresh(job)
+            cancel_flag[0] = bool(job.cancel_requested)
+            if cancel_flag[0]:
+                break
+
+        # The slices are one batch; fold them together for the report.
+        stats = _merge_slices(slice_stats, batch)
+
+        # A stopped batch still learns from what it played, and those weights are saved
+        # before returning. Cancelling used to discard the whole run, which made the button
+        # dangerous: twenty minutes of training lost to one press.
+        if cancel_flag[0]:
+            save_state(
+                module,
+                artifact,
+                {
+                    "episodes": trainer.episode,
+                    "batches": job.batches_done,
+                    "batch_size": batch,
+                    "source": "server",
+                    "updated": utcnow().isoformat(),
+                },
+            )
+            job.metrics = {
+                **(job.metrics or {}),
+                "summary": {
+                    "batches": job.batches_done,
+                    "partial_batch": not stats.complete,
+                    "episodes": trainer.episode,
+                    "batch_size": batch,
+                },
+            }
+            append_console(
+                job,
+                f"stopped mid-batch after {stats.episodes} of {batch} lives; "
+                f"weights saved",
+            )
             await finish(db, job, status="cancelled")
             return
-
-        # The synchronous work: this is the only part that occupies the CPU.
-        stats = trainer.train_batch(max_ticks=MAX_TICKS_PER_BATCH)
 
         job.batches_done = index + 1
         elapsed = time.perf_counter() - started
