@@ -26,12 +26,8 @@ import { GraphShell } from "../components/GraphShell";
 import { tidyPositions } from "../graphKit/tidy";
 import { graphIssues, issuesByNode, type NodeIssue } from "../graphKit/issues";
 import { CostReadout } from "../components/CostReadout";
-import { checkGraph } from "../train/graphCost";
+import { SaveGraphDialog } from "../components/SaveGraphDialog";
 
-/* The batch a save is judged at. Saves are checked at the largest batch the queue accepts, so
-   a graph that passes is trainable at every setting the form allows - judging at a small batch
-   would let a graph through that fails the moment someone raises it. */
-const MAX_BATCH = 1024;
 import { GhostNode } from "../components/GhostNode";
 import { usePaletteDrag, useNodeDragGuard } from "../graphKit/drag";
 import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStringError } from "../graphKit/share";
@@ -486,38 +482,25 @@ function Builder() {
 
   const board = model?.training?.board ?? { width: 20, height: 20 };
 
+  /* Saving opens the dialog. The dialog measures the graph and only then lets it be stored -
+     see `SaveGraphDialog` for why the measurement, not an arithmetic cap, is the gate. */
+  const [saveOpen, setSaveOpen] = useState(false);
+
   async function save() {
     setBusy(true);
     setError(null);
     try {
       const definition = toDefinition(nodes, edges);
-
-      /* Refuse here as well as on the server, so the reason appears against the block rather
-         than as a bare 422. The server's check is the real one; this is only so nobody has to
-         read a rejection message to find out which layer is too wide. */
-      try {
-        const verdict = checkGraph(definition, board.width, board.height, MAX_BATCH);
-        if (!verdict.ok) {
-          setError(verdict.reason ?? "this graph is too expensive to save");
-          return;
-        }
-      } catch (caught) {
-        // A shape error is the validator's job to explain; let the save report it instead of
-        // guessing at a different message here.
-        setError(caught instanceof Error ? caught.message : String(caught));
-        return;
-      }
-
       await api.saveGraph(modelId, definition);
       await validate(definition);
       setSaved(new Date().toLocaleTimeString());
+      setSaveOpen(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setBusy(false);
     }
   }
-
 
 
   const selectedNode = useMemo(
@@ -709,7 +692,7 @@ function Builder() {
           <button onClick={() => addNode("output", {})}>+ Output</button>
           <button
             className="primary"
-            onClick={() => void save()}
+            onClick={() => setSaveOpen(true)}
             disabled={busy}
             title="Saves the training graph. What the public plays changes only from the model page."
           >
@@ -717,6 +700,15 @@ function Builder() {
           </button>
         </div>
       </div>
+
+      <SaveGraphDialog
+        open={saveOpen}
+        busy={busy}
+        definition={currentDefinition}
+        modelId={modelId}
+        onClose={() => setSaveOpen(false)}
+        onSave={() => void save()}
+      />
 
       {error && <div className="error">{error}</div>}
 

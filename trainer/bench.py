@@ -34,6 +34,27 @@ FORWARD_LIMIT_SECONDS = 10.0
 BACKWARD_LIMIT_SECONDS = 20.0
 TOTAL_LIMIT_SECONDS = 90.0
 
+# The largest batch time a graph may have and still be saveable, in seconds.
+#
+# This is the whole point of the gate. A run holds the only queue slot for its entire duration,
+# so one graph that takes hours per batch stops everyone else training - the harm is not a
+# crash, it is that nobody else can run. 500 s leaves both shipped models comfortable (the
+# champion measures ~271 s, sprint ~102 s) with room for a graph twice the champion's cost.
+MAX_SECONDS_PER_BATCH = 500.0
+
+# A neutral objective for measuring a graph that has no reward program yet.
+#
+# A save happens before anyone has chosen what to train towards, so there is no program to
+# measure with. Reward does not change the cost of a step - it is one interpreter call per
+# arena, and its result feeds a tensor whose shape is fixed - so a constant is enough to
+# reproduce the backward exactly. Without this, saving would require picking a reward program
+# first, which is not the order anyone builds in.
+NEUTRAL_PROGRAM = {
+    "version": 1,
+    "ops": [{"out": "final:value", "kind": "constant", "args": [], "config": {"value": 0.0}}],
+    "reward": "final:value",
+}
+
 
 @dataclass
 class BenchmarkResult:
@@ -50,6 +71,10 @@ class BenchmarkResult:
     params: int = 0
     batch: int = 0
     ticks: int = 0
+    # Whether this graph may be saved. Separate from `ok`: a measurement can succeed and the
+    # graph still be too slow, which is the case the gate exists for.
+    within_limit: bool = False
+    limit_seconds: float = MAX_SECONDS_PER_BATCH
     reason: str | None = None
     notes: list[str] = field(default_factory=list)
 
@@ -77,12 +102,11 @@ def benchmark(
     result = BenchmarkResult(batch=batch, ticks=ticks)
     started = time.perf_counter()
 
-    # A program with no ops compiles but rewards nothing, so it would measure a run that
-    # learns from a constant. Refusing is the honest answer: the number would be real and the
-    # run it describes would be meaningless.
+    # A save has no reward program yet; the cost of a step does not depend on which one is
+    # used, so a neutral constant stands in rather than making the editor demand an objective
+    # before it will measure.
     if not program.get("ops"):
-        result.reason = "the reward program has no rules, so there is nothing to measure"
-        return result
+        program = NEUTRAL_PROGRAM
 
     def out_of_time() -> bool:
         return time.perf_counter() - started > TOTAL_LIMIT_SECONDS
@@ -218,6 +242,7 @@ def benchmark(
     result.estimated_seconds_per_batch = (result.total_ms / 1000) * ticks_per_life
     result.ticks = measured
     result.ok = True
+    result.within_limit = result.estimated_seconds_per_batch <= MAX_SECONDS_PER_BATCH
 
     result.notes.append(
         f"{batch:,} arenas x {measured} ticks, {result.params:,} parameters"
@@ -226,6 +251,12 @@ def benchmark(
         "simulation is measured with every arena alive, so it is the busiest tick rather "
         "than the average one"
     )
+    if not result.within_limit:
+        result.notes.append(
+            f"about {result.estimated_seconds_per_batch / 60:.0f} minutes per batch, over the "
+            f"{MAX_SECONDS_PER_BATCH / 60:.0f} minute limit - one run would hold the whole "
+            "queue for that long"
+        )
     if result.backward_ms > result.forward_ms * 5:
         result.notes.append(
             "the backward dominates - this graph is arithmetic-bound, so more cores will "

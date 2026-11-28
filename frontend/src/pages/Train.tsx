@@ -6,7 +6,6 @@ import { Board, laneHue } from "../components/Board";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ServerTraining } from "../components/ServerTraining";
-import type { GraphDef } from "../train/jaxGraph.ts";
 import { useTrainingQueue } from "../components/useTrainingQueue";
 import type { PreviewResult } from "../train/preview";
 import { playEpisodes, previewSeeds } from "../train/preview";
@@ -63,10 +62,6 @@ export function Train() {
   /** The inference preview: nine episodes played from the current weights. */
   const [preview, setPreview] = useState<PreviewResult[] | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
-  /* The graph the server panel benchmarks. Loaded here because the panel already needs a
-     definition to submit, and re-fetching it on every click would let the panel time a graph
-     that is no longer the one on screen. */
-  const [graphDefinition, setGraphDefinition] = useState<GraphDef | null>(null);
 
   const trainer = useRef<TrainerPool | null>(null);
   const stopped = useRef(true);
@@ -75,24 +70,6 @@ export function Train() {
      queued or training, because the two write the same weights file. */
   const training = useTrainingQueue();
 
-  /* The graph the server panel times. Held here so a benchmark cannot race the editor and
-     measure a definition the page is no longer showing. */
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      try {
-        const response = await fetch(`/api/models/${modelId}/graph`);
-        if (!response.ok) return;
-        const body = await response.json();
-        if (live) setGraphDefinition(body.definition ?? body);
-      } catch {
-        // Without it the Benchmark button stays disabled, which is the honest state.
-      }
-    })();
-    return () => {
-      live = false;
-    };
-  }, [modelId]);
 
   /**
    * Play one episode from whatever the training state currently holds.
@@ -532,7 +509,6 @@ export function Train() {
         <ServerTraining
           training={training}
           modelId={modelId}
-          graph={graphDefinition}
           program={program}
           onPickProgram={() => {
             setPickerTarget("single");

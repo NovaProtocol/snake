@@ -22,6 +22,7 @@ from shared.artifacts import state_path_for
 from shared.graph.cost import GraphTooExpensive, check_graph
 from shared.graph.shapes import graph_warnings, shape_graph_partial
 from shared.models import (
+    BenchmarkRequest,
     GlobalSetting,
     Model,
     ModelGraph,
@@ -309,6 +310,33 @@ async def put_graph(
         width, height = graph.board_w, graph.board_h
 
     definition = {**payload.definition, "board_w": width, "board_h": height}
+    wiring = graph_hash(definition)
+
+    # Saving requires a passed benchmark of exactly this graph.
+    #
+    # This is the gate the editor's Save dialog enforces in the UI, and it has to be here too:
+    # the modal is a courtesy, and `PUT` is a public endpoint. The limit is a measured batch
+    # time, not a parameter count, because the harm is queue occupancy - a 666k-parameter graph
+    # passes every arithmetic cap and still takes three hours a batch.
+    passed = (
+        await db.execute(
+            select(BenchmarkRequest)
+            .where(
+                BenchmarkRequest.model_id == model.id,
+                BenchmarkRequest.graph_hash == wiring,
+                BenchmarkRequest.status == "done",
+            )
+            .order_by(BenchmarkRequest.id.desc())
+        )
+    ).scalars().first()
+    if passed is None or not (passed.result or {}).get("within_limit"):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "this graph has not passed a benchmark - measure it before saving, so one "
+                "run cannot hold the queue for hours"
+            ),
+        )
 
     # Refuse an unaffordable graph at SAVE time, on the server. The builder shows the same
     # estimate live and refuses there too, but a browser check is not a check: anyone can PUT
@@ -337,6 +365,94 @@ async def put_graph(
         "board": {"width": width, "height": height},
         "cost": cost.as_dict(),
         "errors": [],
+    }
+
+
+class BenchRequest(BaseModel):
+    """A graph to measure before it is saved."""
+
+    definition: dict[str, Any]
+
+
+@router.post("/{model_id}/benchmark", status_code=202)
+async def benchmark_graph(
+    model_id: int,
+    payload: BenchRequest,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Queue a measurement of this graph, saved or not.
+
+    The editor calls this from the Save dialog, before the graph is stored - so the definition
+    comes in the body rather than being read back from the database.
+
+    Runs in the trainer container because that is where torch is; the web process deliberately
+    does not ship it, and `tests/test_boundaries.py` enforces that. Returns immediately and the
+    page polls, because the worker may be busy with a batch.
+    """
+    model = await load_owned(db, model_id, user)
+
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalar_one_or_none()
+    if graph is None:
+        raise HTTPException(status_code=400, detail="This model has no graph yet")
+
+    definition = {**payload.definition, "board_w": graph.board_w, "board_h": graph.board_h}
+
+    # Shape-check and cost-check first, so nothing reaches the worker that cannot run or that
+    # is absurd by arithmetic alone. This is not the gate - the measured batch time is - but a
+    # graph this size must not occupy the trainer even to be measured.
+    try:
+        shape_graph(definition, graph.board_w, graph.board_h)
+        check_graph(definition, graph.board_w, graph.board_h)
+    except GraphShapeError as caught:
+        raise HTTPException(status_code=422, detail=str(caught)) from caught
+    except GraphTooExpensive as caught:
+        raise HTTPException(status_code=422, detail=caught.reason) from caught
+
+    row = BenchmarkRequest(
+        model_id=model.id,
+        owner_id=user.id,
+        graph_hash=graph_hash(definition),
+        definition=definition,
+        # No reward program: a save happens before anyone has chosen an objective, and the
+        # cost of a step does not depend on which one is used.
+        program={},
+        board_w=graph.board_w,
+        board_h=graph.board_h,
+        status="queued",
+        result={},
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id, "status": row.status}
+
+
+@router.get("/{model_id}/benchmark/{bench_id}")
+async def get_benchmark(
+    model_id: int,
+    bench_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The measurement, or the reason it could not be taken.
+
+    `status: failed` always carries an `error`. A failed measurement never satisfies the save
+    gate, or the limit would defeat itself - the graphs worth refusing are the ones that time
+    out.
+    """
+    model = await load_owned(db, model_id, user)
+    row = await db.get(BenchmarkRequest, bench_id)
+    if row is None or row.model_id != model.id:
+        raise HTTPException(status_code=404, detail="Benchmark not found")
+
+    return {
+        "id": row.id,
+        "status": row.status,
+        "error": row.error,
+        "result": row.result or {},
     }
 
 

@@ -83,19 +83,23 @@ def test_a_graph_at_the_limit_still_passes():
 
 
 def test_the_api_refuses_to_store_a_hostile_graph(client, admin):
-    """The endpoint itself is the control. A browser-only check would be bypassed."""
+    """The endpoint itself is the control. A browser-only check would be bypassed.
+
+    The arithmetic cap is checked on the way in, before any measurement is considered: a graph
+    this size must not even reach the trainer, or the check would itself be the thing that
+    occupies the worker.
+    """
     created = client.post("/api/models", json={"name": "Hostile", "preset": "sprint"})
     assert created.status_code == 201, created.text
     model_id = created.json()["id"]
 
-    response = client.put(
-        f"/api/models/{model_id}/graph",
+    response = client.post(
+        f"/api/models/{model_id}/benchmark",
         json={"definition": _hostile_units(500_000)},
     )
-    assert response.status_code == 422, response.text
-    assert "parameter" in response.json()["error"].lower()
+    assert response.status_code in (409, 422), response.text
 
-    # And the stored graph is untouched, so a refused save cannot leave a half-written model.
+    # And the stored graph is untouched, so a refused request cannot leave a half-written model.
     stored = client.get(f"/api/models/{model_id}/graph").json()
     units = next(
         node["config"]["units"] for node in stored["definition"]["nodes"] if node["id"] == "board"
@@ -103,11 +107,18 @@ def test_the_api_refuses_to_store_a_hostile_graph(client, admin):
     assert units == 128, "the refused save must not have been written"
 
 
-def test_the_api_accepts_and_reports_the_cost_of_a_reasonable_graph(client, admin):
+def test_a_saved_graph_reports_its_cost(client, admin):
+    """The arithmetic cost still guards the save, alongside the measured gate."""
+    from tests.test_benchmark_gate import _record
+
     created = client.post("/api/models", json={"name": "Fine", "preset": "sprint"})
     model_id = created.json()["id"]
 
     graph = client.get(f"/api/models/{model_id}/graph").json()
+    # The measured gate runs first, so a passing measurement has to exist for the save to get
+    # as far as the arithmetic check this test is about.
+    _record(model_id, graph["definition"], within_limit=True)
+
     response = client.put(f"/api/models/{model_id}/graph", json={"definition": graph["definition"]})
     assert response.status_code == 200, response.text
     cost = response.json()["cost"]

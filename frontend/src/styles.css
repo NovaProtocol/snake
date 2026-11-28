@@ -1056,28 +1056,49 @@ a.button:hover {
   }
 }
 
-/* The benchmark readout. A grid rather than sentences: these are numbers to compare between
-   graphs, and the labels line up so two runs can be read against each other. */
-.bench-result {
-  margin-top: 0.6rem;
-  padding: 0.6rem 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel);
-  font-size: 0.82rem;
+/* ---- save dialog ----
+   The gate is a measurement, so the dialog has to show it: the numbers are the reason Save is
+   enabled or blocked, and hiding them would make the block feel arbitrary. */
+
+.save-dialog {
+  width: min(560px, 94vw);
 }
 
-.bench-headline {
-  font-weight: 600;
-  margin-bottom: 0.4rem;
+.save-dialog__actions {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
 }
 
-.bench-grid {
+.save-dialog__stats {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.15rem 0.9rem;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0.75rem 0 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  background: #080808;
 }
 
-.bench-grid > span:nth-child(odd) {
+.save-dialog__stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.save-dialog__stats dt {
+  font-size: 0.6rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
   color: var(--muted);
+}
+
+.save-dialog__stats dd {
+  margin: 0;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.error-text {
+  color: var(--danger);
 }

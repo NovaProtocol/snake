@@ -39,6 +39,13 @@ def test_graph_round_trip(user, client):
     graph["definition"]["nodes"].append(
         {"id": "extra_relu", "kind": "relu", "config": {}}
     )
+
+    # A save needs a passed benchmark of this exact wiring; the round trip is about what is
+    # stored, so record one rather than measuring a graph in a route test.
+    from tests.test_benchmark_gate import _record
+
+    _record(model_id, graph["definition"], within_limit=True)
+
     saved = client.put(f"/api/models/{model_id}/graph", json={"definition": graph["definition"]})
     assert saved.status_code == 200
     assert saved.json()["graph_hash"]

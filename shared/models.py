@@ -233,7 +233,7 @@ class BenchmarkRequest(Base):
     program: Mapped[dict] = mapped_column(JSON, default=dict)
     board_w: Mapped[int] = mapped_column(Integer, default=20)
     board_h: Mapped[int] = mapped_column(Integer, default=20)
-    ticks: Mapped[int] = mapped_column(Integer, default=3)
+    ticks: Mapped[int] = mapped_column(Integer, default=5)
     # The wiring this measured. A benchmark is only valid for the graph it timed, so a graph
     # edited after measuring must be measured again before it can be trained - otherwise the
     # estimate describes something that no longer exists.

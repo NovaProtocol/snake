@@ -55,33 +55,29 @@ The check shapes **partially**, so an unwired block is fine — dropping a node 
 wiring it is normal. Only what reaches the output is charged for, matching the trainer, which
 never evaluates a disconnected branch.
 
-## Benchmarks
+## Graph benchmark
 
-A benchmark answers "how long would this take" before anyone spends twenty batches finding out.
-It runs in the trainer container because that is where torch is, and the web process
-deliberately does not ship it — a boundary test enforces that.
+A graph must be **measured before it can be saved**. One run holds the only queue slot for its
+whole duration, so a graph that takes hours per batch stops everyone else training — the harm is
+starvation, not a crash, which is why the gate is a measured batch time rather than an arithmetic
+cap on parameters.
 
-```json
-{ "status": "done", "error": null, "result": {
-  "ok": true,
-  "forward_ms": 132.4, "backward_ms": 510.1, "observe_ms": 67.0, "reward_ms": 267.3,
-  "total_ms": 976.8, "tps_per_instance": 1.02, "estimated_seconds_per_batch": 371,
-  "params": 40292, "batch": 1024, "ticks": 3, "notes": ["..."]
-}}
-```
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/models/{id}/benchmark` | 202 `{id}` — `{definition}`, no reward program needed |
+| GET | `/api/models/{id}/benchmark/{bench_id}` | `{status, error, result}`; `failed` always carries a reason |
 
-Every millisecond figure is per tick across the whole batch. `estimated_seconds_per_batch`
-assumes ~380 ticks per life; measured against a real 511 s batch it came out at 371 s, so treat
-it as a warning rather than a schedule.
+The gate is on `PUT /api/models/{id}/graph`: it returns **409** unless a `done` benchmark exists
+whose `graph_hash` matches the submitted definition and whose result has `within_limit: true`.
+Per wiring, not per model — editing the graph invalidates the measurement — and a failed or
+timed-out benchmark never satisfies it, or the graphs worth refusing would be the ones that pass.
 
-A benchmark never takes a queue slot and never touches stored weights — it builds a throwaway
-trainer and measures that. Hard limits (10 s forward, 20 s backward, 90 s total) mean a
-pathological graph returns `failed` with a reason instead of occupying the worker.
+`MAX_SECONDS_PER_BATCH = 500`. Both shipped models are far inside it (champion ~271 s, sprint
+~102 s), and a 666k-parameter conv stack that passes every arithmetic cap measures ~11,900 s and
+is refused.
 
-**Training refuses to start without one.** `POST /api/training/models/{id}/queue` returns 409
-until a `done` benchmark exists whose `graph_hash` matches the graph as it is stored now. Editing
-the wiring invalidates the measurement, and a `failed` benchmark never satisfies the gate — an
-aborted measurement that unlocked training would defeat the limit it exists to enforce.
+The measurement uses a **neutral reward program** when none is supplied: a save happens before
+anyone has chosen an objective, and the cost of a step does not depend on which one is used.
 
 ## Training
 

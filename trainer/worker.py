@@ -291,12 +291,12 @@ async def claim_benchmark(stop: asyncio.Event) -> bool:
         return True
 
 
-def _run_benchmark(
-    definition: dict, program: dict, width: int, height: int, ticks: int
-):
+def _run_benchmark(definition: dict, program: dict, width: int, height: int, ticks: int):
+    """Time the graph. `ticks` is left at the module default: a save wants the settled figure,
+    not the shortest run that would produce one."""
     from trainer.bench import benchmark
 
-    return benchmark(definition, program, width, height, ticks=ticks)
+    return benchmark(definition, program, width, height)
 
 
 async def claim_compile(stop: asyncio.Event) -> bool:
