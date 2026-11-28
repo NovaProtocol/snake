@@ -1,9 +1,9 @@
 import { useCallback, useState } from "react";
 
 import { InferencePreview } from "../components/InferencePreview";
-import { fetchWeights, type WeightPayload } from "../train/weights";
+import { fetchWeights } from "../train/weights";
 import { playEpisodes, previewSeeds, type PreviewSet } from "../train/preview";
-import type { GraphDef } from "../train/jaxGraph";
+import type { GraphDef, WeightTensor } from "../train/jaxGraph";
 
 /* Inference preview for a model page.
 
@@ -42,21 +42,30 @@ export function ModelPreview({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  /* The public state and the training state are served by different endpoints: one is the
-     released copy anybody may read, the other is the owner's work in progress. */
-  const loadWeights = useCallback(
-    async (id: number, which: Kind): Promise<WeightPayload | null> => {
-      if (which === "training") return fetchWeights(id);
+  /* The two states come from different endpoints, and they differ in shape.
+
+     The training state is the owner's work in progress: weights from one route, the graph from
+     another. The public state is one call - `/api/public/models/{id}/weights` returns the graph
+     beside the tensors, because what is public is the pair and nothing should be able to fetch
+     one without the other. */
+  const load = useCallback(
+    async (id: number, which: Kind): Promise<{ weights: WeightTensor[]; graph: GraphDef } | null> => {
+      if (which === "training") {
+        const [response, weights] = await Promise.all([
+          fetch(`/api/models/${id}/graph`),
+          fetchWeights(id),
+        ]);
+        if (!response.ok || !weights?.tensors.length) return null;
+        const body = await response.json();
+        return { weights: weights.tensors, graph: (body.definition ?? body) as GraphDef };
+      }
+
       const response = await fetch(`/api/public/models/${id}/weights`);
       if (response.status === 404) return null;
-      if (!response.ok) throw new Error("could not load the public weights");
+      if (!response.ok) throw new Error("could not load the public state");
       const body = await response.json();
-      return {
-        tensors: body.tensors ?? [],
-        graph_hash: body.graph_hash ?? "",
-        episodes: body.episodes ?? 0,
-        optimizer: body.optimizer,
-      } as WeightPayload;
+      if (!body.tensors?.length) return null;
+      return { weights: body.tensors as WeightTensor[], graph: body.graph as GraphDef };
     },
     [],
   );
@@ -65,15 +74,8 @@ export function ModelPreview({
     setBusy(true);
     setError(null);
     try {
-      const [graphResponse, weights] = await Promise.all([
-        fetch(`/api/models/${modelId}/graph`),
-        loadWeights(modelId, kind),
-      ]);
-      if (!graphResponse.ok) throw new Error("could not load the graph");
-      const body = await graphResponse.json();
-      const graph: GraphDef = body.definition ?? body;
-
-      if (!weights?.tensors.length) {
+      const state = await load(modelId, kind);
+      if (!state) {
         throw new Error(
           kind === "public"
             ? "nothing is public yet - update the public state first"
@@ -84,22 +86,12 @@ export function ModelPreview({
       // The opponent is only loaded in versus mode, so a solo preview costs one model.
       let opponent = null;
       if (mode === "versus" && opponentId != null) {
-        const [rivalGraph, rivalWeights] = await Promise.all([
-          fetch(`/api/models/${opponentId}/graph`).then((response) =>
-            response.ok ? response.json() : null,
-          ),
-          loadWeights(opponentId, "public"),
-        ]);
-        if (!rivalGraph || !rivalWeights?.tensors.length) {
-          throw new Error("that opponent has no public weights");
-        }
-        opponent = {
-          graph: (rivalGraph.definition ?? rivalGraph) as GraphDef,
-          weights: rivalWeights.tensors,
-        };
+        const rival = await load(opponentId, "public");
+        if (!rival) throw new Error("that opponent has no public state yet");
+        opponent = rival;
       }
 
-      const result = playEpisodes(weights.tensors, graph, {
+      const result = playEpisodes(state.weights, state.graph, {
         width: board.width,
         height: board.height,
         // Fresh seeds every run, so the food position is different each time.
@@ -113,7 +105,7 @@ export function ModelPreview({
     } finally {
       setBusy(false);
     }
-  }, [modelId, kind, mode, opponentId, board.width, board.height, loadWeights]);
+  }, [modelId, kind, mode, opponentId, board.width, board.height, load]);
 
   return (
     <section className="panel">
