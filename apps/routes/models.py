@@ -19,6 +19,7 @@ from shared.graph import (
     tensor_spec,
 )
 from shared.artifacts import state_path_for
+from shared.graph.cost import GraphTooExpensive, check_graph
 from shared.graph.shapes import graph_warnings, shape_graph_partial
 from shared.models import (
     GlobalSetting,
@@ -308,6 +309,19 @@ async def put_graph(
         width, height = graph.board_w, graph.board_h
 
     definition = {**payload.definition, "board_w": width, "board_h": height}
+
+    # Refuse an unaffordable graph at SAVE time, on the server. The builder shows the same
+    # estimate live and refuses there too, but a browser check is not a check: anyone can PUT
+    # straight to this route and never load the page. A graph that costs hours per batch does
+    # not crash anything - it sits in the only queue slot and starves every other user, which
+    # is why the limit belongs here and not only at the point training is queued.
+    try:
+        cost = check_graph(definition, width, height)
+    except GraphShapeError as caught:
+        raise HTTPException(status_code=422, detail=str(caught)) from caught
+    except GraphTooExpensive as caught:
+        raise HTTPException(status_code=422, detail=caught.reason) from caught
+
     # Editing the graph updates the training state, always. What the world plays is a
     # separate copy that only the model page writes, so an experiment cannot leak into
     # public play by pressing save.
@@ -321,6 +335,7 @@ async def put_graph(
     return {
         "graph_hash": graph.graph_hash,
         "board": {"width": width, "height": height},
+        "cost": cost.as_dict(),
         "errors": [],
     }
 

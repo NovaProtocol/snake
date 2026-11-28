@@ -222,7 +222,12 @@ export function estimateGraph(
     if (node.kind === "conv2d") {
       const filters = Number(node.config?.filters ?? 16);
       const kernel = Number(node.config?.kernel ?? 3);
-      const inChannels = out[1] ?? 1;
+      /* The fan-in channels come from the PARENT. This read `out[1]`, which is the output
+         height - so a 3-channel board was charged as if it matched the filter count, and the
+         estimate drifted from the real parameter count. */
+      const convParents = graph.edges.filter((edge) => edge.to === node.id);
+      const convParentShape = convParents.length ? shapes.get(convParents[0].from) ?? [] : [];
+      const inChannels = convParentShape.length ? convParentShape[0] : 1;
       params += filters * inChannels * kernel * kernel + filters;
       flops += 2 * filters * cells * inChannels * kernel * kernel;
       // The output plane, times the factor that covers input, gradient and workspace.
