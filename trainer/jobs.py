@@ -159,6 +159,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     # `should_stop` closure sees the update without rebinding.
     cancel_flag = [False]
 
+    total_ticks = 0
     started = time.perf_counter()
     append_console(
         job,
@@ -187,6 +188,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # A batch is one life per arena, which is minutes of work. Run it in slices so a
         # cancel is noticed within SLICE_TICKS rather than after the whole batch, and so the
         # console shows progress while it happens.
+        batch_started = time.perf_counter()
         slice_stats: list = []
         while True:
             part = trainer.train_batch(
@@ -202,6 +204,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
 
         # The slices are one batch; fold them together for the report.
         stats = _merge_slices(slice_stats, batch)
+        total_ticks += stats.ticks
 
         # A stopped batch still learns from what it played, and those weights are saved
         # before returning. Cancelling used to discard the whole run, which made the button
@@ -237,6 +240,13 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
 
         job.batches_done = index + 1
         elapsed = time.perf_counter() - started
+        batch_seconds = time.perf_counter() - batch_started
+
+        # Ticks per second for ONE snake. The step processes every arena at once, so the
+        # aggregate rate is `batch` times this and says more about the machine than about the
+        # run - the per-instance figure is what a person is actually asking for.
+        instance_tps = stats.ticks / max(batch_seconds, 1e-9) / max(1, batch)
+
         append_history(
             job,
             {
@@ -247,16 +257,16 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 "episodes": stats.episodes,
                 "ticks": stats.ticks,
                 "food": stats.food,
-                # Seconds per batch. Batches per second reads as 0.06, which says nothing to
-                # anyone; 16 is a number you can compare against the last run.
-                "seconds_per_batch": round(elapsed / job.batches_done, 2) if job.batches_done else 0,
+                "seconds_per_batch": round(batch_seconds, 2),
+                "tps_per_instance": round(instance_tps, 2),
             },
         )
         append_console(
             job,
             f"batch {job.batches_done} of {job.batches}: "
             f"length min {stats.min_length} avg {stats.mean_length:.1f} "
-            f"max {stats.max_length}, {stats.episodes} episodes ended",
+            f"max {stats.max_length}, {stats.episodes} episodes ended, "
+            f"{instance_tps:.2f} tps/snake, {batch_seconds:.0f}s",
         )
 
         # The same curve the browser writes, tagged so the chart can tint it. Length means
@@ -296,10 +306,11 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     )
 
     elapsed = time.perf_counter() - started
+    total_instance_tps = total_ticks / max(elapsed, 1e-9) / max(1, batch)
     append_console(
         job,
         f"finished {job.batches} batches in {elapsed:.0f}s "
-        f"({job.batches / max(elapsed, 1e-9):.2f} batches/s)",
+        f"({total_instance_tps:.2f} tps/snake average)",
     )
     job.metrics = {
         **(job.metrics or {}),

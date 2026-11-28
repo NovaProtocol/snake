@@ -351,6 +351,10 @@ function BatchStats({ points }: { points: HistoryPoint[] }) {
       <Stat label="episodes" value={String(last.episodes)} />
       <Stat label="ticks" value={String(last.ticks)} />
       <Stat
+        label="tps / snake"
+        value={last.tps_per_instance != null ? last.tps_per_instance.toFixed(2) : "—"}
+      />
+      <Stat
         label="sec / batch"
         value={
           last.seconds_per_batch != null

@@ -23,6 +23,8 @@ export interface HistoryPoint {
   food: number;
   /** Seconds the batch took. Absent on points written before this replaced batches/s. */
   seconds_per_batch?: number;
+  /** Arena-ticks per second for one snake, which is the rate a run actually feels like. */
+  tps_per_instance?: number;
 }
 
 export interface Job {
