@@ -32,9 +32,10 @@ from trainer.worker import model_dir
 
 log = logging.getLogger("trainer")
 
-# Ticks per environment in one batch. Twenty is short enough that the console shows movement
-# within seconds and long enough that the fixed cost of an update is spread over real work.
-TICKS_PER_BATCH = 20
+# A batch is one life per arena, so there is no tick count to set - it runs until the snakes
+# die. This is only a guard: a policy that never dies must not hang the worker, and 20,000
+# ticks is fifty crossings of a 20x20 board.
+MAX_TICKS_PER_BATCH = 20_000
 
 
 def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
@@ -155,7 +156,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             return
 
         # The synchronous work: this is the only part that occupies the CPU.
-        stats = trainer.train_batch(ticks=TICKS_PER_BATCH)
+        stats = trainer.train_batch(max_ticks=MAX_TICKS_PER_BATCH)
 
         job.batches_done = index + 1
         elapsed = time.perf_counter() - started

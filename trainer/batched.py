@@ -66,6 +66,16 @@ class BatchedTrainer:
     # larger trades memory for nothing, since the gradient is accumulated either way.
     LEARN_CHUNK = 2048
 
+    # Ticks of one arena's trajectory held before it is learned and released. This is what
+    # bounds memory: without it, a batch holding every arena's history to the end of its life
+    # peaked at 4 GB at batch 1024, against a 3 GB container.
+    #
+    # 128 is a compromise. A window costs the credit that would have crossed its boundary, and
+    # with gamma 0.99 a reward 128 ticks away is worth 0.28 of itself - small, but the window
+    # cannot go much lower without losing the horizon entirely. At 1024 arenas it holds
+    # roughly 630 MB of trajectories, which leaves room for torch inside 3 GB.
+    LEARN_WINDOW = 128
+
     def __init__(
         self,
         module: torch.nn.Module,
@@ -136,32 +146,50 @@ class BatchedTrainer:
 
     # -- one batch -------------------------------------------------------------------
 
-    def train_batch(self, ticks: int) -> BatchStats:
-        """Run `ticks` steps across the whole batch, with one update at the end."""
+    def train_batch(self, max_ticks: int = 20_000) -> BatchStats:
+        """Play one life per arena to completion, then update once.
+
+        A batch is one episode per arena, not a fixed slice of ticks. Every arena starts a
+        fresh life, and the batch ends when they have all died — so `episodes` equals the
+        batch size, and every point on the curve describes complete lives rather than a
+        snapshot of snakes that happen to be mid-wander.
+
+        The only bound is `max_ticks`, which exists so a policy that never dies cannot hang
+        the worker. It is far above any natural death: a snake crossing the whole board is
+        400 ticks, and the block program's own stall guard ends one sooner than that.
+        """
         if not self.arenas:
             self.reset()
 
+        # Gradients accumulate across every life in the batch, so they are cleared once here
+        # and applied once at the end.
+        self.optimiser.zero_grad(set_to_none=True)
+
         stats = BatchStats()
-        # Per-tick records: the observation each arena chose from, the action index, the
-        # reward, and its distribution. Kept per arena so returns are discounted along that
-        # arena's own trajectory rather than across unrelated ones.
+        # Per-tick records, kept per arena so returns are discounted along that arena's own
+        # trajectory rather than across unrelated ones.
         rows: list[list[tuple[list[np.ndarray], int, float, torch.Tensor]]] = [
             [] for _ in range(self.batch)
         ]
+        # Which arenas have finished their life. All of them must, or the batch is partial.
+        finished = [False] * self.batch
 
-        for _step in range(ticks):
+        for _step in range(max_ticks):
             if self.should_stop():
+                break
+            if all(finished):
                 break
 
             observations = [self._observe(slot) for slot in range(self.batch)]
             logits = self._forward(observations)
-            # The whole batch at once: one call, not one per arena.
             distributions = F.softmax(logits, dim=1)
             probs = distributions.detach().numpy()
 
             directions: list[list[tuple[int, int]]] = []
             for slot, arena in enumerate(self.arenas):
-                snake = arena.snakes[0]
+                if finished[slot]:
+                    directions.append([])
+                    continue
                 legal = arena.legal_directions(0)
                 if not legal:
                     arena.done = True
@@ -172,12 +200,11 @@ class BatchedTrainer:
                 indices = [_order_index(direction) for direction in legal]
                 weights = [float(probs[slot][i]) for i in indices]
                 total = sum(weights)
-                # A trained policy can drive every legal score so low that the softmax
-                # underflows to all zeros, and `random.choices` raises on a zero total -
-                # which killed the whole job at batch 0 with nothing on screen. Falling back
-                # to uniform keeps the run alive: the gradient still learns from whichever
-                # move is taken, and a policy that cannot express a preference is better off
-                # exploring than dying.
+                # A trained policy can drive every legal score low enough that the softmax
+                # underflows to all zeros, and `random.choices` raises on a zero total.
+                # Falling back to uniform keeps the run alive: the gradient still learns from
+                # whichever move is taken, and a policy that cannot express a preference is
+                # better off exploring than dying.
                 if not (total > 0) or not math.isfinite(total):
                     weights = [1.0 / len(legal)] * len(legal)
                 else:
@@ -189,7 +216,7 @@ class BatchedTrainer:
                 directions.append([legal[pick]])
 
             for slot, arena in enumerate(self.arenas):
-                if arena.done:
+                if finished[slot]:
                     continue
                 before_food = arena.snakes[0].food_eaten
                 before_alive = arena.snakes[0].alive
@@ -215,33 +242,45 @@ class BatchedTrainer:
                 if rows[slot]:
                     observation, chosen, _old, distribution = rows[slot][-1]
                     rows[slot][-1] = (observation, chosen, reward, distribution)
+
+                # Also learn whenever a window fills, not only when a life ends. A life runs
+                # ~500 ticks and the arenas do not die together, so waiting for the end means
+                # every still-alive arena is holding a partial trajectory - 512 of them at
+                # tick 250 is 0.6 GB, and the peak grows with the longest life in the batch.
+                # Learning every LEARN_WINDOW ticks bounds what is held regardless.
+                if len(rows[slot]) >= self.LEARN_WINDOW and not (kill or arena.done or died):
+                    self._learn_life(rows[slot])
+                    rows[slot].clear()
+
                 stats.rewards += reward
                 if ate:
                     self.last_ate[slot] = arena.ticks
 
                 if kill or arena.done or died:
-                    arena.done = True
+                    finished[slot] = True
                     stats.episodes += 1
                     stats.food += snake.food_eaten
                     stats.lengths.append(snake.length)
-
-                    # Replace it immediately. An arena left dead would sit idle for the
-                    # rest of the batch, which on a long batch is most of the work: the
-                    # first version spawned them once and never again, so a batch of 20
-                    # ticks ran 1024 arenas for 11 ticks and 1024 empty slots after.
-                    # The trajectory is closed here too, so its returns are correct.
+                    # Learn from this life now, then release it. A life is bounded, so
+                    # nothing accumulates across lives.
+                    self._learn_life(rows[slot])
+                    rows[slot].clear()
+                    # Respawn now so the next batch starts from a fresh life. The dead arena
+                    # is not stepped again this batch, and keeping it alive-but-unused would
+                    # mean the next batch began mid-life instead of at the start.
                     self.arenas[slot] = self._spawn(slot)
                     self.last_ate[slot] = 0
 
-        self._learn(rows)
+        # The gradient has been accumulated life by life; apply it once for the batch.
+        torch.nn.utils.clip_grad_norm_(self.module.parameters(), 1.0)
+        self.optimiser.step()
 
         # Every arena's length, not only the ones that ended. A batch where nothing died is a
         # good batch, and reporting zero because no episode completed made a working run look
         # broken on the chart.
-        for arena in self.arenas:
-            snake = arena.snakes[0]
-            if snake.alive:
-                stats.lengths.append(snake.length)
+        for slot, arena in enumerate(self.arenas):
+            if not finished[slot]:
+                stats.lengths.append(arena.snakes[0].length)
         return stats
 
     # -- the network -----------------------------------------------------------------
@@ -278,39 +317,38 @@ class BatchedTrainer:
         output = self.module(*stacked)
         return output
 
-    def _learn(self, rows: list[list[tuple[list[np.ndarray], int, float, torch.Tensor]]]) -> None:
-        """One update over every recorded row, discounted per arena."""
-        flat: list[tuple[list[np.ndarray], int, float, torch.Tensor]] = []
-        for arena_rows in rows:
-            if not arena_rows:
-                continue
-            returns = []
-            running = 0.0
-            for _observation, _chosen, reward, _distribution in reversed(arena_rows):
-                running = reward + self.gamma * running
-                returns.append(running)
-            returns.reverse()
+    def _learn_life(
+        self, arena_rows: list[tuple[list[np.ndarray], int, float, torch.Tensor]]
+    ) -> None:
+        """Add one life's gradient to the accumulation.
 
-            values = torch.tensor(returns, dtype=torch.float32)
-            if len(values) > 1 and float(values.std()) > 1e-6:
-                values = (values - values.mean()) / (values.std() + 1e-8)
-            for row, value in zip(arena_rows, values.tolist()):
-                flat.append((row[0], row[1], value, row[3]))
-
-        if not flat:
+        Discounted along that life's own trajectory, normalised against its own returns, and
+        scaled by the life's share of the batch so the summed gradient matches a single pass
+        over everything. The optimiser is not stepped here - it steps once per batch, which is
+        what keeps a batch one coherent update.
+        """
+        if not arena_rows:
             return
 
-        self.optimiser.zero_grad(set_to_none=True)
+        returns = []
+        running = 0.0
+        for _observation, _chosen, reward, _distribution in reversed(arena_rows):
+            running = reward + self.gamma * running
+            returns.append(running)
+        returns.reverse()
 
-        # Update in chunks rather than one pass over the whole batch.
-        #
-        # At 1024 arenas and 20 ticks a batch holds 20,480 observations, and stacking them
-        # all at once - each 1,220 floats, with autograd keeping every intermediate - peaked
-        # at 6.7 GB against a 3 GB container, which is what kept killing the worker. Chunking
-        # keeps the peak flat: gradients accumulate across chunks, so the update is the same
-        # and only one chunk's activations are alive at a time.
-        for start in range(0, len(flat), self.LEARN_CHUNK):
-            chunk = flat[start : start + self.LEARN_CHUNK]
+        values = torch.tensor(returns, dtype=torch.float32)
+        if len(values) > 1 and float(values.std()) > 1e-6:
+            values = (values - values.mean()) / (values.std() + 1e-8)
+
+        rows = [
+            (row[0], row[1], value) for row, value in zip(arena_rows, values.tolist())
+        ]
+
+        # Chunked within the life as well: a long life is still thousands of observations,
+        # and one backward over all of them would put the peak back where it was.
+        for start in range(0, len(rows), self.LEARN_CHUNK):
+            chunk = rows[start : start + self.LEARN_CHUNK]
             observations = [row[0] for row in chunk]
             chosen = torch.tensor([row[1] for row in chunk], dtype=torch.long)
             advantages = torch.tensor([row[2] for row in chunk], dtype=torch.float32)
@@ -319,13 +357,9 @@ class BatchedTrainer:
             log_probs = F.log_softmax(logits, dim=1)
             picked = log_probs.gather(1, chosen.unsqueeze(1)).squeeze(1)
             entropy = -(log_probs.exp() * log_probs).sum(dim=1).mean()
-            # Scaled by the chunk's share so the summed gradient matches one whole-batch pass.
-            share = len(chunk) / len(flat)
+            share = len(chunk) / max(1, len(rows)) / max(1, self.batch)
             loss = (-(picked * advantages).mean() - self.entropy_beta * entropy) * share
             loss.backward()
-
-        torch.nn.utils.clip_grad_norm_(self.module.parameters(), 1.0)
-        self.optimiser.step()
 
 
 def _order_index(direction: tuple[int, int]) -> int:

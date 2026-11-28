@@ -122,7 +122,7 @@ export function ServerTraining({
       <div className="row row--between" style={{ marginBottom: "0.5rem" }}>
         <strong style={{ fontSize: "0.8rem", letterSpacing: "0.08em" }}>TRAIN ON THE SERVER</strong>
         <span className="muted" style={{ fontSize: "0.7rem" }}>
-          {MAX_BATCH} arenas per batch · 20 ticks each
+          {MAX_BATCH} arenas per batch · one life each
         </span>
       </div>
 
