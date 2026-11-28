@@ -25,6 +25,9 @@ from trainer.to_torch import build
 
 # Ticks to measure. Enough for the numbers to settle, few enough to finish in seconds.
 BENCH_TICKS = 20
+# Ticks to warm with before measuring. The first few pay for compilation, and a run shorter
+# than the warm-up reports the fixed cost as if it were per-tick work.
+WARM_TICKS = 10
 # Arenas per measurement. Small enough to finish quickly, but the backward must be measured
 # at the shape the trainer actually uses or the estimate is wrong by the arena ratio: the real
 # loop runs one `_learn_life` per ARENA per window, not one per tick.
@@ -41,6 +44,10 @@ TOTAL_LIMIT_SECONDS = 90.0
 # crash, it is that nobody else can run. 500 s leaves both shipped models comfortable (the
 # champion measures ~271 s, sprint ~102 s) with room for a graph twice the champion's cost.
 MAX_SECONDS_PER_BATCH = 500.0
+
+# How much of the limit a graph may actually use. Measurement noise is real, so the gate is
+# judged against this fraction rather than the bare limit - see where `within_limit` is set.
+GATE_MARGIN = 0.9
 
 # A neutral objective for measuring a graph that has no reward program yet.
 #
@@ -180,8 +187,15 @@ def benchmark(
     # ticks close no window, so a graph with a catastrophic backward would pass. Timing a full
     # life instead takes ten minutes. So measure the two parts and add them, which is also the
     # only decomposition that tells the caller *where* the time went.
+    # Warm the measured path, not merely the graph. The first ticks pay for kernel
+    # compilation and allocator growth, and a short run spreads that fixed cost over too few
+    # ticks: 3 ticks reported 537 ms each, 20 reported 200, and the true steady state was ~280.
+    # The measurement has to be of the loop as it runs after the first seconds, because that is
+    # what a real batch spends its time in.
     try:
-        trainer.train_batch(max_ticks=2)
+        for _ in range(2):
+            trainer.reset()
+            trainer.train_batch(max_ticks=WARM_TICKS)
     except Exception as caught:  # noqa: BLE001
         result.reason = f"the training loop failed: {caught}"
         return result
@@ -242,7 +256,13 @@ def benchmark(
     result.estimated_seconds_per_batch = (result.total_ms / 1000) * ticks_per_life
     result.ticks = measured
     result.ok = True
-    result.within_limit = result.estimated_seconds_per_batch <= MAX_SECONDS_PER_BATCH
+    # A measurement that lands within a few percent of the limit is refused. Two runs of the
+    # same graph vary by ~10% on this box (the champion measured 340, 368 and 395 s), so
+    # judging against the bare limit would let the same graph pass and fail on successive
+    # attempts - and a save that fails for no visible reason is worse than a strict limit.
+    result.within_limit = (
+        result.estimated_seconds_per_batch <= MAX_SECONDS_PER_BATCH * GATE_MARGIN
+    )
 
     result.notes.append(
         f"{batch:,} arenas x {measured} ticks, {result.params:,} parameters"

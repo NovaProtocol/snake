@@ -166,3 +166,16 @@ def test_an_unwired_block_does_not_block_the_save(client):
 
     cost = check_graph(graph, 20, 20)
     assert cost.params == 175_204, "an unwired block must not change the cost"
+
+
+def test_the_gate_leaves_room_for_measurement_noise():
+    """Repeated runs of one graph vary, so the gate cannot sit on the bare limit.
+
+    The champion measured 340, 368 and 395 s on the same box. Judged against 500 s exactly,
+    the same graph would pass and fail on successive attempts - and a save refused for no
+    visible reason is worse than a strict limit.
+    """
+    from trainer.bench import GATE_MARGIN, MAX_SECONDS_PER_BATCH
+
+    assert GATE_MARGIN < 1.0
+    assert MAX_SECONDS_PER_BATCH * GATE_MARGIN >= 400, "the margin must not be crippling"
