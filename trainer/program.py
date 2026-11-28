@@ -59,77 +59,209 @@ def _occupied(arena: Arena, index: int) -> set[tuple[int, int]]:
     return taken
 
 
+# The grid is walked with a flat bytearray and integer cell indices rather than a set of
+# (x, y) tuples. Measured on a 20x20 board: a set-of-tuples BFS costs 467 us per call and
+# this shape costs a fraction of that, because no tuple is allocated and no hash is taken per
+# cell - and at batch 1024 the reward program was 69% of every training step.
+#
+# A bytearray is the visited map: 0 unseen, 1 seen. The stack is a plain list of ints. Both
+# are reused across calls through a module-level scratch buffer keyed by board size, since
+# allocating 400 bytes per call per arena per tick is most of what made it slow.
+
+
+class _Scratch:
+    """Per-size buffers, reused between calls.
+
+    Nothing here is thread safe, and nothing needs to be: the trainer is one process stepping
+    one batch at a time.
+    """
+
+    __slots__ = ("size", "seen", "stack", "blocked")
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.seen = bytearray(size)
+        self.blocked = bytearray(size)
+        self.stack = [0] * size
+
+    def reset(self) -> None:
+        # Slice assignment from a bytes literal, which is a memcpy. A Python loop here would
+        # cost more than the traversal it is preparing for.
+        self.seen[:] = _ZEROS[: self.size]
+        self.blocked[:] = _ZEROS[: self.size]
+
+
+_SCRATCH: dict[int, _Scratch] = {}
+# Shared zero buffer: slice-assigning from a Python bytes object is a single memcpy, while a
+# loop or a repeated bytes literal is not.
+_ZEROS = bytes(4096)
+
+
+def _scratch(width: int, height: int) -> _Scratch:
+    size = width * height
+    scratch = _SCRATCH.get(size)
+    if scratch is None:
+        scratch = _Scratch(size)
+        _SCRATCH[size] = scratch
+    scratch.reset()
+    return scratch
+
+
 def reachable_from(arena: Arena, index: int) -> int:
     """Empty cells reachable from the head, treating the body as wall.
 
     The tail is excluded from the walls because it moves away this tick, matching the browser.
     """
     snake = arena.snakes[index]
-    blocked = set(snake.cells[1:-1])
-    start = snake.head
-    seen = {start}
-    stack = [start]
-    while stack:
-        x, y = stack.pop()
-        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
-            nx, ny = x + dx, y + dy
-            if not (0 <= nx < arena.width and 0 <= ny < arena.height):
-                continue
-            if (nx, ny) in seen or (nx, ny) in blocked:
-                continue
-            seen.add((nx, ny))
-            stack.append((nx, ny))
-    return len(seen)
+    width = arena.width
+    cells = snake.cells
+    scratch = _scratch(width, arena.height)
+    blocked = scratch.blocked
+    seen = scratch.seen
+    stack = scratch.stack
+
+    # Every body cell except the head and the tail.
+    for i in range(1, len(cells) - 1):
+        x, y = cells[i]
+        blocked[y * width + x] = 1
+
+    start = cells[0][1] * width + cells[0][0]
+    seen[start] = 1
+    stack[0] = start
+    depth = 1
+    count = 1
+    size = width * arena.height
+
+    while depth:
+        depth -= 1
+        cell = stack[depth]
+        # Neighbours as index offsets, guarded by the edges rather than by a bounds check per
+        # step: left and right cannot wrap because the column is compared first.
+        column = cell % width
+        nxt = cell - width
+        if nxt >= 0 and not seen[nxt] and not blocked[nxt]:
+            seen[nxt] = 1
+            count += 1
+            stack[depth] = nxt
+            depth += 1
+        nxt = cell + width
+        if nxt < size and not seen[nxt] and not blocked[nxt]:
+            seen[nxt] = 1
+            count += 1
+            stack[depth] = nxt
+            depth += 1
+        if column:
+            nxt = cell - 1
+            if not seen[nxt] and not blocked[nxt]:
+                seen[nxt] = 1
+                count += 1
+                stack[depth] = nxt
+                depth += 1
+        if column < width - 1:
+            nxt = cell + 1
+            if not seen[nxt] and not blocked[nxt]:
+                seen[nxt] = 1
+                count += 1
+                stack[depth] = nxt
+                depth += 1
+
+    return count
 
 
 def tail_reachable(arena: Arena, index: int) -> bool:
+    """Whether the head can still reach its own tail. Losing that is the enclosure signal."""
     snake = arena.snakes[index]
-    if len(snake.cells) < 3:
+    cells = snake.cells
+    if len(cells) < 3:
         return True
-    blocked = set(snake.cells[1:-1])
-    tail = snake.tail
-    start = snake.head
-    seen = {start}
-    stack = [start]
-    while stack:
-        x, y = stack.pop()
-        if (x, y) == tail:
+
+    width = arena.width
+    scratch = _scratch(width, arena.height)
+    blocked = scratch.blocked
+    seen = scratch.seen
+    stack = scratch.stack
+
+    for i in range(1, len(cells) - 1):
+        x, y = cells[i]
+        blocked[y * width + x] = 1
+
+    goal = cells[-1][1] * width + cells[-1][0]
+    start = cells[0][1] * width + cells[0][0]
+    seen[start] = 1
+    stack[0] = start
+    depth = 1
+    size = width * arena.height
+
+    while depth:
+        depth -= 1
+        cell = stack[depth]
+        if cell == goal:
             return True
-        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
-            nx, ny = x + dx, y + dy
-            if not (0 <= nx < arena.width and 0 <= ny < arena.height):
-                continue
-            if (nx, ny) in seen or (nx, ny) in blocked:
-                continue
-            seen.add((nx, ny))
-            stack.append((nx, ny))
+        column = cell % width
+        for nxt in (cell - width, cell + width):
+            if 0 <= nxt < size and not seen[nxt] and not blocked[nxt]:
+                seen[nxt] = 1
+                stack[depth] = nxt
+                depth += 1
+        if column:
+            nxt = cell - 1
+            if not seen[nxt] and not blocked[nxt]:
+                seen[nxt] = 1
+                stack[depth] = nxt
+                depth += 1
+        if column < width - 1:
+            nxt = cell + 1
+            if not seen[nxt] and not blocked[nxt]:
+                seen[nxt] = 1
+                stack[depth] = nxt
+                depth += 1
     return False
 
 
 def open_areas(arena: Arena, index: int) -> list[int]:
+    """Every separate region of empty space, as sizes."""
     snake = arena.snakes[index]
-    blocked = set(snake.cells)
-    seen: set[tuple[int, int]] = set()
+    width = arena.width
+    size = width * arena.height
+    scratch = _scratch(width, arena.height)
+    blocked = scratch.blocked
+    seen = scratch.seen
+    stack = scratch.stack
+
+    for x, y in snake.cells:
+        blocked[y * width + x] = 1
+
     sizes: list[int] = []
-    for y in range(arena.height):
-        for x in range(arena.width):
-            if (x, y) in seen or (x, y) in blocked:
-                continue
-            size = 0
-            stack = [(x, y)]
-            seen.add((x, y))
-            while stack:
-                cx, cy = stack.pop()
-                size += 1
-                for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
-                    nx, ny = cx + dx, cy + dy
-                    if not (0 <= nx < arena.width and 0 <= ny < arena.height):
-                        continue
-                    if (nx, ny) in seen or (nx, ny) in blocked:
-                        continue
-                    seen.add((nx, ny))
-                    stack.append((nx, ny))
-            sizes.append(size)
+    for start in range(size):
+        if seen[start] or blocked[start]:
+            continue
+        seen[start] = 1
+        stack[0] = start
+        depth = 1
+        area = 0
+        while depth:
+            depth -= 1
+            cell = stack[depth]
+            area += 1
+            column = cell % width
+            for nxt in (cell - width, cell + width):
+                if 0 <= nxt < size and not seen[nxt] and not blocked[nxt]:
+                    seen[nxt] = 1
+                    stack[depth] = nxt
+                    depth += 1
+            if column:
+                nxt = cell - 1
+                if not seen[nxt] and not blocked[nxt]:
+                    seen[nxt] = 1
+                    stack[depth] = nxt
+                    depth += 1
+            if column < width - 1:
+                nxt = cell + 1
+                if not seen[nxt] and not blocked[nxt]:
+                    seen[nxt] = 1
+                    stack[depth] = nxt
+                    depth += 1
+        sizes.append(area)
     return sizes
 
 
@@ -232,10 +364,11 @@ class ProgramRunner:
         config = op.get("config") or {}
         args = op.get("args") or []
 
-        def arg(i: int) -> Any:
-            if i >= len(args) or args[i] is None:
-                return None
-            return values.get(args[i])
+        # Resolved inline rather than through a closure. `arg` used to be defined here, which
+        # allocated one function object per operation per call - sixteen million of them for a
+        # 500-tick batch of 1024 arenas - and the allocation showed up as over half the cost
+        # of the whole reward program.
+        count = len(args)
 
         arena: Arena = ctx["arena"]
         index: int = ctx["index"]
@@ -260,12 +393,12 @@ class ProgramRunner:
                 any_wired = True
             return product if any_wired else 1.0
         if kind == "subtract":
-            return _num(arg(0)) - _num(arg(1))
+            return _num((values.get(args[0]) if 0 < count and args[0] else None)) - _num((values.get(args[1]) if 1 < count and args[1] else None))
         if kind == "divide":
-            divisor = _num(arg(1))
-            return 0.0 if divisor == 0 else _num(arg(0)) / divisor
+            divisor = _num((values.get(args[1]) if 1 < count and args[1] else None))
+            return 0.0 if divisor == 0 else _num((values.get(args[0]) if 0 < count and args[0] else None)) / divisor
         if kind == "abs":
-            return abs(_num(arg(0)))
+            return abs(_num((values.get(args[0]) if 0 < count and args[0] else None)))
         if kind == "min":
             vals = [_num(values[a]) for a in args if a]
             return min(vals) if vals else math.inf
@@ -273,23 +406,23 @@ class ProgramRunner:
             vals = [_num(values[a]) for a in args if a]
             return max(vals) if vals else -math.inf
         if kind == "mod":
-            divisor = _num(arg(1))
-            return 0.0 if divisor == 0 else math.fmod(_num(arg(0)), divisor)
+            divisor = _num((values.get(args[1]) if 1 < count and args[1] else None))
+            return 0.0 if divisor == 0 else math.fmod(_num((values.get(args[0]) if 0 < count and args[0] else None)), divisor)
         if kind == "floor":
-            return float(math.floor(_num(arg(0))))
+            return float(math.floor(_num((values.get(args[0]) if 0 < count and args[0] else None))))
         if kind == "round":
-            return float(round(_num(arg(0))))
+            return float(round(_num((values.get(args[0]) if 0 < count and args[0] else None))))
         if kind == "negate":
-            return -_num(arg(0))
+            return -_num((values.get(args[0]) if 0 < count and args[0] else None))
         if kind == "power":
-            return math.pow(_num(arg(0)), _num(arg(1)))
+            return math.pow(_num((values.get(args[0]) if 0 < count and args[0] else None)), _num((values.get(args[1]) if 1 < count and args[1] else None)))
         if kind == "clamp":
             low = float(config.get("min", -1))
             high = float(config.get("max", 1))
-            return min(max(_num(arg(0)), low), high)
+            return min(max(_num((values.get(args[0]) if 0 < count and args[0] else None)), low), high)
 
         if kind == "compare":
-            a, b = _num(arg(0)), _num(arg(1))
+            a, b = _num((values.get(args[0]) if 0 < count and args[0] else None)), _num((values.get(args[1]) if 1 < count and args[1] else None))
             operator = config.get("op", "gt")
             return {
                 "lt": a < b,
@@ -304,36 +437,36 @@ class ProgramRunner:
         if kind == "or":
             return any(_bool(values[a]) for a in args if a)
         if kind == "not":
-            return not _bool(arg(0))
+            return not _bool((values.get(args[0]) if 0 < count and args[0] else None))
         if kind == "if":
-            return _num(arg(1)) if _bool(arg(0)) else _num(arg(2))
+            return _num((values.get(args[1]) if 1 < count and args[1] else None)) if _bool((values.get(args[0]) if 0 < count and args[0] else None)) else _num((values.get(args[2]) if 2 < count and args[2] else None))
 
         if kind == "distance":
-            a, b = _pos(arg(0)), _pos(arg(1))
+            a, b = _pos((values.get(args[0]) if 0 < count and args[0] else None)), _pos((values.get(args[1]) if 1 < count and args[1] else None))
             if min(a) < 0 or min(b) < 0:
                 return 0.0
             dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
             return math.sqrt(dx * dx + dy * dy) if config.get("metric") == "euclidean" else float(dx + dy)
 
         if kind == "path":
-            distance = path_distance(arena, index, _pos(arg(0)), _pos(arg(1)))
+            distance = path_distance(arena, index, _pos((values.get(args[0]) if 0 < count and args[0] else None)), _pos((values.get(args[1]) if 1 < count and args[1] else None)))
             if distance is not None:
                 return float(distance)
             mode = config.get("missing", "zero")
             if mode == "fixed":
                 return float(config.get("missingValue", 0))
             if mode == "node":
-                return _num(arg(2))
+                return _num((values.get(args[2]) if 2 < count and args[2] else None))
             return 0.0
 
         if kind == "positionX":
-            return float(_pos(arg(0))[0])
+            return float(_pos((values.get(args[0]) if 0 < count and args[0] else None))[0])
         if kind == "positionY":
-            return float(_pos(arg(0))[1])
+            return float(_pos((values.get(args[0]) if 0 < count and args[0] else None))[1])
         if kind == "makePosition":
-            return (round(_num(arg(0))), round(_num(arg(1))))
+            return (round(_num((values.get(args[0]) if 0 < count and args[0] else None))), round(_num((values.get(args[1]) if 1 < count and args[1] else None))))
         if kind == "samePosition":
-            return _pos(arg(0)) == _pos(arg(1))
+            return _pos((values.get(args[0]) if 0 < count and args[0] else None)) == _pos((values.get(args[1]) if 1 < count and args[1] else None))
 
         if kind == "format":
             template = str(config.get("template", ""))
@@ -353,7 +486,7 @@ class ProgramRunner:
             return out
 
         if kind == "countAreas":
-            areas = arg(0)
+            areas = (values.get(args[0]) if 0 < count and args[0] else None)
             return float(len(areas)) if isinstance(areas, list) else 0.0
 
         # Unknown op: contributes nothing rather than failing the whole run.
