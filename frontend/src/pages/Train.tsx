@@ -512,9 +512,7 @@ export function Train() {
           }}
           mode={mode}
           onMode={setMode}
-          onSaveAndPublish={() => void save()}
           onReset={() => void reset()}
-          saving={uploading}
           resetting={resetBusy}
           onPreview={() => void generatePreview()}
           preview={preview}
@@ -593,12 +591,19 @@ export function Train() {
                 disabled={Boolean(training.blocking)}
                 title={
                   training.blocking
-                    ? "a server run holds this model - cancel it, or wait for it to finish"
+                    ? `a server run holds this model (job ${training.blocking.id}, ` +
+                      `${training.blocking.status}) - stop it, or wait for it to finish`
                     : "train here, on this machine"
                 }
               >
                 Start training
               </button>
+            )}
+            {training.blocking && (
+              <span className="muted" style={{ fontSize: "0.7rem" }}>
+                server job {training.blocking.id} is {training.blocking.status} - the two
+                write the same weights
+              </span>
             )}
             <button
               onClick={() => void save()}

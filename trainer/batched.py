@@ -222,7 +222,17 @@ class BatchedTrainer:
                 if finished[slot]:
                     directions.append([])
                     continue
-                legal = arena.legal_directions(0)
+                # Only the reversal is excluded. A wall or a body is a legal, fatal choice -
+                # the model has to be able to make it, the engine kills it, and the reward
+                # program sees a real death.
+                #
+                # This used `legal_directions`, which also filters out walls and bodies. That
+                # taught the model nothing about fatal moves while training, then handed it
+                # four candidates at inference where the three never-trained logits won
+                # arbitrarily - a model that survived 470 ticks per life in training died at
+                # tick 11 in the preview. The browser trainer always used this action space;
+                # the server was the one that disagreed.
+                legal = arena.choosable_directions(0)
                 if not legal:
                     arena.done = True
                     arena.result = "trapped"

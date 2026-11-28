@@ -27,9 +27,7 @@ export function ServerTraining({
   onPickProgram,
   mode,
   onMode,
-  onSaveAndPublish,
   onReset,
-  saving,
   resetting,
   onPreview,
   preview,
@@ -42,9 +40,7 @@ export function ServerTraining({
   onPickProgram: () => void;
   mode: "solo" | "versus";
   onMode: (mode: "solo" | "versus") => void;
-  onSaveAndPublish: () => void;
   onReset: () => void;
-  saving: boolean;
   resetting: boolean;
   onPreview: () => void;
   preview: PreviewResult[] | null;
@@ -231,9 +227,6 @@ export function ServerTraining({
             {busy ? "Queuing…" : "Start training"}
           </button>
         )}
-        <button onClick={onSaveAndPublish} disabled={saving} title="Compile, benchmark and publish">
-          {saving ? "Publishing…" : "Save and publish"}
-        </button>
         <button
           onClick={onReset}
           disabled={resetting || Boolean(live)}

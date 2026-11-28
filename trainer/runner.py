@@ -134,7 +134,10 @@ class Trainer:
         while not arena.done:
             node_inputs = self.inputs(arena, learner)
             logits = self.scores(node_inputs)
-            legal = arena.legal_directions(learner)
+            # Only the reversal is excluded, so a fatal move is choosable - the same action
+            # space the browser trainer and the preview use. `legal_directions` filters out
+            # walls and bodies too, which left the policy never having chosen a fatal move.
+            legal = arena.choosable_directions(learner)
 
             if not legal:
                 stats.died = True
