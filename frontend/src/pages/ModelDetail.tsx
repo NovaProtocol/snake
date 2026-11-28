@@ -1,14 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, type Evaluation, type ModelSummary } from "../api";
-
-function percent(value: unknown): string {
-  return typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
-}
-
-function number(value: unknown, digits = 1): string {
-  return typeof value === "number" ? value.toFixed(digits) : "—";
-}
+import { useNavigate, useParams } from "react-router-dom";
+import { api, type ModelSummary } from "../api";
 
 function formatWeights(value: unknown): string {
   if (!value || typeof value !== "object") return "not saved yet";
@@ -30,17 +22,10 @@ export function ModelDetail() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
-  const [evaluating, setEvaluating] = useState(false);
-  const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
-  const [evalKind, setEvalKind] = useState<"training" | "live">("training");
 
   const refresh = useCallback(async () => {
     try {
-      const summary = await api.model(modelId);
-      setModel(summary);
-      const stored = (summary.training?.metrics as { evaluation?: Evaluation })
-        ?.evaluation;
-      if (stored) setEvaluation(stored);
+      setModel(await api.model(modelId));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -49,21 +34,6 @@ export function ModelDetail() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
-
-  async function runEvaluation() {
-    setEvaluating(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const report = await api.evaluate(modelId, evalKind);
-      setEvaluation(report);
-      await refresh();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setEvaluating(false);
-    }
-  }
 
   /* One action: compile, benchmark, go live. The two old buttons were a trap. Compile
      queued work for the worker and returned before it finished, so the page said "queued"
@@ -157,6 +127,7 @@ export function ModelDetail() {
         <div className="row">
           <button onClick={() => navigate(`/models/${modelId}/graph`)}>Graph</button>
           <button onClick={() => navigate(`/models/${modelId}/train`)}>Train</button>
+          <button onClick={() => navigate(`/models/${modelId}/reward`)}>Reward</button>
           <button
             onClick={() => void publishGraph()}
             disabled={graphBusy}
@@ -268,138 +239,6 @@ export function ModelDetail() {
         </section>
       </div>
 
-      <section className="panel">
-        <div className="row row--between" style={{ marginBottom: "0.75rem" }}>
-          <div>
-            <h2>Benchmark</h2>
-            <p className="muted" style={{ fontSize: "0.75rem", margin: 0 }}>
-              Plays the model on 20 fixed seeds.
-            </p>
-          </div>
-          <div className="row">
-            <label className="field" style={{ width: 130 }}>
-              Model
-              <select
-                value={evalKind}
-                onChange={(event) =>
-                  setEvalKind(event.target.value as "training" | "live")
-                }
-              >
-                <option value="training">Training state</option>
-                <option value="live">Live model</option>
-              </select>
-            </label>
-            <button className="primary" onClick={() => void runEvaluation()} disabled={evaluating}>
-              {evaluating ? "Running…" : evaluation ? "Recalculate" : "Run benchmark"}
-            </button>
-          </div>
-        </div>
-
-        {!evaluation ? (
-          <p className="muted" style={{ fontSize: "0.75rem" }}>
-            No benchmark yet.
-          </p>
-        ) : (
-          <div className="grid grid--three">
-            {evaluation.mode === "solo" ? (
-              <>
-                <div className="stat">
-                  <div className="stat__label">Average actions</div>
-                  <div className="stat__value">{number(evaluation.avg_actions, 0)}</div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    best {evaluation.best_actions ?? 0} of {evaluation.runs} seeds
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Success rate</div>
-                  <div className="stat__value">{percent(evaluation.success_rate)}</div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    {evaluation.successes ?? 0} filled, {evaluation.timeouts ?? 0} timed out
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Tick time</div>
-                  <div className="stat__value">
-                    {evaluation.timing?.median_ms != null
-                      ? `${evaluation.timing.median_ms.toFixed(3)} ms`
-                      : "—"}
-                  </div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    p95 {evaluation.timing?.p95_ms?.toFixed(3) ?? "—"} ms
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Ticks / second</div>
-                  <div className="stat__value">
-                    {evaluation.timing?.ticks_per_second?.toLocaleString() ?? "—"}
-                  </div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    single pass, no game loop
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Average length</div>
-                  <div className="stat__value">{number(evaluation.avg_length)}</div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    {percent(evaluation.fill_pct)} of the board filled
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Actions per cell</div>
-                  <div className="stat__value">{number(evaluation.avg_actions_per_cell, 2)}</div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    board-size independent
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="stat">
-                  <div className="stat__label">Win rate</div>
-                  <div className="stat__value">{percent(evaluation.win_rate)}</div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    {evaluation.wins ?? 0}W {evaluation.losses ?? 0}L {evaluation.draws ?? 0}D
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Average score</div>
-                  <div className="stat__value">{number(evaluation.avg_score)}</div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    opponent {number(evaluation.avg_opponent_score)}
-                  </div>
-                </div>
-                <div className="stat">
-                  <div className="stat__label">Tick time</div>
-                  <div className="stat__value">
-                    {evaluation.timing?.median_ms != null
-                      ? `${evaluation.timing.median_ms.toFixed(3)} ms`
-                      : "—"}
-                  </div>
-                  <div className="muted" style={{ fontSize: "0.65rem" }}>
-                    {evaluation.timing?.ticks_per_second?.toLocaleString() ?? "—"} ticks/s
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </section>
-
-      <section className="panel">
-        <h2>Actions</h2>
-
-        <div className="row">
-          <Link to={`/models/${modelId}/train`}>
-            <button>Start a training run</button>
-          </Link>
-          <Link to={`/models/${modelId}/graph`}>
-            <button>Edit the graph</button>
-          </Link>
-          <Link to={`/models/${modelId}/reward`}>
-            <button>Reward program</button>
-          </Link>
-        </div>
-      </section>
     </div>
   );
 }

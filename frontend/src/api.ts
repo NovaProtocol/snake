@@ -66,31 +66,6 @@ export interface Timing {
   ticks_per_second: number | null;
 }
 
-export interface Evaluation {
-  mode: "solo" | "versus";
-  runs: number;
-  board: { width: number; height: number };
-  success_rate?: number;
-  successes?: number;
-  timeouts?: number;
-  avg_actions?: number;
-  best_actions?: number;
-  avg_actions_per_cell?: number;
-  avg_length?: number;
-  best_length?: number;
-  avg_food?: number;
-  avg_ticks?: number;
-  fill_pct?: number;
-  max_score?: number;
-  wins?: number;
-  losses?: number;
-  draws?: number;
-  win_rate?: number;
-  avg_score?: number;
-  avg_opponent_score?: number;
-  timing?: Timing;
-}
-
 export interface LeaderboardRow {
   model_id: number;
   name: string;
@@ -228,17 +203,6 @@ export const api = {
       body: JSON.stringify(rewards),
     }),
   tensorSpec: (id: number) => request<TensorSpec>(`/api/models/${id}/tensor-spec`),
-  evaluate: (
-    id: number,
-    kind: "training" | "live",
-    opponentModelId?: number | null,
-  ) => {
-    const params = new URLSearchParams({ kind });
-    if (opponentModelId) params.set("opponent_model_id", String(opponentModelId));
-    return request<Evaluation>(`/api/models/${id}/evaluate?${params}`, {
-      method: "POST",
-    });
-  },
   leaderboard: (sort = "actions", board?: number) => {
     const params = new URLSearchParams({ sort });
     if (board) params.set("board", String(board));
