@@ -251,17 +251,20 @@ async def download_weights(
     # claiming there is nothing - which is what made a server-trained model unpreviewable.
     from pathlib import Path as _Path
 
-    source = _weights_file(model.id)
-    if not source.is_file():
-        mirror = (
-            _Path(get_config().data_dir)
-            / "models"
-            / str(model.id)
-            / "training"
-            / "weights.json"
-        )
-        if mirror.is_file():
-            source = mirror
+    # The trained state is the answer; a pending browser upload is not.
+    #
+    # `browser_weights.json` is a handoff - weights uploaded here that the worker has not yet
+    # merged. It is also written when the browser trainer saves, which is not the current state
+    # of the model. Preferring it meant a server run that had just trained a model still served
+    # an older browser upload, so the preview replayed weights from a different run.
+    mirror = (
+        _Path(get_config().data_dir)
+        / "models"
+        / str(model.id)
+        / "training"
+        / "weights.json"
+    )
+    source = mirror if mirror.is_file() else _weights_file(model.id)
 
     if not source.is_file():
         raise HTTPException(

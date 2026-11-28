@@ -294,6 +294,25 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             f"{instance_tps:.2f} tps/snake, {batch_seconds:.0f}s",
         )
 
+        # Publish the weights after every batch, not only at the end.
+        #
+        # The preview reads the JSON mirror, and writing it once at the end meant a run of
+        # twenty batches showed the *previous* state for the whole of it - a model averaging
+        # seven blocks in training replayed as a snake that died at length three, because it
+        # was not that model yet. A batch is a natural checkpoint and the write is one file.
+        save_state(
+            module,
+            artifact,
+            {
+                "episodes": trainer.episode,
+                "batches": job.batches_done,
+                "batch_size": batch,
+                "source": "server",
+                "updated": utcnow().isoformat(),
+            },
+        )
+        write_weight_mirror(module, artifact, "server-training")
+
         # The same curve the browser writes, tagged so the chart can tint it. Length means
         # the same thing whichever trainer produced it, so one line is honest - the tag is
         # about where the point came from, not what it measures.
