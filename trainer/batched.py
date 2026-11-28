@@ -68,6 +68,10 @@ class BatchedTrainer:
     # larger trades memory for nothing, since the gradient is accumulated either way.
     LEARN_CHUNK = 2048
 
+    # Ticks between progress reports. Twenty is a second or two at the measured rate - often
+    # enough that the page feels live, rare enough that the snapshot is free.
+    PROGRESS_EVERY = 20
+
     # Ticks of one arena's trajectory held before it is learned and released. This is what
     # bounds memory: without it, a batch holding every arena's history to the end of its life
     # peaked at 4 GB at batch 1024, against a 3 GB container.
@@ -94,6 +98,7 @@ class BatchedTrainer:
         decay_every: int = 50,
         step_cap: int = 4000,
         on_batch: Callable[[BatchStats, int], None] | None = None,
+        on_progress: Callable[[dict], None] | None = None,
         on_log: Callable[[str], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> None:
@@ -108,6 +113,7 @@ class BatchedTrainer:
         self.decay_every = decay_every
         self.step_cap = step_cap
         self.on_batch = on_batch
+        self.on_progress = on_progress
         self.on_log = on_log or (lambda _message: None)
         self.should_stop = should_stop or (lambda: False)
 
@@ -188,6 +194,23 @@ class BatchedTrainer:
                 break
             if all(finished):
                 break
+
+            # Progress for the page. `finished` is already a list of flags, so counting it
+            # is a `sum` over a thousand booleans - microseconds against a tick that costs
+            # half a second. Reported every PROGRESS_EVERY ticks, which is why it is free.
+            if self.on_progress is not None and _step % self.PROGRESS_EVERY == 0:
+                done = 0
+                for flag in finished:
+                    if flag:
+                        done += 1
+                self.on_progress(
+                    {
+                        "tick": _step,
+                        "finished": done,
+                        "alive": self.batch - done,
+                        "lengths": [arena.snakes[0].length for arena in self.arenas if arena.snakes[0].alive],
+                    }
+                )
 
             observations = [self._observe(slot) for slot in range(self.batch)]
             logits = self._forward(observations)

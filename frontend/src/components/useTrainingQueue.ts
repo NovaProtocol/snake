@@ -41,6 +41,16 @@ export interface Job {
   history: HistoryPoint[];
   console: Array<{ at: string; line: string }>;
   summary: Record<string, unknown>;
+  /** The batch in progress: lives finished so far and the survivors' lengths. */
+  live?: {
+    batch: number;
+    of_batches: number;
+    tick: number;
+    finished: number;
+    alive: number;
+    lengths: number[];
+    at: string;
+  } | null;
   date_started: string | null;
   date_finished: string | null;
 }

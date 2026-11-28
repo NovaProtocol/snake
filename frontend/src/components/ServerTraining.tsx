@@ -309,6 +309,13 @@ export function ServerTraining({
         </>
       )}
 
+      {/* What the batch in progress is doing.
+
+          Without this the panel is silent for the length of a batch - minutes, or tens of
+          minutes at 1024 arenas - and there is no way to tell a working run from a stalled
+          one. This is the feed that was missing. */}
+      {job?.status === "running" && job.live ? <LiveFeed live={job.live} /> : null}
+
       {job?.history?.length ? <BatchStats points={job.history} /> : null}
 
       {/* Shown whenever there is a job, empty or not. The empty state is information: it
@@ -359,6 +366,59 @@ export function ServerTraining({
       title="Inference preview"
       note="Replayed from the weights after the last finished batch. Nothing is trained."
     />
+    </div>
+  );
+}
+
+/** The batch in progress: how many lives are done, and what the survivors look like. */
+function LiveFeed({
+  live,
+}: {
+  live: NonNullable<ReturnType<typeof useTrainingQueue>["job"]>["live"] & object;
+}) {
+  const done = live.of_batches ? Math.round((live.finished / 1024) * 100) : 0;
+  const longest = live.lengths.length ? Math.max(...live.lengths) : 0;
+  const mean = live.lengths.length
+    ? live.lengths.reduce((total, value) => total + value, 0) / live.lengths.length
+    : 0;
+
+  return (
+    <div style={{ marginTop: "0.6rem" }}>
+      <div className="row row--between" style={{ fontSize: "0.72rem", marginBottom: "0.2rem" }}>
+        <span>
+          batch <strong>{live.batch}</strong> of <strong>{live.of_batches}</strong> · tick{" "}
+          <strong>{live.tick}</strong>
+        </span>
+        <span className="muted">
+          {live.finished} finished · {live.alive} still alive
+        </span>
+      </div>
+      <div
+        title={`${live.finished} of ${1024} instances finished`}
+        style={{
+          height: 4,
+          background: "#1a1a1a",
+          border: "1px solid var(--line)",
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            width: `${done}%`,
+            height: "100%",
+            background: "var(--ok)",
+            transition: "width 400ms ease",
+          }}
+        />
+      </div>
+      <div className="row" style={{ gap: "0.75rem", fontSize: "0.68rem", marginTop: "0.25rem" }}>
+        <span className="muted">
+          alive length avg <strong style={{ color: "var(--text)" }}>{mean.toFixed(1)}</strong>
+        </span>
+        <span className="muted">
+          longest <strong style={{ color: "var(--text)" }}>{longest}</strong>
+        </span>
+      </div>
     </div>
   );
 }

@@ -139,6 +139,11 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     total_ticks = 0
     job.heartbeat_at = utcnow()
 
+    # What the trainer last reported, written to the row by the heartbeat below. Shared
+    # between the training thread and this coroutine, so a plain dict is enough: the writer
+    # replaces it whole and the reader only ever reads.
+    live: dict = {}
+
     started = time.perf_counter()
     append_console(
         job,
@@ -157,6 +162,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         mode=job.mode,
         learning_rate=3e-4,
         should_stop=lambda: cancel_flag[0],
+        on_progress=lambda snapshot: live.update(snapshot),
     )
     trainer.reset()
 
@@ -188,6 +194,17 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             # Prove this worker is alive. Without it, a batch that writes nothing for
             # eighteen minutes looks abandoned and reclaim restarts it from scratch.
             job.heartbeat_at = utcnow()
+
+            # The live snapshot rides along in the same UPDATE, so it costs nothing extra.
+            if live:
+                metrics = dict(job.metrics or {})
+                metrics["live"] = {
+                    **live,
+                    "batch": job.batches_done + 1,
+                    "of_batches": job.batches,
+                    "at": utcnow().replace(tzinfo=None).isoformat(timespec="seconds"),
+                }
+                job.metrics = metrics
             await db.commit()
             cancel_flag[0] = bool(job.cancel_requested or job.force_stop)
             if cancel_flag[0]:

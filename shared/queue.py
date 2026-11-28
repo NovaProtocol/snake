@@ -290,6 +290,9 @@ async def progress(db: AsyncSession, job: TrainingJob) -> dict:
         "history": metrics.get("history") or [],
         "console": metrics.get("console") or [],
         "summary": metrics.get("summary") or {},
+        # What the trainer reported most recently: how many lives have finished in the batch
+        # in progress, and how long the survivors have got. Absent between batches.
+        "live": metrics.get("live") or None,
         "date_started": job.date_started.isoformat() if job.date_started else None,
         "date_finished": job.date_finished.isoformat() if job.date_finished else None,
     }
