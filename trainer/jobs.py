@@ -137,6 +137,8 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     cancel_flag = [False]
 
     total_ticks = 0
+    job.heartbeat_at = utcnow()
+
     started = time.perf_counter()
     append_console(
         job,
@@ -183,6 +185,10 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         while not worker.done():
             await asyncio.sleep(0.5)
             await db.refresh(job)
+            # Prove this worker is alive. Without it, a batch that writes nothing for
+            # eighteen minutes looks abandoned and reclaim restarts it from scratch.
+            job.heartbeat_at = utcnow()
+            await db.commit()
             cancel_flag[0] = bool(job.cancel_requested or job.force_stop)
             if cancel_flag[0]:
                 # The trainer sees this on its next tick and returns what it has.

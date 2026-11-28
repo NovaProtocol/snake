@@ -40,6 +40,11 @@ def _alive(column) -> bool:
     return column.in_(("queued", "running"))
 
 
+def _naive(value: dt.datetime) -> dt.datetime:
+    """The columns hold naive UTC while `utcnow()` is aware, and comparing them raises."""
+    return value.replace(tzinfo=None) if value.tzinfo is not None else value
+
+
 async def queue_position(db: AsyncSession, job: TrainingJob) -> dict[str, object]:
     """Where this job is, and how many are ahead of it."""
     if job.status == "running":
@@ -128,10 +133,13 @@ async def submit(
     return job
 
 
-# A job that has not advanced in this long is treated as orphaned. The worker writes after
-# every batch, so silence for longer than a few batches means the process that owned it is
-# gone - and a row stuck on "running" blocks its owner from ever queuing again.
-STALE_AFTER_SECONDS = 900
+# A job whose worker has not written a heartbeat in this long is treated as orphaned.
+#
+# This is measured from `heartbeat_at`, not from the last console line. A batch runs for many
+# minutes and writes nothing until it finishes, so measuring staleness by output meant a live
+# job looked dead within one batch - which is exactly what happened: a healthy run was
+# reclaimed mid-batch and restarted from scratch, twice.
+STALE_AFTER_SECONDS = 120
 
 
 async def reclaim_stale(db: AsyncSession) -> int:
@@ -156,25 +164,19 @@ async def reclaim_stale(db: AsyncSession) -> int:
 
     recovered = 0
     for row in rows:
-        started = row.date_started
-        # A job that has written a batch recently is alive, whatever its start time.
-        last = started
-        metrics = row.metrics or {}
-        console = metrics.get("console") or []
-        if console:
-            try:
-                last = dt.datetime.fromisoformat(console[-1]["at"])
-            except (KeyError, ValueError):
-                last = started
+        # The heartbeat is the only reliable liveness signal: a batch writes nothing else
+        # for the whole of its duration.
+        last = row.heartbeat_at or row.date_started
         if last is not None and last.tzinfo is not None:
             last = last.replace(tzinfo=None)
         if last is None or last > cutoff:
             continue
         row.status = "queued"
         row.date_started = None
+        row.heartbeat_at = None
         row.cancel_requested = False
         row.force_stop = False
-        append_console(row, "reclaimed after the worker stopped responding")
+        append_console(row, "reclaimed: the worker stopped responding")
         recovered += 1
 
     if recovered:
@@ -207,6 +209,9 @@ async def claim_next(db: AsyncSession) -> TrainingJob | None:
 
     job.status = "running"
     job.date_started = utcnow()
+    # Claiming is the first heartbeat: a freshly-claimed job is alive by definition, and
+    # without this it would look abandoned to a stop or a reclaim until the first batch.
+    job.heartbeat_at = utcnow()
     await db.commit()
     await db.refresh(job)
     return job
@@ -244,9 +249,24 @@ async def request_cancel(db: AsyncSession, job: TrainingJob, *, force: bool = Fa
         job.force_stop = True
     else:
         job.cancel_requested = True
-    if job.status == "queued":
+
+    # Detach immediately when nobody is holding the row.
+    #
+    # A queued job has no worker reading it. Neither does a "running" job whose worker died
+    # and was replaced - the reclaim would eventually notice, but until then the row sits
+    # there looking alive and the flag is never read, so pressing stop appears to do nothing.
+    # The heartbeat is what distinguishes the two cases.
+    abandoned = job.heartbeat_at is None or (
+        _naive(utcnow()) - _naive(job.heartbeat_at)
+    ).total_seconds() > STALE_AFTER_SECONDS * 2
+
+    if job.status == "queued" or (job.status == "running" and abandoned):
         job.status = "cancelled"
         job.date_finished = utcnow()
+        append_console(
+            job,
+            "cancelled" if not abandoned else "cancelled: no worker was holding this run",
+        )
     await db.commit()
     await db.refresh(job)
     return job
@@ -279,7 +299,7 @@ def append_console(job: TrainingJob, line: str) -> None:
     """Add a console line, bounded so a long run cannot grow the row without limit."""
     metrics = dict(job.metrics or {})
     lines = list(metrics.get("console") or [])
-    lines.append({"at": datetime.utcnow().isoformat(timespec="seconds"), "line": line})
+    lines.append({"at": utcnow().replace(tzinfo=None).isoformat(timespec="seconds"), "line": line})
     metrics["console"] = lines[-200:]
     job.metrics = metrics
 

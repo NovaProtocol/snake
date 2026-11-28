@@ -249,6 +249,10 @@ class TrainingJob(Base):
     # learned; a force stop discards the batch in progress and keeps only what was saved
     # before it started. Both detach a queued job from the line immediately.
     force_stop: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Written every few seconds by the worker that holds the run. Reclaiming a job used to
+    # rely on the last console line, which only appears when a batch finishes - and a batch is
+    # longer than the reclaim window, so live jobs were being stolen as if they were dead.
+    heartbeat_at: Mapped[dt.datetime | None] = mapped_column(DateTime)
     queue_seq: Mapped[int] = mapped_column(Integer, default=0, index=True)
     date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
     date_started: Mapped[dt.datetime | None] = mapped_column(DateTime)
