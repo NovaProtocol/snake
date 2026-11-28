@@ -220,6 +220,7 @@ async def reset_models(
     from sqlalchemy import delete as sql_delete
 
     from shared.models import (
+        BenchmarkRequest,
         Match,
         Model,
         ModelGraph,
@@ -233,7 +234,9 @@ async def reset_models(
     models = (await db.execute(select(Model))).scalars().all()
     model_ids = [model.id for model in models]
 
-    # Children first: training_jobs is a real foreign key, the rest are plain integers.
+    # Children first: training_jobs and benchmark_requests are real foreign keys, the rest are
+    # plain integers. A benchmark row left behind blocks the model delete outright.
+    await db.execute(sql_delete(BenchmarkRequest))
     await db.execute(sql_delete(TrainingJob))
     await db.execute(sql_delete(Match))
     await db.execute(sql_delete(TournamentEntry))

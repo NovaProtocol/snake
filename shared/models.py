@@ -234,6 +234,10 @@ class BenchmarkRequest(Base):
     board_w: Mapped[int] = mapped_column(Integer, default=20)
     board_h: Mapped[int] = mapped_column(Integer, default=20)
     ticks: Mapped[int] = mapped_column(Integer, default=3)
+    # The wiring this measured. A benchmark is only valid for the graph it timed, so a graph
+    # edited after measuring must be measured again before it can be trained - otherwise the
+    # estimate describes something that no longer exists.
+    graph_hash: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(16), default="queued")
     # `result` holds the measured numbers; `error` holds why it could not be measured. A
     # failed benchmark must never look like a fast one.

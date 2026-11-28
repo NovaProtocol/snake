@@ -215,9 +215,9 @@ async def delete_model(
 ):
     """Delete a model, its graph, rewards, versions, jobs and stored artifacts.
 
-    `training_jobs.model_id` is a real foreign key with no cascade, so jobs are removed
-    explicitly before the model row; matches and tournament entries hold plain integers and
-    are detached instead, so history never dangles.
+    `training_jobs.model_id` and `benchmark_requests.model_id` are real foreign keys with no
+    cascade, so both are removed explicitly before the model row; matches and tournament
+    entries hold plain integers and are detached instead, so history never dangles.
     """
     import asyncio
     import shutil
@@ -225,10 +225,13 @@ async def delete_model(
     from sqlalchemy import delete as sql_delete
     from sqlalchemy import update as sql_update
 
-    from shared.models import Match, TournamentEntry, TrainingJob
+    from shared.models import BenchmarkRequest, Match, TournamentEntry, TrainingJob
 
     model = await load_owned(db, model_id, user)
 
+    await db.execute(
+        sql_delete(BenchmarkRequest).where(BenchmarkRequest.model_id == model.id)
+    )
     await db.execute(sql_delete(TrainingJob).where(TrainingJob.model_id == model.id))
     # Matches and tournament entries are historical records; keep them readable but
     # unlinked, so a deleted model never leaves a dangling reference.

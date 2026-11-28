@@ -25,6 +25,7 @@ All JSON. Session auth uses an `HttpOnly` cookie (`snake_token`, `SameSite=Lax`)
 | POST | `/api/models/{id}/publish` | compile, benchmark and promote in one call; waits for the worker and returns the report |
 | POST | `/api/training/models/{id}/benchmark` | 202 `{id}` — times 3 real learning ticks on the trainer container; poll for the result |
 | GET | `/api/training/benchmarks/{id}` | `{status, error, result}` — `failed` carries the reason, never a zero |
+| GET | `/api/training/models/{id}/benchmark` | `{benchmarked, result}` for the stored wiring — `benchmarked: false` is a normal state |
 | POST | `/api/models/{id}/compile` | queue a compile only; does not affect the public model |
 | POST | `/api/models/{id}/promote` | promote an already-compiled state |
 | GET | `/api/models/{id}/training-weights` | current training weights as JSON, for client training |
@@ -59,6 +60,11 @@ it as a warning rather than a schedule.
 A benchmark never takes a queue slot and never touches stored weights — it builds a throwaway
 trainer and measures that. Hard limits (10 s forward, 20 s backward, 90 s total) mean a
 pathological graph returns `failed` with a reason instead of occupying the worker.
+
+**Training refuses to start without one.** `POST /api/training/models/{id}/queue` returns 409
+until a `done` benchmark exists whose `graph_hash` matches the graph as it is stored now. Editing
+the wiring invalidates the measurement, and a `failed` benchmark never satisfies the gate — an
+aborted measurement that unlocked training would defeat the limit it exists to enforce.
 
 ## Training
 

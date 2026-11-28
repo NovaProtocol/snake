@@ -231,7 +231,12 @@ export function ServerTraining({
               started.current = true;
               void queue();
             }}
-            disabled={busy || !program}
+            disabled={busy || !program || !bench.result?.ok}
+            title={
+              bench.result?.ok
+                ? "Queue this run"
+                : "Benchmark the graph first, so the batch time is known before committing"
+            }
           >
             {busy ? "Queuing…" : "Start training"}
           </button>

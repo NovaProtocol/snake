@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { compileProgram } from "../reward/compile";
 import type { GraphDef } from "../train/jaxGraph.ts";
@@ -37,6 +37,28 @@ type State = {
  */
 export function useBenchmark(modelId: number) {
   const [state, setState] = useState<State>({ running: false, result: null, error: null });
+
+  /* A measurement already on the server for this wiring. Loaded once so a reload does not
+     disable Start on a graph that was measured before the page opened - the gate is the
+     server's, and the button should agree with it rather than guess. */
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      try {
+        const response = await fetch(`/api/training/models/${modelId}/benchmark`);
+        if (!response.ok) return;
+        const body = (await response.json()) as { benchmarked: boolean; result: BenchmarkResult };
+        if (live && body.benchmarked) {
+          setState({ running: false, result: body.result, error: null });
+        }
+      } catch {
+        // Start stays disabled, which matches the server refusing the run.
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [modelId]);
   const cancelled = useRef(false);
 
   const run = useCallback(
