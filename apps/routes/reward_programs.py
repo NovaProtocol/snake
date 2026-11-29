@@ -368,6 +368,30 @@ async def browse_programs(
     return {"data": items}
 
 
+@router.put("/reward-programs/{program_id}")
+async def update_program(
+    program_id: int,
+    payload: ProgramPut,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Edit a library program in place. Only its owner may change it."""
+    row = await db.get(RewardProgramRow, program_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Program not found")
+    require_owner(row.owner_id, user, "program")
+
+    _check(payload.program)
+    row.name = clean_name(payload.program.name)
+    row.visibility = payload.program.visibility
+    row.description = payload.program.description
+    row.blocks = payload.program.blocks
+    row.edges = payload.program.edges
+    row.tags = payload.program.tags
+    await db.commit()
+    return {"ok": True, "id": row.id}
+
+
 @router.get("/reward-programs/{program_id}")
 async def get_program_by_id(
     program_id: int,

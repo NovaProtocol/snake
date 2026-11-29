@@ -143,3 +143,23 @@ def test_browse_sorts_and_searches(client, admin):
     for sort in ("favourites", "top", "newest", "name", "mine"):
         response = client.get(f"/api/reward-programs/browse?sort={sort}")
         assert response.status_code == 200, f"{sort}: {response.text}"
+
+
+def test_a_program_can_be_edited(client, admin):
+    """Every route a program needs, exercised.
+
+    The update route was deleted by a careless route removal and nothing noticed: creating
+    worked, listing worked, and editing silently 405'd. This walks the lifecycle so a missing
+    verb fails here instead of in the editor.
+    """
+    created = client.post("/api/reward-programs", json=_program("Editable"))
+    assert created.status_code == 201, created.text
+    program_id = created.json()["id"]
+
+    edited = _program("Editable")["program"]
+    edited["description"] = "changed"
+    response = client.put(f"/api/reward-programs/{program_id}", json={"program": edited})
+    assert response.status_code == 200, response.text
+
+    stored = client.get(f"/api/reward-programs/{program_id}").json()
+    assert stored["description"] == "changed"
