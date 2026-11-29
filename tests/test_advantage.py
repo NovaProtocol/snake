@@ -137,3 +137,37 @@ def test_the_job_runner_uses_that_rate():
 
     source = inspect.getsource(jobs)
     assert "DEFAULT_LEARNING_RATE" in source, "the job runner pins its own learning rate"
+
+
+def test_the_web_defaults_match_the_trainer_defaults():
+    """`shared/queue.py` duplicates two constants because it cannot import torch.
+
+    The web image has no torch - a boundary test enforces that - so the queue's defaults are
+    written out by hand. That is exactly the kind of duplicate that drifts, and a drifted
+    learning rate is invisible: the run happens, the curve is flat, and nothing errors.
+    """
+    from shared import queue
+    from trainer.batched import BatchedTrainer
+
+    assert queue.DEFAULT_LEARNING_RATE == BatchedTrainer.DEFAULT_LEARNING_RATE
+    assert queue.DEFAULT_STEP_EVERY == BatchedTrainer.STEP_EVERY_LIVES
+
+
+def test_stepping_per_life_is_worse_than_per_group():
+    """Measured, and pinned because it is counter-intuitive.
+
+    Batch 128, 14 batches, Sprint, live Early-game, lr 3e-3:
+
+      1 step / batch      len 3.12->3.23   food 15->29      14 steps
+      128 lives / step    len 3.14->3.54   food 18->70      32 steps
+      1 life / step       len 3.04->3.03   food  6->4     1792 steps
+
+    Stepping after every life is not "more learning" - each update is computed from one life's
+    worth of evidence, the gradient is dominated by that life's luck, and 1792 noisy updates
+    collapsed the policy. The default sits in the middle for a reason.
+    """
+    from trainer.batched import BatchedTrainer
+
+    assert 32 <= BatchedTrainer.STEP_EVERY_LIVES <= 256, (
+        "too small and each update is one life of noise; too large and there are barely any"
+    )

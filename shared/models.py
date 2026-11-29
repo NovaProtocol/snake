@@ -6,6 +6,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -274,6 +275,11 @@ class TrainingJob(Base):
     batches: Mapped[int] = mapped_column(Integer, default=0)
     batches_done: Mapped[int] = mapped_column(Integer, default=0)
     batch_size: Mapped[int] = mapped_column(Integer, default=1024)
+    # Stored on the job rather than read from the trainer's defaults, so a run keeps the
+    # settings it was queued with even if the defaults are retuned while it waits, and so the
+    # page can report what a finished run actually used.
+    learning_rate: Mapped[float] = mapped_column(Float, default=0.003)
+    step_every: Mapped[int] = mapped_column(Integer, default=128)
     # Queue ordering. A job is queued, then running, then finished; `cancel_requested` lets a
     # user leave the line without needing the worker's permission.
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)

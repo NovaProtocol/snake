@@ -160,10 +160,12 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         height=height,
         batch=batch,
         mode=job.mode,
-        learning_rate=BatchedTrainer.DEFAULT_LEARNING_RATE,
+        learning_rate=job.learning_rate or BatchedTrainer.DEFAULT_LEARNING_RATE,
         should_stop=lambda: cancel_flag[0],
         on_progress=lambda snapshot: live.update(snapshot),
     )
+    # Per-job, so one run can accumulate differently from the next without a redeploy.
+    trainer.STEP_EVERY_LIVES = job.step_every or BatchedTrainer.STEP_EVERY_LIVES
     trainer.reset()
 
     for index in range(job.batches_done, job.batches):

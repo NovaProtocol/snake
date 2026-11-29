@@ -12,6 +12,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HistoryPoint, useTrainingQueue } from "./useTrainingQueue";
 import { InferencePreview } from "./InferencePreview";
+import {
+  DEFAULT_SETTINGS,
+  TrainSettingsDialog,
+  type TrainSettings,
+} from "./TrainSettingsDialog";
 import type { PreviewResult } from "../train/preview";
 import type { RewardProgram } from "../reward/blocks";
 import { compileProgram } from "../reward/compile";
@@ -48,6 +53,8 @@ export function ServerTraining({
 }) {
   const { job, setJob, cancel, forceStop } = training;
   const [batches, setBatches] = useState(DEFAULT_BATCHES);
+  const [settings, setSettings] = useState<TrainSettings>(DEFAULT_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [untilStopped, setUntilStopped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -79,7 +86,14 @@ export function ServerTraining({
       const response = await fetch(`/api/training/models/${modelId}/queue`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ program: compiled, batches, batch_size: MAX_BATCH, mode }),
+        body: JSON.stringify({
+          program: compiled,
+          batches,
+          batch_size: settings.batchSize,
+          mode,
+          learning_rate: settings.learningRate,
+          step_every: settings.stepEvery,
+        }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -91,7 +105,7 @@ export function ServerTraining({
     } finally {
       setBusy(false);
     }
-  }, [program, modelId, batches, mode]);
+  }, [program, modelId, batches, mode, settings]);
 
   /* Until stopped: queue again when the last job finishes.
 
@@ -163,6 +177,13 @@ export function ServerTraining({
             }
           />
         </label>
+        <button
+          onClick={() => setSettingsOpen(true)}
+          disabled={Boolean(live)}
+          title="Learning rate, updates per batch, and arena count"
+        >
+          Settings
+        </button>
         <label className="field" style={{ margin: 0 }}>
           Run
           <span style={{ display: "flex", gap: "0.35rem", alignItems: "center", height: "2.1rem" }}>
@@ -235,6 +256,14 @@ export function ServerTraining({
           {resetting ? "Resetting…" : "Reset model"}
         </button>
       </div>
+
+      <TrainSettingsDialog
+        open={settingsOpen}
+        settings={settings}
+        onClose={() => setSettingsOpen(false)}
+        onApply={setSettings}
+        disabled={Boolean(live)}
+      />
 
       {error && <div className="error" style={{ marginTop: "0.5rem" }}>{error}</div>}
 

@@ -26,6 +26,11 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# Mirrors `trainer.batched.BatchedTrainer`, which cannot be imported here: the web image has
+# no torch and a boundary test enforces that. A test asserts these stay in step.
+DEFAULT_LEARNING_RATE = 3e-3
+DEFAULT_STEP_EVERY = 128
+
 from shared.models import TrainingJob, User, utcnow
 
 # Two runs at 1024 environments each is about all four cores can hold before they start
@@ -93,6 +98,8 @@ async def submit(
     batch_size: int,
     mode: str = "solo",
     opponent_model_id: int | None = None,
+    learning_rate: float | None = None,
+    step_every: int | None = None,
 ) -> TrainingJob:
     """Put a job at the back of the line, or raise if this user is already in it."""
     waiting = (
@@ -126,6 +133,12 @@ async def submit(
         status="queued",
         queue_seq=last + 1,
         metrics={},
+        # `None` means "whatever the trainer defaults to", resolved here so the job records a
+        # concrete number rather than an absence.
+        learning_rate=(
+            learning_rate if learning_rate is not None else DEFAULT_LEARNING_RATE
+        ),
+        step_every=step_every if step_every is not None else DEFAULT_STEP_EVERY,
     )
     db.add(job)
     await db.commit()

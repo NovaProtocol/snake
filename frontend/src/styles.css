@@ -1102,3 +1102,22 @@ a.button:hover {
 .error-text {
   color: var(--danger);
 }
+
+/* ---- training settings ----
+   A dialog because these are not per-run knobs. Three columns on a wide screen, one when
+   the page is narrow, and the explanation sits under each field rather than in a wall of text
+   at the top. */
+.settings-dialog {
+  width: min(720px, 94vw);
+}
+
+.settings-dialog__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 0.85rem;
+  margin-top: 0.75rem;
+}
+
+.settings-dialog__grid .field span {
+  line-height: 1.45;
+}

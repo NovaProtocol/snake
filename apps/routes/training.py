@@ -44,6 +44,11 @@ class TrainSubmit(BaseModel):
     batch_size: int = Field(default=1024, ge=64, le=1024)
     mode: str = Field(default="solo", pattern="^(solo|versus)$")
     opponent_model_id: int | None = None
+    # Tunables. Bounded here rather than in the trainer: an unbounded rate or window from a
+    # public endpoint is a way to make one job unusable, and a value that kills learning
+    # is indistinguishable from a broken trainer to whoever ran it.
+    learning_rate: float = Field(default=3e-3, gt=0, le=0.1)
+    step_every: int = Field(default=128, ge=1, le=4096)
 
 
 @router.get("/jobs")
@@ -119,6 +124,8 @@ async def queue_training(
             batch_size=payload.batch_size,
             mode=payload.mode,
             opponent_model_id=payload.opponent_model_id,
+            learning_rate=payload.learning_rate,
+            step_every=payload.step_every,
         )
     except ValueError as caught:
         raise HTTPException(status_code=409, detail=str(caught)) from caught
