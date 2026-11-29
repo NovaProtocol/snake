@@ -80,8 +80,6 @@ class BatchedTrainer:
     # with gamma 0.99 a reward 128 ticks away is worth 0.28 of itself - small, but the window
     # cannot go much lower without losing the horizon entirely. At 1024 arenas it holds
     # roughly 630 MB of trajectories, which leaves room for torch inside 3 GB.
-    LEARN_WINDOW = 128
-
     # The default learning rate for server training.
     #
     # 3e-4 was chosen for the old objective, which standardised returns within each life and
@@ -101,7 +99,6 @@ class BatchedTrainer:
     # 128 gives eight updates per batch for about 0.1s of extra work. Below that the gradient
     # per step gets small enough that the clip at 1.0 stops being meaningful; above it there
     # are too few updates to learn from in twenty batches.
-    STEP_EVERY_LIVES = 128
 
     def __init__(
         self,
@@ -203,16 +200,13 @@ class BatchedTrainer:
         self.optimiser.zero_grad(set_to_none=True)
 
         stats = BatchStats()
-        # Per-tick records, kept per arena so returns are discounted along that arena's own
-        # trajectory rather than across unrelated ones.
-        rows: list[list[tuple[list[np.ndarray], int, float, torch.Tensor]]] = [
-            [] for _ in range(self.batch)
-        ]
         # Which arenas have finished their life. All of them must, or the batch is partial.
         finished = [False] * self.batch
-        # Finished lives, kept until the batch ends. Scoring a life needs a baseline from the
-        # other lives in the batch, so nothing can be learned until the batch has them all.
-        completed: list[list[tuple[list[np.ndarray], int, float, torch.Tensor]]] = []
+
+        # Per-tick records, rebuilt every tick. Per-tick learning needs only this tick's
+        # observation and action, so nothing is accumulated across ticks.
+        chosen_now: list[int] = [0] * self.batch
+        rewards_now: list[float] = [0.0] * self.batch
 
         for _step in range(max_ticks):
             # Checked every tick. The job polls the database from this callback, so a stop
@@ -245,6 +239,11 @@ class BatchedTrainer:
             probs = distributions.detach().numpy()
 
             directions: list[list[tuple[int, int]]] = []
+            # Which arenas contributed a decision this tick: not yet finished when the tick
+            # began. A slot that dies during this tick still contributed the move that killed
+            # it, and that move is the most valuable one in the batch.
+            acting: list[int] = []
+
             for slot, arena in enumerate(self.arenas):
                 if finished[slot]:
                     directions.append([])
@@ -281,7 +280,10 @@ class BatchedTrainer:
                 pick = self.rng.choices(range(len(legal)), weights=weights, k=1)[0]
                 chosen = indices[pick]
 
-                rows[slot].append((observations[slot], chosen, 0.0, distributions[slot].detach()))
+                # One row per arena for this tick only. The reward arrives after the move, so
+                # the row is filled in below and consumed at the end of the same tick.
+                chosen_now[slot] = chosen
+                acting.append(slot)
                 directions.append([legal[pick]])
 
             for slot, arena in enumerate(self.arenas):
@@ -308,19 +310,7 @@ class BatchedTrainer:
                 for message in logs:
                     self.on_log(message)
 
-                if rows[slot]:
-                    observation, chosen, _old, distribution = rows[slot][-1]
-                    rows[slot][-1] = (observation, chosen, reward, distribution)
-
-                # Also learn whenever a window fills, not only when a life ends. A life runs
-                # ~500 ticks and the arenas do not die together, so waiting for the end means
-                # every still-alive arena is holding a partial trajectory - 512 of them at
-                # tick 250 is 0.6 GB, and the peak grows with the longest life in the batch.
-                # Learning every LEARN_WINDOW ticks bounds what is held regardless.
-                if len(rows[slot]) >= self.LEARN_WINDOW and not (kill or arena.done or died):
-                    completed.append(rows[slot])
-                    rows[slot] = []
-
+                rewards_now[slot] = reward
                 stats.rewards += reward
                 if ate:
                     self.last_ate[slot] = arena.ticks
@@ -330,30 +320,14 @@ class BatchedTrainer:
                     stats.episodes += 1
                     stats.food += snake.food_eaten
                     stats.lengths.append(snake.length)
-                    # Hand the life to the batch, and step once enough of them have arrived.
-                    # The advantage is normalised against the lives in its own group - see
-                    # `_learn_group` and `_baseline`.
-                    completed.append(rows[slot])
-                    rows[slot] = []
-                    if len(completed) >= self.STEP_EVERY_LIVES:
-                        self._learn_group(completed)
-                        completed = []
                     # Respawn now so the next batch starts from a fresh life. The dead arena
                     # is not stepped again this batch, and keeping it alive-but-unused would
                     # mean the next batch began mid-life instead of at the start.
                     self.arenas[slot] = self._spawn(slot)
                     self.last_ate[slot] = 0
 
-        # Whatever has been played so far is still learned from. A stop mid-batch - a cancel,
-        # or the worker shutting down - should leave the weights better than they started,
-        # not discard the partial batch.
-        for slot in range(self.batch):
-            if rows[slot]:
-                completed.append(rows[slot])
-                rows[slot] = []
-
-        # Anything left over is learned from, then applied.
-        self._learn_group(completed)
+            # One update per tick, from this tick's decisions and their rewards.
+            self._learn_tick(observations, chosen_now, rewards_now, acting)
 
         # Whether every arena finished its life, for the caller to know if the batch is done.
         stats.complete = all(finished)
@@ -400,123 +374,53 @@ class BatchedTrainer:
         output = self.module(*stacked)
         return output
 
-    def _learn_group(
-        self, lives: list[list[tuple[list[np.ndarray], int, float, torch.Tensor]]]
-    ) -> int:
-        """Learn from a group of lives and step the optimiser. Returns the number of lives.
+    def _learn_tick(
+        self,
+        observations: list[list[np.ndarray]],
+        chosen: list[int],
+        rewards: list[float],
+        acting: list[int],
+    ) -> None:
+        """One update from this tick's decisions, and step.
 
-        A group is scored against itself: the baseline is the mean and spread of *these*
-        lives' returns, so an outcome is judged against what else happened in the same update
-        rather than against a distribution from a policy that has since changed.
+        Each move is scored against the other moves made on the same tick, so the baseline
+        answers "was this better than what the other snakes did under the same policy" rather
+        than "was this better than the rest of my life".
 
-        Stepping here rather than once per batch is the whole point. A batch runs ~1100
-        backwards; averaging all of them into one update threw away most of the learning
-        signal for no saving at all - the step costs 1.2ms against a 4.4ms backward.
+        That is the point. Discounting a life backwards and comparing against the mean at tick
+        zero charged an identical action +0.75 simply for happening near the end of the life,
+        because fewer negative ticks remained - a structural pull toward surviving rather than
+        toward eating. Here the reward at tick T is the reward at tick T.
+
+        The cost of giving up the return is credit assignment: a wall hit at tick 50 no longer
+        reaches the move at tick 45 that caused it. For a dense program like Early-game, which
+        pays per cell of progress, the immediate signal is the one that matters; for a sparse
+        one that paid only at death, this would learn nothing.
         """
-        if not lives:
-            return 0
+        if not acting:
+            return
 
-        baseline = self._baseline(lives)
-        for life in lives:
-            self._learn_life(life, baseline)
+        rows = [observations[slot] for slot in acting]
+        picks = torch.tensor([chosen[slot] for slot in acting], dtype=torch.long)
+        values = torch.tensor([rewards[slot] for slot in acting], dtype=torch.float32)
+
+        # Normalised across the tick, not within a life. Return values are the raw rewards of
+        # comparable moves, so a food tick stands out against ordinary movement and a death
+        # stands out against both.
+        if len(values) > 1 and float(values.std()) > 1e-6:
+            values = (values - values.mean()) / (values.std() + 1e-8)
+
+        logits = self._forward(rows)
+        log_probs = F.log_softmax(logits, dim=1)
+        picked = log_probs.gather(1, picks.unsqueeze(1)).squeeze(1)
+        entropy = -(log_probs.exp() * log_probs).sum(dim=1).mean()
+        loss = -(picked * values).mean() - self.entropy_beta * entropy
+        loss.backward()
 
         torch.nn.utils.clip_grad_norm_(self.module.parameters(), 1.0)
         self.optimiser.step()
         self.optimiser.zero_grad(set_to_none=True)
         self.steps += 1
-        return len(lives)
-
-    def _baseline(
-        self, lives: list[list[tuple[list[np.ndarray], int, float, torch.Tensor]]]
-    ) -> tuple[float, float]:
-        """Mean and standard deviation of every discounted return in the batch.
-
-        One number for the whole batch, not one per life. A life's return only means something
-        relative to what the other lives achieved - a snake that died has a low return, and
-        that is only visible when a snake that ate is in the same comparison.
-        """
-        # One number per life: its return from the first tick. Appending inside the inner loop
-        # collected every discounted prefix instead, which is a far larger and differently
-        # shaped distribution - it made the baseline mean -1.86 against a true life mean of
-        # -2.25, and every advantage then came out POSITIVE. A policy gradient with uniformly
-        # positive advantages reinforces whatever it already does, including dying, which is
-        # exactly what the run did: length pinned at 3.1 for twenty batches.
-        returns: list[float] = []
-        for life in lives:
-            running = 0.0
-            for _observation, _chosen, reward, _distribution in reversed(life):
-                running = reward + self.gamma * running
-            returns.append(running)
-
-        values = torch.tensor(returns, dtype=torch.float32)
-        if len(values) > 1 and float(values.std()) > 1e-6:
-            return float(values.mean()), float(values.std())
-        # Every return identical: no signal to normalise against, and dividing by a tiny
-        # standard deviation would turn floating-point dust into a large gradient.
-        return 0.0, 1.0
-
-    def _learn_life(
-        self,
-        arena_rows: list[tuple[list[np.ndarray], int, float, torch.Tensor]],
-        baseline: tuple[float, float] | None = None,
-    ) -> None:
-        """Add one life's gradient to the accumulation.
-
-        Discounted along that life's own trajectory, normalised against its own returns, and
-        scaled by the life's share of the batch so the summed gradient matches a single pass
-        over everything. The optimiser is not stepped here - it steps once per batch, which is
-        what keeps a batch one coherent update.
-        """
-        if not arena_rows:
-            return
-
-        returns = []
-        running = 0.0
-        for _observation, _chosen, reward, _distribution in reversed(arena_rows):
-            running = reward + self.gamma * running
-            returns.append(running)
-        returns.reverse()
-
-        values = torch.tensor(returns, dtype=torch.float32)
-
-        # Normalising within one life divides out the only thing that distinguishes one life
-        # from another. A snake that ate, a snake that died and a snake that wandered all end
-        # with a different total return, and standardising each trajectory against itself gave
-        # all three the SAME advantages - measured: dying, eating and wandering produced
-        # bit-identical vectors. The gradient could learn nothing about outcomes, which is why
-        # length sat at 3.07 for twenty batches.
-        #
-        # The baseline is computed once over every life in the batch, so an outcome is scored
-        # against the other outcomes rather than against itself.
-        if baseline is not None:
-            mean, std = baseline
-            values = (values - mean) / std
-
-        rows = [
-            (row[0], row[1], value) for row, value in zip(arena_rows, values.tolist())
-        ]
-
-        # Chunked within the life as well: a long life is still thousands of observations,
-        # and one backward over all of them would put the peak back where it was.
-        for start in range(0, len(rows), self.LEARN_CHUNK):
-            chunk = rows[start : start + self.LEARN_CHUNK]
-            observations = [row[0] for row in chunk]
-            chosen = torch.tensor([row[1] for row in chunk], dtype=torch.long)
-            advantages = torch.tensor([row[2] for row in chunk], dtype=torch.float32)
-
-            logits = self._forward(observations)
-            log_probs = F.log_softmax(logits, dim=1)
-            picked = log_probs.gather(1, chosen.unsqueeze(1)).squeeze(1)
-            entropy = -(log_probs.exp() * log_probs).sum(dim=1).mean()
-            # No batch division. `mean()` over the chunk already normalises by rows, and
-            # dividing again by the arena count made every life contribute 1/1024th of the
-            # gradient - a signal that could not move a learning rate of 3e-4. The chunk sizes
-            # differ between lives, so each is weighted by its share of its own life to keep a
-            # long life from dominating a short one, and that is all.
-            share = len(chunk) / max(1, len(rows))
-            loss = (-(picked * advantages).mean() - self.entropy_beta * entropy) * share
-            loss.backward()
-
 
 def _order_index(direction: tuple[int, int]) -> int:
     from shared.engine.arena import DOWN, LEFT, RIGHT, UP

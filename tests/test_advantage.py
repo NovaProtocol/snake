@@ -1,19 +1,21 @@
-"""The advantage baseline, and why it silently stopped all learning.
+"""Learning is per tick, scored against the other moves made on the same tick.
 
-Three faults, each invisible on its own, together pinned episode length at 3.1 for twenty
-batches while every gradient was healthy and every test passed:
+Two designs have lived here, and both left scars worth keeping.
 
-1. Returns were standardised **within each life**. Dying, eating and wandering produced
-   bit-identical advantages, so the gradient could learn nothing about outcomes at all.
-2. The batch baseline appended **every discounted prefix** instead of one return per life,
-   which put its mean at -1.86 against a true life mean of -2.25 - and left every advantage
-   POSITIVE. Uniformly positive advantages reinforce whatever the policy already does,
-   including dying.
-3. Each life's loss was divided by the **arena count** as well as by the chunk mean, so a
-   life contributed 1/1024th of the gradient.
+The life-return design discounted backwards from death and compared each step against a
+baseline taken at tick zero. It went through three faults that each stopped learning silently:
+returns standardised within one life (dying and eating gave identical advantages), a baseline
+that averaged every discounted prefix instead of one return per life (every advantage came out
+positive), and a loss divided by the arena count as well as the chunk mean.
 
-These tests pin the arithmetic, because the failure mode is "training runs, loss looks fine,
-nothing is learned".
+It also had a bias that no amount of fixing would remove: an identical action was worth +0.75
+more at tick 50 than at tick 0, purely because fewer negative ticks remained. That pulls the
+policy toward surviving rather than toward eating, which is the opposite of what a dense
+per-tick reward program asks for. Hence this design.
+
+The trade it makes is explicit: a death at tick 50 no longer reaches the move at tick 45 that
+caused it. For a program like Early-game, which pays per cell of progress, the immediate signal
+is the one that matters.
 """
 
 from __future__ import annotations
@@ -45,69 +47,6 @@ def test_standardising_within_one_life_erases_the_outcome():
     assert torch.allclose(a, b, atol=1e-6), (
         "per-life standardisation must be shown to destroy the signal, or this test is "
         "not testing what it claims"
-    )
-
-
-def test_the_batch_baseline_uses_one_return_per_life():
-    """Appending inside the inner loop collects every prefix, not one return per life.
-
-    That inflated the mean and made every advantage positive - a policy gradient that can
-    only ever say "do more of what you did".
-    """
-    torch = pytest.importorskip("torch")
-
-    from trainer.batched import BatchedTrainer
-
-    # Two lives with very different totals.
-    lives = [
-        [([], 0, -0.1, None)] * 10 + [([], 1, -1.0, None)],
-        [([], 0, -0.1, None)] * 10 + [([], 1, 0.9, None)],
-    ]
-
-    trainer = BatchedTrainer.__new__(BatchedTrainer)
-    trainer.gamma = 0.99
-    mean, _std = BatchedTrainer._baseline(trainer, lives)
-
-    # The two life totals are what the baseline must average, not every prefix of both.
-    totals = []
-    for life in lives:
-        running = 0.0
-        for _row in reversed(life):
-            running = _row[2] + 0.99 * running
-        totals.append(running)
-    expected = sum(totals) / 2
-
-    assert mean == pytest.approx(expected, rel=1e-5), (
-        f"baseline {mean:.4f} should be the mean of the life totals {expected:.4f}"
-    )
-
-
-def test_advantages_have_both_signs_across_a_batch():
-    """A batch where every advantage shares a sign cannot distinguish good lives from bad."""
-    torch = pytest.importorskip("torch")
-
-    from trainer.batched import BatchedTrainer
-
-    lives = [
-        [([], 0, -0.1, None)] * 8 + [([], 1, -1.0, None)],  # died
-        [([], 0, -0.1, None)] * 8 + [([], 1, 0.9, None)],  # ate
-        [([], 0, -0.1, None)] * 8 + [([], 1, 0.2, None)],  # mediocre
-    ]
-
-    trainer = BatchedTrainer.__new__(BatchedTrainer)
-    trainer.gamma = 0.99
-    mean, std = BatchedTrainer._baseline(trainer, lives)
-
-    advantages = []
-    for life in lives:
-        running = 0.0
-        for _row in reversed(life):
-            running = _row[2] + 0.99 * running
-        advantages.append((running - mean) / std)
-
-    assert min(advantages) < 0 < max(advantages), (
-        f"a batch with a death and a meal produced advantages {advantages} - one sign means "
-        "the gradient cannot tell them apart"
     )
 
 
@@ -150,24 +89,46 @@ def test_the_web_defaults_match_the_trainer_defaults():
     from trainer.batched import BatchedTrainer
 
     assert queue.DEFAULT_LEARNING_RATE == BatchedTrainer.DEFAULT_LEARNING_RATE
-    assert queue.DEFAULT_STEP_EVERY == BatchedTrainer.STEP_EVERY_LIVES
 
 
-def test_stepping_per_life_is_worse_than_per_group():
-    """Measured, and pinned because it is counter-intuitive.
 
-    Batch 128, 14 batches, Sprint, live Early-game, lr 3e-3:
 
-      1 step / batch      len 3.12->3.23   food 15->29      14 steps
-      128 lives / step    len 3.14->3.54   food 18->70      32 steps
-      1 life / step       len 3.04->3.03   food  6->4     1792 steps
+def test_the_old_end_of_life_bias_was_large():
+    """Why per-tick exists, as a number rather than a claim.
 
-    Stepping after every life is not "more learning" - each update is computed from one life's
-    worth of evidence, the gradient is dominated by that life's luck, and 1792 noisy updates
-    collapsed the policy. The default sits in the middle for a reason.
+    With a constant -0.02 per tick over a 57-tick life, the discounted return at tick 50 was
+    -0.136 against a baseline of -0.89 - an advantage of +0.75 for doing nothing differently
+    from tick 0.
+    """
+    gamma, ticks, per_tick = 0.99, 57, -0.02
+
+    def discount_from(start: int) -> float:
+        remaining = ticks - start
+        return per_tick * (1 - gamma**remaining) / (1 - gamma)
+
+    assert discount_from(50) > discount_from(0) + 0.5
+
+
+def test_one_update_per_tick():
+    """The trainer steps once for every tick it plays: 200 ticks produced 202 steps."""
+    import inspect
+
+    from trainer import batched
+
+    source = inspect.getsource(batched.BatchedTrainer.train_batch)
+    loop = source[source.index("for _step in range(max_ticks)"):]
+    assert "_learn_tick(" in loop.split("stats.complete")[0], (
+        "the update must happen inside the tick loop, not once after it"
+    )
+
+
+def test_the_life_return_path_is_gone():
+    """A half-removed second design is worse than either one.
+
+    Leaving `_learn_group`, `_baseline` and `_learn_life` behind invites a future change that
+    calls one by accident and gets a different objective from the rest of the file.
     """
     from trainer.batched import BatchedTrainer
 
-    assert 32 <= BatchedTrainer.STEP_EVERY_LIVES <= 256, (
-        "too small and each update is one life of noise; too large and there are barely any"
-    )
+    for name in ("_learn_group", "_baseline", "_learn_life", "LEARN_WINDOW", "STEP_EVERY_LIVES"):
+        assert not hasattr(BatchedTrainer, name), f"{name} belongs to the removed design"

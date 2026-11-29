@@ -12,13 +12,11 @@ import { useState } from "react";
 
 export type TrainSettings = {
   learningRate: number;
-  stepEvery: number;
   batchSize: number;
 };
 
 export const DEFAULT_SETTINGS: TrainSettings = {
   learningRate: 3e-3,
-  stepEvery: 128,
   batchSize: 1024,
 };
 
@@ -40,7 +38,6 @@ export function TrainSettingsDialog({
 
   const changed =
     draft.learningRate !== settings.learningRate ||
-    draft.stepEvery !== settings.stepEvery ||
     draft.batchSize !== settings.batchSize;
 
   return (
@@ -79,25 +76,6 @@ export function TrainSettingsDialog({
             <span className="muted" style={{ fontSize: "0.65rem", textTransform: "none" }}>
               How far each update moves the weights. Measured on Sprint at batch 128:
               3e-3 climbs fastest; below 1e-3 nothing moves in twenty batches.
-            </span>
-          </label>
-
-          <label className="field">
-            Lives per update
-            <input
-              type="number"
-              step="1"
-              min="1"
-              max="4096"
-              value={draft.stepEvery}
-              disabled={disabled}
-              onChange={(event) =>
-                setDraft({ ...draft, stepEvery: Math.max(1, Number(event.target.value) || 1) })
-              }
-            />
-            <span className="muted" style={{ fontSize: "0.65rem", textTransform: "none" }}>
-              Finished lives accumulated before the optimiser steps. 128 gives about eight
-              updates per batch; 1 steps after every life and is noisier.
             </span>
           </label>
 

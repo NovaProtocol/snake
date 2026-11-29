@@ -92,7 +92,6 @@ export function ServerTraining({
           batch_size: settings.batchSize,
           mode,
           learning_rate: settings.learningRate,
-          step_every: settings.stepEvery,
         }),
       });
       const body = await response.json().catch(() => ({}));
@@ -180,7 +179,7 @@ export function ServerTraining({
         <button
           onClick={() => setSettingsOpen(true)}
           disabled={Boolean(live)}
-          title="Learning rate, updates per batch, and arena count"
+          title="Learning rate and arena count"
         >
           Settings
         </button>
