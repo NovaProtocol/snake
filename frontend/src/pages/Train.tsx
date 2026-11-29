@@ -8,7 +8,7 @@ import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ServerTraining } from "../components/ServerTraining";
 import { useTrainingQueue } from "../components/useTrainingQueue";
 import type { PreviewResult } from "../train/preview";
-import { playEpisodes, previewSeeds } from "../train/preview";
+import { playEpisodesAsync, previewSeeds } from "../train/preview";
 import { checkGraph } from "../train/graphCost";
 import type { EpisodeStats } from "../train/browserTrainer";
 import { ProgramPicker, type ProgramSummary } from "../components/ProgramPicker";
@@ -94,12 +94,17 @@ export function Train() {
       /* Nine episodes from one model load. Fresh seeds every time, so pressing Refresh asks
          a new question instead of replaying the same food position - a fixed seed made a
          model that happened to play badly on that one board look broken. */
-      const runs = playEpisodes(tensors, definition, {
+      /* Yielded, not synchronous. Nine episodes of up to 2,000 ticks each is ~18,000 forward
+         passes; run in one block the tab froze for minutes, and the freeze landed the moment
+         this page switched to server mode because a finished job made the effect fire at
+         once. Boards appear as they finish, which is also better to watch. */
+      const result = await playEpisodesAsync(tensors, definition, {
         width: body.board?.width ?? 20,
         height: body.board?.height ?? 20,
         seeds: previewSeeds(),
+        onProgress: (partial) => setPreview([...partial]),
       });
-      setPreview(runs.runs);
+      setPreview(result.runs);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -110,9 +115,17 @@ export function Train() {
   /* Refresh the preview whenever the server finishes a batch, so the right-hand board keeps
      up with what the run is producing instead of showing the weights it started with. */
   const finishedBatches = training.job?.batches_done ?? 0;
-  const lastPreviewed = useRef(0);
+  const lastPreviewed = useRef<number | null>(null);
   useEffect(() => {
     if (where !== "server" || previewBusy) return;
+
+    /* The first observation only records the baseline. Without this, switching to server mode
+       with a finished job in the queue made `finishedBatches` (say 20) exceed the ref's 0, so
+       the preview fired immediately - nine episodes, synchronously, on the click. */
+    if (lastPreviewed.current === null) {
+      lastPreviewed.current = finishedBatches;
+      return;
+    }
     if (finishedBatches <= lastPreviewed.current) return;
     lastPreviewed.current = finishedBatches;
     void generatePreview();

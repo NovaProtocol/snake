@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 
 import { InferencePreview } from "../components/InferencePreview";
 import { fetchWeights } from "../train/weights";
-import { playEpisodes, previewSeeds, type PreviewSet } from "../train/preview";
+import { playEpisodesAsync, previewSeeds, type PreviewSet } from "../train/preview";
 import type { GraphDef, WeightTensor } from "../train/jaxGraph";
 
 /* Inference preview for a model page.
@@ -91,12 +91,13 @@ export function ModelPreview({
         opponent = rival;
       }
 
-      const result = playEpisodes(state.weights, state.graph, {
+      // Yielded between boards so the page stays responsive; see `playEpisodesAsync`.
+      const result = await playEpisodesAsync(state.weights, state.graph, {
         width: board.width,
         height: board.height,
-        // Fresh seeds every run, so the food position is different each time.
         seeds: previewSeeds(),
         opponent,
+        onProgress: (partial) => setRuns([...partial]),
       });
       setRuns(result.runs);
     } catch (caught) {

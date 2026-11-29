@@ -55,6 +55,18 @@ export const PREVIEW_COUNT = 9;
  * decompile the same tensors nine times for no reason, and the point is to see variation in
  * the *play*, not to prove the weights load repeatedly.
  */
+/**
+ * Yield to the browser so a long preview does not freeze the page.
+ *
+ * `setTimeout(0)` hands control back to the event loop, which lets a paint happen and, more
+ * importantly, lets pointer and selection events be delivered. A macrotask is used rather than
+ * a microtask because microtasks all drain before the browser gets a turn - `await
+ * Promise.resolve()` yields nothing visible.
+ */
+function yieldToBrowser(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 export function playEpisodes(
   weights: WeightTensor[],
   graph: GraphDef,
@@ -90,6 +102,55 @@ export function playEpisodes(
       }),
     ),
   };
+}
+
+/**
+ * The same nine episodes, yielding between them.
+ *
+ * Nine episodes of up to 2,000 ticks each is 18,000 synchronous forward passes. Run in one
+ * go that is a frozen tab - measured on the training page, the main thread was blocked for
+ * over three minutes with the renderer at 0.6% CPU, which is a blocked thread rather than a
+ * busy one, and no pointer, scroll or selection event would be delivered.
+ *
+ * Yielding once per episode keeps each block to ~2,000 ticks (tens of milliseconds) so the
+ * page stays interactive and reports progress while it fills in.
+ */
+export async function playEpisodesAsync(
+  weights: WeightTensor[],
+  graph: GraphDef,
+  options: {
+    width: number;
+    height: number;
+    seeds: number[];
+    maxTicks?: number;
+    keep?: number;
+    opponent?: { weights: WeightTensor[]; graph: GraphDef } | null;
+    decayEvery?: number;
+    /** Called as each board finishes, so nine boards fill in one at a time. */
+    onProgress?: (runs: PreviewResult[]) => void;
+  },
+): Promise<PreviewSet> {
+  const model = loadModel(graph, weights, options.width, options.height);
+  const rival = options.opponent
+    ? loadModel(options.opponent.graph, options.opponent.weights, options.width, options.height)
+    : null;
+
+  const runs: PreviewResult[] = [];
+  for (const seed of options.seeds) {
+    runs.push(
+      playOne(model, rival, {
+        width: options.width,
+        height: options.height,
+        seed,
+        maxTicks: options.maxTicks,
+        keep: options.keep,
+        decayEvery: options.decayEvery,
+      }),
+    );
+    options.onProgress?.([...runs]);
+    await yieldToBrowser();
+  }
+  return { runs };
 }
 
 /** One episode on an already-loaded model. */
