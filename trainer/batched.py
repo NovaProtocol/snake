@@ -82,6 +82,15 @@ class BatchedTrainer:
     # roughly 630 MB of trajectories, which leaves room for torch inside 3 GB.
     LEARN_WINDOW = 128
 
+    # The default learning rate for server training.
+    #
+    # 3e-4 was chosen for the old objective, which standardised returns within each life and
+    # therefore produced near-zero gradient signal - a low rate hid the problem. With the
+    # advantage fixed, 3e-4 is simply too slow: measured over 20 batches at batch 128 on
+    # Sprint, food intake went 13 -> 24 at 1e-3, 14 -> 46 at 2e-3, and 15 -> 70 at 3e-3.
+    # 5e-3 is stable but slower again (20 -> 58), so 3e-3 is the peak.
+    DEFAULT_LEARNING_RATE = 3e-3
+
     def __init__(
         self,
         module: torch.nn.Module,
@@ -90,7 +99,7 @@ class BatchedTrainer:
         width: int,
         height: int,
         batch: int,
-        learning_rate: float = 3e-4,
+        learning_rate: float = DEFAULT_LEARNING_RATE,
         gamma: float = 0.99,
         entropy_beta: float = 0.01,
         seed: int = 42,

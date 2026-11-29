@@ -109,3 +109,31 @@ def test_advantages_have_both_signs_across_a_batch():
         f"a batch with a death and a meal produced advantages {advantages} - one sign means "
         "the gradient cannot tell them apart"
     )
+
+
+def test_the_default_learning_rate_is_fast_enough_to_learn():
+    """A rate that cannot move the policy looks exactly like a policy that will not learn.
+
+    Measured at batch 128 on Sprint, 20 batches, food intake first-4-batches to last-4:
+    13 -> 24 at 1e-3, 14 -> 46 at 2e-3, 15 -> 70 at 3e-3, 20 -> 58 at 5e-3. The old 3e-4
+    was below the first of those and produced no change at all, which sent two days of
+    debugging at the reward program instead of the optimiser.
+    """
+    from trainer.batched import BatchedTrainer
+
+    assert BatchedTrainer.DEFAULT_LEARNING_RATE >= 1e-3, (
+        "below 1e-3 the policy does not move in twenty batches"
+    )
+    assert BatchedTrainer.DEFAULT_LEARNING_RATE <= 5e-3, (
+        "above 5e-3 it is slower again and less stable"
+    )
+
+
+def test_the_job_runner_uses_that_rate():
+    """The trainer's default is irrelevant if the job passes its own number."""
+    import inspect
+
+    from trainer import jobs
+
+    source = inspect.getsource(jobs)
+    assert "DEFAULT_LEARNING_RATE" in source, "the job runner pins its own learning rate"

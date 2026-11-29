@@ -160,7 +160,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         height=height,
         batch=batch,
         mode=job.mode,
-        learning_rate=3e-4,
+        learning_rate=BatchedTrainer.DEFAULT_LEARNING_RATE,
         should_stop=lambda: cancel_flag[0],
         on_progress=lambda snapshot: live.update(snapshot),
     )
