@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GRID, snapPosition, snapUp } from "../src/graphKit/drag.ts";
-import { BLOCKS, inputsOf, validateProgram } from "../src/reward/blocks.ts";
+import { BLOCKS, inputsOf, portRequirement, validateProgram } from "../src/reward/blocks.ts";
 import type { RewardProgram } from "../src/reward/blocks.ts";
 
 test("the grid is the one the background draws", () => {
@@ -125,6 +125,17 @@ test("the extra input is optional otherwise the block is always broken", () => {
     (port) => port.name === "missingValue",
   );
   assert.ok(extra?.optional, "an unwired fallback must not make the block an error");
+});
+
+test("every port states whether it must be wired", () => {
+  const ports = inputsOf({ id: "p", kind: "path", config: {} }, []);
+  const stated = ports.map((port) => [port.name, portRequirement(port)] as const);
+  assert.deepEqual(stated, [
+    ["from", "required"],
+    ["to", "required"],
+    // Unwired means the live board, so this one is not an error.
+    ["board", "optional"],
+  ]);
 });
 
 test("the board input is optional and says so once", () => {

@@ -580,6 +580,17 @@ export const BLOCK_BY_KIND = new Map(BLOCKS.map((block) => [block.kind, block]))
 /** Blocks that produce no value and only act when their condition is true. */
 export const SIDE_EFFECT_KINDS = new Set(["kill", "log"]);
 
+/**
+ * Whether a port must be wired.
+ *
+ * Shown for every port, not only the required ones. Printing a marker only for "required"
+ * left an optional port looking like one the inspector had forgotten to describe, which is
+ * exactly how "board to walk" read next to two "(required)" lines.
+ */
+export function portRequirement(port: PortSpec): "required" | "optional" {
+  return port.optional ? "optional" : "required";
+}
+
 /** Fields available for the subject a `read` block is set to. */
 export function fieldsFor(subject: string) {
   return SUBJECTS.find((item) => item.key === subject)?.fields ?? [];

@@ -33,6 +33,7 @@ import {
   PRESETS,
   SUBJECTS,
   fieldsFor,
+  portRequirement,
   inputsOf,
   outputsOf,
   validateProgram,
@@ -930,13 +931,19 @@ function RewardBuilderInner() {
                       <em className="muted" style={{ fontSize: "0.62rem" }}>
                         {TYPE_LABEL[port.type]}
                       </em>
-                      {port.optional ? null : (
-                        // Red, because "required" is the reason a block is outlined and
-                        // this is where you find out which port is the one missing.
-                        <em style={{ color: "var(--danger)", fontSize: "0.62rem" }}>
-                          {" "}(required)
-                        </em>
-                      )}
+                      {/* Both states are stated. Red for required, because that is the
+                          reason a block is outlined and this is where you learn which port
+                          is missing; muted for optional, so the absence of a marker is never
+                          mistaken for a missing description. */}
+                      <em
+                        className={port.optional ? "muted" : undefined}
+                        style={{
+                          color: port.optional ? undefined : "var(--danger)",
+                          fontSize: "0.62rem",
+                        }}
+                      >
+                        {" "}({portRequirement(port)})
+                      </em>
                       {(port.maxConnections ?? 1) > 1 ? (
                         <em className="muted" style={{ fontSize: "0.62rem" }}>
                           {" "}· up to {port.maxConnections}
