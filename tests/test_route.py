@@ -171,8 +171,8 @@ def test_the_route_charge_is_smaller_than_the_enclosure_charge():
     """The ordering the owner asked for, read off the shipped program rather than restated."""
     from apps.starter_programs import STARTER_PROGRAMS
 
-    blocks = {block["id"]: block for block in STARTER_PROGRAMS[-1][2]}
-    assert STARTER_PROGRAMS[-1][0] == "Route"
+    route = next(entry for entry in STARTER_PROGRAMS if entry[0] == "Route")
+    blocks = {block["id"]: block for block in route[2]}
     route_charge = blocks["routeFine"]["config"]["value"]
     enclosure_charge = blocks["cutWeight"]["config"]["value"]
     food_pay = blocks["ateVal"]["config"]["value"]
@@ -182,3 +182,8 @@ def test_the_route_charge_is_smaller_than_the_enclosure_charge():
     assert abs(route_charge) < food_pay, (
         f"a detour ({route_charge}) must not outbid food ({food_pay})"
     )
+
+    # The endgame variant keeps the same ordering while making food worth more late.
+    endgame = next(entry for entry in STARTER_PROGRAMS if entry[0] == "Route endgame")
+    end = {block["id"]: block for block in endgame[2]}
+    assert abs(end["routeFine"]["config"]["value"]) < abs(end["cutWeight"]["config"]["value"])
