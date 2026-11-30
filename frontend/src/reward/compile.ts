@@ -23,7 +23,7 @@ import {
   type RewardProgram,
   BLOCK_BY_KIND,
   inputsOf,
-} from "./blocks";
+} from "./blocks.ts";
 
 export interface CompiledOp {
   /** Where this result is stored, as `blockId:port`. */
@@ -112,7 +112,13 @@ function configFor(block: BlockInstance): Record<string, unknown> | undefined {
     case "position":
       return { x: Number(config.x ?? 0), y: Number(config.y ?? 0) };
     case "read":
-      return { subject: String(config.subject ?? "mine") };
+      return {
+        subject: String(config.subject ?? "mine"),
+        // Only meaningful for the history subject; harmless elsewhere.
+        ...(config.subject === "history"
+          ? { ticksAgo: Math.max(1, Number(config.ticksAgo ?? 1)) }
+          : {}),
+      };
     case "compare":
       return { op: String(config.op ?? "gt") };
     case "clamp":
@@ -123,6 +129,8 @@ function configFor(block: BlockInstance): Record<string, unknown> | undefined {
       return {
         missing: String(config.missing ?? "zero"),
         missingValue: Number(config.missingValue ?? 0),
+        frame: String(config.frame ?? "now"),
+        ticksAgo: Math.max(1, Number(config.ticksAgo ?? 1)),
       };
     case "format":
       return { template: String(config.template ?? "") };
@@ -164,7 +172,13 @@ export function compileProgram(program: RewardProgram): CompiledProgram {
           out: `${block.id}:${field}`,
           kind: "read",
           args: [],
-          config: { subject: String(block.config?.subject ?? "mine"), field },
+          config: {
+            subject: String(block.config?.subject ?? "mine"),
+            field,
+            ...(block.config?.subject === "history"
+              ? { ticksAgo: Math.max(1, Number(block.config?.ticksAgo ?? 1)) }
+              : {}),
+          },
         });
       }
       continue;
@@ -172,6 +186,27 @@ export function compileProgram(program: RewardProgram): CompiledProgram {
 
     /* These act on the side rather than producing a value. */
     if (block.kind === "kill" || block.kind === "log" || block.kind === "reward") continue;
+
+    /* Most blocks write one value. `path` answers three questions about the same route, and
+       a port that is never asked for would still cost a flood fill, so each port becomes its
+       own op with the port named in its config. */
+    if (block.kind === "path") {
+      // Only the ports something reads: each one walks the board, so an unused `next`
+      // would cost a flood fill per tick for nothing.
+      const wanted = new Set(
+        program.edges.filter((edge) => edge.from === block.id).map((edge) => edge.fromPort),
+      );
+      for (const port of spec.outputs ?? []) {
+        if (!wanted.has(port.name)) continue;
+        ops.push({
+          out: `${block.id}:${port.name}`,
+          kind: "path",
+          args: argsFor(program, block),
+          config: { ...configFor(block), port: port.name },
+        });
+      }
+      continue;
+    }
 
     ops.push({
       out: `${block.id}:${outPort(block, spec)}`,

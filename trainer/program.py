@@ -316,40 +316,82 @@ def open_areas(arena: Arena, index: int) -> list[int]:
     return sizes
 
 
-def path_distance(arena: Arena, index: int, start: tuple[int, int], goal: tuple[int, int]) -> int | None:
-    """Shortest route around every body, or None when there is none."""
+def _blocked_cells(arena: Arena, index: int, start: tuple[int, int], board) -> set[tuple[int, int]]:
+    """Every cell a route may not use, with `start` always free.
+
+    On the live board the learner's own body blocks except its tail, which vacates this tick.
+    On a recorded frame every snake blocks except every tail, because that is what the board
+    looked like at that moment - the point of asking is to see the plan before the head itself
+    got in the way.
+    """
+    if board is None:
+        blocked = set(arena.snakes[index].cells[1:-1]) | _occupied(arena, index)
+    else:
+        blocked = set()
+        for cells in board.cells:
+            blocked.update(cells[1:-1] if len(cells) > 1 else cells)
+    blocked.discard(start)
+    return blocked
+
+
+def path_route(
+    arena: Arena,
+    index: int,
+    start: tuple[int, int],
+    goal: tuple[int, int],
+    board=None,
+) -> list[tuple[int, int]] | None:
+    """Cells from `start` to `goal` around every body, including both ends, or None.
+
+    `board` is a recorded `Frame` to walk instead of the live one.
+    """
     if min(start) < 0 or min(goal) < 0:
         return None
     if not (0 <= start[0] < arena.width and 0 <= start[1] < arena.height):
         return None
     if not (0 <= goal[0] < arena.width and 0 <= goal[1] < arena.height):
         return None
-
-    snake = arena.snakes[index]
-    # Every body except the tail, which vacates this tick.
-    blocked = set(snake.cells[1:-1]) | _occupied(arena, index)
-    if start in blocked:
-        blocked.discard(start)
-
     if start == goal:
-        return 0
-    queue = deque([(start, 0)])
+        return [start]
+
+    blocked = _blocked_cells(arena, index, start, board)
+    came: dict[tuple[int, int], tuple[int, int]] = {}
+    queue = deque([start])
     seen = {start}
     while queue:
-        (x, y), distance = queue.popleft()
+        x, y = queue.popleft()
         for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
-            nx, ny = x + dx, y + dy
-            if not (0 <= nx < arena.width and 0 <= ny < arena.height):
+            nxt = (x + dx, y + dy)
+            if not (0 <= nxt[0] < arena.width and 0 <= nxt[1] < arena.height):
                 continue
-            if (nx, ny) in seen:
+            if nxt in seen or (nxt in blocked and nxt != goal):
                 continue
-            if (nx, ny) in blocked and (nx, ny) != goal:
-                continue
-            if (nx, ny) == goal:
-                return distance + 1
-            seen.add((nx, ny))
-            queue.append(((nx, ny), distance + 1))
+            came[nxt] = (x, y)
+            if nxt == goal:
+                route = [nxt]
+                while route[-1] != start:
+                    route.append(came[route[-1]])
+                route.reverse()
+                return route
+            seen.add(nxt)
+            queue.append(nxt)
     return None
+
+
+def path_distance(
+    arena: Arena, index: int, start: tuple[int, int], goal: tuple[int, int], board=None
+) -> int | None:
+    """Shortest route length around every body, or None when there is none."""
+    route = path_route(arena, index, start, goal, board)
+    return None if route is None else len(route) - 1
+
+
+def history_frame(arena: Arena, ticks_ago: int):
+    """The frame from `ticks_ago` ticks back, clamped to what is recorded."""
+    if not arena.history:
+        return None
+    step = max(1, int(ticks_ago))
+    return arena.history[max(0, len(arena.history) - step)]
 
 
 class ProgramRunner:
@@ -425,7 +467,7 @@ class ProgramRunner:
         index: int = ctx["index"]
 
         if kind == "read":
-            return self._read(config.get("subject", "mine"), config.get("field", ""), ctx)
+            return self._read(config, ctx)
 
         if kind == "constant":
             return float(config.get("value", 0))
@@ -500,9 +542,21 @@ class ProgramRunner:
             return math.sqrt(dx * dx + dy * dy) if config.get("metric") == "euclidean" else float(dx + dy)
 
         if kind == "path":
-            distance = path_distance(arena, index, _pos((values.get(args[0]) if 0 < count and args[0] else None)), _pos((values.get(args[1]) if 1 < count and args[1] else None)))
-            if distance is not None:
-                return float(distance)
+            start = _pos((values.get(args[0]) if 0 < count and args[0] else None))
+            goal = _pos((values.get(args[1]) if 1 < count and args[1] else None))
+            board = None
+            if config.get("frame") == "history":
+                board = history_frame(arena, config.get("ticksAgo", 1))
+            route = path_route(arena, index, start, goal, board)
+            port = config.get("port", "distance")
+            if port == "reachable":
+                return route is not None
+            if port == "next":
+                if route is not None and len(route) > 1:
+                    return route[1]
+                return goal if route is not None else start
+            if route is not None:
+                return float(len(route) - 1)
             mode = config.get("missing", "zero")
             if mode == "fixed":
                 return float(config.get("missingValue", 0))
@@ -548,16 +602,21 @@ class ProgramRunner:
 
     # -- reading the board -----------------------------------------------------------
 
-    def _read(self, subject: str, field: str, ctx: dict[str, Any]) -> Any:
+    def _read(self, config: dict[str, Any], ctx: dict[str, Any]) -> Any:
+        subject = str(config.get("subject", "mine"))
+        field = str(config.get("field", ""))
+        ticks_ago = int(config.get("ticksAgo", 1) or 1)
         cache: dict[str, Any] = ctx["cache"]
-        key = f"{subject}:{field}"
+        key = f"{subject}:{ticks_ago}:{field}"
         if key in cache:
             return cache[key]
-        value = self._read_uncached(subject, field, ctx)
+        value = self._read_uncached(subject, field, ctx, ticks_ago)
         cache[key] = value
         return value
 
-    def _read_uncached(self, subject: str, field: str, ctx: dict[str, Any]) -> Any:
+    def _read_uncached(
+        self, subject: str, field: str, ctx: dict[str, Any], ticks_ago: int = 1
+    ) -> Any:
         arena: Arena = ctx["arena"]
         index: int = ctx["index"]
         snake = arena.snakes[index]
@@ -583,6 +642,36 @@ class ProgramRunner:
                 return float(snake.head[0])
             if field == "y":
                 return float(snake.head[1])
+            return 0.0
+
+        if subject == "history":
+            frame = history_frame(arena, ticks_ago)
+            if frame is None or index >= len(frame.cells):
+                # Nothing recorded yet (the first tick): answer with the live board so a
+                # program comparing two ticks compares something real.
+                cells = tuple(snake.cells)
+                score = float(snake.score)
+            else:
+                cells = frame.cells[index]
+                score = frame.scores[index]
+            if field == "head":
+                return (cells[0][0], cells[0][1])
+            if field == "neck":
+                cell = cells[1] if len(cells) > 1 else cells[0]
+                return (cell[0], cell[1])
+            if field == "tail":
+                return (cells[-1][0], cells[-1][1])
+            if field == "length":
+                return float(len(cells))
+            if field == "score":
+                return score
+            if field == "cells":
+                return [cell for cell in cells]
+            if field == "food":
+                food = frame.food if frame is not None else arena.food
+                return (food[0], food[1]) if food else NOWHERE
+            if field == "ticksAgo":
+                return float(ticks_ago)
             return 0.0
 
         if subject == "board":
@@ -620,10 +709,11 @@ class ProgramRunner:
                 # The same flood fill as `reachable`, so read it through the cache rather
                 # than repeating it: a program asking for both would otherwise pay twice.
                 shared: dict[str, Any] = ctx["cache"]
-                total = shared.get("game:reachable")
+                key = f"game:{ticks_ago}:reachable"
+                total = shared.get(key)
                 if total is None:
                     total = float(reachable_from(arena, index))
-                    shared["game:reachable"] = total
+                    shared[key] = total
                 return total / max(1, arena.width * arena.height)
             if field == "tailReachable":
                 return tail_reachable(arena, index)

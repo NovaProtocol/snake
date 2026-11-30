@@ -12,6 +12,9 @@ DIRECTIONS: tuple[tuple[int, int], ...] = (UP, RIGHT, DOWN, LEFT)
 OUTPUT_ORDER: tuple[tuple[int, int], ...] = (UP, DOWN, LEFT, RIGHT)
 
 INITIAL_LENGTH = 3
+# How many past ticks a reward program can read. Sixteen is enough to look at the move before
+# this one and a few plans before that; deeper buffers only cost memory in every arena.
+HISTORY = 16
 
 
 class Mulberry32:
@@ -66,6 +69,22 @@ class Snake:
 
 
 @dataclass
+class Frame:
+    """The board as it stood before one tick resolved.
+
+    Cells are tuples, not the live lists, so a recorded frame cannot change when the snake
+    moves on. `scores` is the per-snake score at that moment.
+    """
+
+    cells: tuple[tuple[tuple[int, int], ...], ...]
+    scores: tuple[float, ...]
+    tick: int
+    # The food as it stood, so a route can be judged against the target it was aiming at
+    # rather than the one that respawned after the bite.
+    food: tuple[int, int] | None = None
+
+
+@dataclass
 class Arena:
     width: int
     height: int
@@ -77,12 +96,27 @@ class Arena:
     ticks: int = 0
     done: bool = False
     result: str | None = None
+    history: list[Frame] = field(default_factory=list)
     _rng: Mulberry32 = field(default=None, repr=False)  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         self._rng = Mulberry32(self.seed)
         if not self.step_cap:
             self.step_cap = 50 * self.width * self.height
+
+    def record_history(self) -> None:
+        """Snapshot the board. Called before the tick commits, so `[-1]` is the last move's
+        starting position and `[-2]` the one before that."""
+        self.history.append(
+            Frame(
+                cells=tuple(tuple(snake.cells) for snake in self.snakes),
+                scores=tuple(snake.score for snake in self.snakes),
+                tick=self.ticks,
+                food=self.food,
+            )
+        )
+        if len(self.history) > HISTORY:
+            del self.history[0]
 
     @property
     def cells(self) -> int:

@@ -11,7 +11,7 @@
    - a position for something that does not exist (food on an empty board) reads as
      (-1, -1), which every distance and path block handles as "far away". */
 
-import { type ArenaState, cells, occupied } from "../game/engine.ts";
+import { type ArenaState, type Cell, cells, occupied } from "../game/engine.ts";
 import {
   type BlockInstance,
   type ProgramEdge,
@@ -132,6 +132,79 @@ export function openAreas(arena: ArenaState, index: number): number[] {
   return areas;
 }
 
+/** The cells from `from` to `to` around every body, both ends included, or null. */
+export function pathRoute(
+  arena: ArenaState,
+  index: number,
+  from: Position,
+  to: Position,
+  boardCells?: Cell[][],
+): Position[] | null {
+  if (from.x < 0 || from.y < 0 || to.x < 0 || to.y < 0) return null;
+  if (from.x >= arena.width || from.y >= arena.height) return null;
+  if (to.x >= arena.width || to.y >= arena.height) return null;
+  if (from.x === to.x && from.y === to.y) return [from];
+
+  const blocked = new Set<string>();
+  if (boardCells) {
+    // A recorded board: every snake blocks except every tail, which had already moved on.
+    for (const cells of boardCells) {
+      const keep = cells.length > 1 ? cells.slice(0, -1) : cells;
+      keep.forEach(([x, y]) => blocked.add(`${x},${y}`));
+    }
+  } else {
+    for (const [key] of occupied(arena)) blocked.add(key);
+    const tail = arena.snakes[index].cells[arena.snakes[index].cells.length - 1];
+    blocked.delete(`${tail[0]},${tail[1]}`);
+  }
+  blocked.delete(`${from.x},${from.y}`);
+
+  const start = `${from.x},${from.y}`;
+  const target = `${to.x},${to.y}`;
+  const came = new Map<string, string>();
+  const seen = new Set<string>([start]);
+  const queue: Array<[number, number]> = [[from.x, from.y]];
+  let head = 0;
+  while (head < queue.length) {
+    const [x, y] = queue[head];
+    head += 1;
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]] as const) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= arena.width || ny >= arena.height) continue;
+      const key = `${nx},${ny}`;
+      if (seen.has(key)) continue;
+      if (blocked.has(key) && key !== target) continue;
+      came.set(key, `${x},${y}`);
+      seen.add(key);
+      if (key === target) {
+        const route: Position[] = [];
+        let cursor = key;
+        while (cursor !== start) {
+          const [cx, cy] = cursor.split(",").map(Number);
+          route.push({ x: cx, y: cy });
+          cursor = came.get(cursor)!;
+        }
+        route.push({ x: from.x, y: from.y });
+        return route.reverse();
+      }
+      queue.push([nx, ny]);
+    }
+  }
+  return null;
+}
+
+/** The board a `path` block should walk: the live one, or the frame N ticks back. */
+function pathBoard(
+  arena: ArenaState,
+  ticksAgo: number,
+): Cell[][] | undefined {
+  const history = arena.history;
+  if (!history || history.length === 0) return undefined;
+  const frame = history[Math.max(0, history.length - ticksAgo)];
+  return frame.cells;
+}
+
 /** Shortest number of steps between two cells avoiding bodies, or null if unreachable. */
 export function pathDistance(
   arena: ArenaState,
@@ -178,9 +251,42 @@ export function pathDistance(
   return null;
 }
 
-function readField(context: EvalContext, subject: string, field: string): Value {
+function readField(
+  context: EvalContext,
+  subject: string,
+  field: string,
+  ticksAgo = 1,
+): Value {
   const { arena, index } = context;
   const snake = arena.snakes[index];
+
+  if (subject === "history") {
+    /* The recorded board, or the live one when nothing has been recorded yet - a preview
+       evaluates one snapshot, so there is no past to read. */
+    const history = arena.history ?? [];
+    const frame = history[Math.max(0, history.length - ticksAgo)];
+    const cells = frame?.cells[index] ?? snake.cells;
+    const score = frame?.scores[index] ?? snake.score;
+    switch (field) {
+      case "head": return { x: cells[0][0], y: cells[0][1] };
+      case "neck": {
+        const cell = cells.length > 1 ? cells[1] : cells[0];
+        return { x: cell[0], y: cell[1] };
+      }
+      case "tail": {
+        const cell = cells[cells.length - 1];
+        return { x: cell[0], y: cell[1] };
+      }
+      case "length": return cells.length;
+      case "score": return score;
+      case "food": {
+        const food = frame ? frame.food : arena.food;
+        return food ? { x: food[0], y: food[1] } : { x: -1, y: -1 };
+      }
+      case "ticksAgo": return ticksAgo;
+      default: return 0;
+    }
+  }
   const enemy = arena.snakes.length > 1 ? arena.snakes[1 - index] : null;
   const chosen = subject === "enemy" ? enemy : snake;
 
@@ -341,11 +447,11 @@ export function evaluate(
      change during one evaluation, so one result per field is correct and free after the
      first. */
   const fieldCache = new Map<string, Value>();
-  const readCached = (subject: string, field: string): Value => {
-    const key = `${subject}:${field}`;
+  const readCached = (subject: string, field: string, ticksAgo = 1): Value => {
+    const key = `${subject}:${ticksAgo}:${field}`;
     const hit = fieldCache.get(key);
     if (hit !== undefined) return hit;
-    const value = readField(context, subject, field);
+    const value = readField(context, subject, field, ticksAgo);
     fieldCache.set(key, value);
     return value;
   };
@@ -359,8 +465,9 @@ export function evaluate(
     switch (block.kind) {
       case "read": {
         const subject = String(config.subject ?? "mine");
+        const ticksAgo = Math.max(1, Number(config.ticksAgo ?? 1));
         for (const field of block.fields ?? []) {
-          set(field, readCached(subject, field));
+          set(field, readCached(subject, field, ticksAgo));
         }
         break;
       }
@@ -492,9 +599,15 @@ export function evaluate(
       case "path": {
         const from = asPosition(input(block.id, "from"));
         const to = asPosition(input(block.id, "to"));
-        const distance = pathDistance(context.arena, context.index, from, to);
+        const board =
+          String(config.frame ?? "now") === "history"
+            ? pathBoard(context.arena, Math.max(1, Number(config.ticksAgo ?? 1)))
+            : undefined;
+        const route = pathRoute(context.arena, context.index, from, to, board);
+        const distance = route === null ? null : route.length - 1;
         set("distance", distance ?? missingDistance(block, input));
-        set("reachable", distance !== null);
+        set("reachable", route !== null);
+        set("next", route && route.length > 1 ? route[1] : route ? to : from);
         break;
       }
 

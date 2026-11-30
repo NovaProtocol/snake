@@ -37,6 +37,30 @@ export interface ArenaState {
   done: boolean;
   result: string | null;
   rngState: number;
+  /** The last few boards, oldest first. Optional: a fresh state has none, and a program
+   *  asking for one falls back to the live board. The trainer keeps the same sixteen. */
+  history?: BoardFrame[];
+}
+
+export interface BoardFrame {
+  cells: Cell[][];
+  scores: number[];
+  tick: number;
+  /** The food at that moment, so a route can be judged against the target it aimed at. */
+  food: Cell | null;
+}
+
+export const HISTORY_DEPTH = 16;
+
+/** Snapshot the board before a tick resolves, so `history.at(-1)` is the last move's start. */
+export function recordHistory(arena: ArenaState): void {
+  const frame: BoardFrame = {
+    cells: arena.snakes.map((snake) => snake.cells.map((cell) => [cell[0], cell[1]] as Cell)),
+    scores: arena.snakes.map((snake) => snake.score),
+    tick: arena.ticks,
+    food: arena.food ? ([arena.food[0], arena.food[1]] as Cell) : null,
+  };
+  arena.history = [...(arena.history ?? []), frame].slice(-HISTORY_DEPTH);
 }
 
 function mulberry32Step(state: number): [number, number] {
@@ -164,6 +188,9 @@ export function resolveTick(
       snakes: arena.snakes,
     };
   }
+
+  // Before anything moves, so a program can ask what the board looked like one tick ago.
+  recordHistory(arena);
 
   const events: Array<Record<string, unknown>> = [];
   const pre = occupied(arena);

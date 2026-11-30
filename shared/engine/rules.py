@@ -15,6 +15,9 @@ def resolve_tick(arena: Arena, directions: list[tuple[int, int]]) -> dict:
     if arena.done:
         return {"tick": arena.ticks, "done": True, "result": arena.result}
 
+    # Before anything moves, so a program can ask what the board looked like one tick ago.
+    arena.record_history()
+
     events: list[dict] = []
     pre = arena.occupied()
     heads: dict[tuple[int, int], list[int]] = {}

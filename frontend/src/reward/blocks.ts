@@ -86,9 +86,19 @@ export const GAME_FIELDS = [
   { key: "tailReachable", label: "Can reach tail", type: "bool" as ValueType, help: "False once the snake has sealed itself into a pocket it cannot escape." },
 ];
 
+/* The same snake, a few ticks ago. The trainer keeps sixteen ticks of board state, so a
+   program can compare this tick with the one before it - which is the only way to see whether
+   a move made progress before the head itself became an obstacle. */
+export const HISTORY_FIELDS = [
+  ...SNAKE_FIELDS.filter((field) => field.key !== "foodEaten" && field.key !== "alive" && field.key !== "lastMove"),
+  { key: "food", label: "Food then", type: "position" as ValueType, help: "Where the food was at that moment. A route judged against this cannot be misled by a bite that respawned the food somewhere else." },
+  { key: "ticksAgo", label: "Ticks ago (as recorded)", type: "number" as ValueType },
+];
+
 export const SUBJECTS = [
   { key: "mine", label: "My snake", fields: SNAKE_FIELDS },
   { key: "enemy", label: "Enemy snake", fields: SNAKE_FIELDS },
+  { key: "history", label: "My snake, earlier", fields: HISTORY_FIELDS },
   { key: "board", label: "Board", fields: BOARD_FIELDS },
   { key: "game", label: "Game", fields: GAME_FIELDS },
 ] as const;
@@ -379,9 +389,27 @@ export const BLOCKS: BlockSpec[] = [
     ],
     outputs: [
       { name: "distance", type: "number", label: "steps A -> B" },
+      { name: "next", type: "position", label: "next cell on the route" },
       { name: "reachable", type: "bool", label: "a route exists" },
     ],
     settings: [
+      {
+        key: "frame",
+        label: "Walk which board",
+        type: "select",
+        options: [
+          { value: "now", label: "the board as it is" },
+          { value: "history", label: "the board N ticks ago" },
+        ],
+        default: "now",
+      },
+      {
+        key: "ticksAgo",
+        label: "Ticks ago",
+        type: "number",
+        default: 1,
+        showWhen: { key: "frame", equals: "history" },
+      },
       {
         key: "missing",
         label: "If there is no route",
