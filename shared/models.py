@@ -280,6 +280,9 @@ class TrainingJob(Base):
     # page can report what a finished run actually used.
     learning_rate: Mapped[float] = mapped_column(Float, default=0.003)
     step_every: Mapped[int] = mapped_column(Integer, default=128)
+    # How many networks play this run. 1 is a single lineage; above that the arenas are split
+    # between them and the worse half is replaced by the better half each generation.
+    population: Mapped[int] = mapped_column(Integer, default=1)
     # Queue ordering. A job is queued, then running, then finished; `cancel_requested` lets a
     # user leave the line without needing the worker's permission.
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)

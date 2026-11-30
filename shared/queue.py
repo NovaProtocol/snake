@@ -98,6 +98,7 @@ async def submit(
     mode: str = "solo",
     opponent_model_id: int | None = None,
     learning_rate: float | None = None,
+    population: int = 1,
 ) -> TrainingJob:
     """Put a job at the back of the line, or raise if this user is already in it."""
     waiting = (
@@ -136,6 +137,7 @@ async def submit(
         learning_rate=(
             learning_rate if learning_rate is not None else DEFAULT_LEARNING_RATE
         ),
+        population=max(1, population),
     )
     db.add(job)
     await db.commit()

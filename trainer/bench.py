@@ -29,8 +29,8 @@ BENCH_TICKS = 20
 # than the warm-up reports the fixed cost as if it were per-tick work.
 WARM_TICKS = 10
 # Arenas per measurement. Small enough to finish quickly, but the backward must be measured
-# at the shape the trainer actually uses or the estimate is wrong by the arena ratio: the real
-# loop runs one `_learn_life` per ARENA per window, not one per tick.
+# at the shape the trainer actually uses or the estimate is wrong by the arena ratio: a tick
+# carries one backward over every arena that acted, not one per arena.
 BENCH_BATCH = 128
 # Hard ceilings. A pass that exceeds one is reported as aborted rather than waited for.
 FORWARD_LIMIT_SECONDS = 10.0
@@ -136,7 +136,6 @@ def benchmark(
             learning_rate=3e-4,
         )
         trainer.reset()
-        window = trainer.LEARN_WINDOW
     except Exception as caught:  # noqa: BLE001
         result.reason = f"could not start: {caught}"
         return result
@@ -148,7 +147,12 @@ def benchmark(
         trainer._forward(observations)
         trainer.program.reward(trainer.arenas[0], 0, last_ate_tick=0)
         trainer.optimiser.zero_grad(set_to_none=True)
-        trainer._learn_life([(observations[0], 1, 0.1, None)] * 4)
+        trainer._learn_tick(
+            [observations[0]] * 4,
+            [1, 1, 1, 1],
+            [0.1, 0.1, 0.1, 0.1],
+            [0, 1, 2, 3],
+        )
     except Exception as caught:  # noqa: BLE001
         result.reason = f"the graph does not run: {caught}"
         return result
@@ -174,19 +178,16 @@ def benchmark(
             result.reason = f"could not run at batch {real_batch}: {caught}"
             return result
         batch = real_batch
-        window = trainer.LEARN_WINDOW
         result.batch = batch
 
     # A batch's cost has two parts that must be measured separately, because neither is
     # visible from the other:
     #
-    #   per tick  - observe, forward, softmax, sample, resolve_tick, reward, for every arena.
-    #   per window - one `_learn_life` per arena, every LEARN_WINDOW ticks.
+    #   per tick - observe, forward, softmax, sample, resolve_tick, reward, backward, step.
     #
-    # Timing the first N ticks alone measures no backward at all: at LEARN_WINDOW 128, twenty
-    # ticks close no window, so a graph with a catastrophic backward would pass. Timing a full
-    # life instead takes ten minutes. So measure the two parts and add them, which is also the
-    # only decomposition that tells the caller *where* the time went.
+    # Every tick applies its own gradient now (one step per unit tick), so a timed tick is
+    # already the whole cost and there is no second part to add. The separate backward
+    # measurement below is reported but not summed: it describes the split, not the total.
     # Warm the measured path, not merely the graph. The first ticks pay for kernel
     # compilation and allocator growth, and a short run spreads that fixed cost over too few
     # ticks: 3 ticks reported 537 ms each, 20 reported 200, and the true steady state was ~280.
@@ -201,7 +202,6 @@ def benchmark(
         return result
 
     trainer.reset()
-    window = trainer.LEARN_WINDOW
 
     start = time.perf_counter()
     try:
@@ -221,32 +221,36 @@ def benchmark(
     measured = loop_ticks
     sim_per_tick = sim_elapsed / loop_ticks
 
-    # One window's backward, at the shape the loop uses: `window` rows per arena.
+    # One tick's backward, at the shape the loop uses: every arena that acted.
     observations = [trainer._observe(slot) for slot in range(batch)]
-    rows = [(observations[index % batch], 1, 0.1, None) for index in range(window)]
+    chosen = [1] * batch
+    rewards = [0.1] * batch
+    acting = list(range(batch))
     trainer.optimiser.zero_grad(set_to_none=True)
-    trainer._learn_life(rows)
+    trainer._learn_tick(observations, chosen, rewards, acting)
+    if trainer._pending:
+        trainer._apply_gradient()
 
     start = time.perf_counter()
     trainer.optimiser.zero_grad(set_to_none=True)
-    trainer._learn_life(rows)
+    trainer._learn_tick(observations, chosen, rewards, acting)
+    if trainer._pending:
+        trainer._apply_gradient()
     learn_elapsed = time.perf_counter() - start
     if learn_elapsed > BACKWARD_LIMIT_SECONDS:
         result.reason = (
-            f"one window's backward took {learn_elapsed:.1f}s for {window} rows, "
+            f"one tick's backward took {learn_elapsed:.1f}s for {batch} rows, "
             f"over the {BACKWARD_LIMIT_SECONDS:.0f}s limit"
         )
         return result
 
-    # Every arena closes a window once per `window` ticks, so a tick carries `batch/window`
-    # learn calls on average - not one.
-    learn_per_tick = learn_elapsed * max(1, batch // window)
-
     result.observe_ms = sim_per_tick * 1000
-    result.backward_ms = learn_per_tick * 1000
+    result.backward_ms = learn_elapsed * 1000
     result.forward_ms = 0.0
     result.reward_ms = 0.0
-    result.total_ms = (sim_per_tick + learn_per_tick) * 1000
+    # The timed tick already contains the backward, so the total is the tick. Adding the
+    # probe on top would count the update twice and halve the reported throughput.
+    result.total_ms = sim_per_tick * 1000
 
     if result.total_ms <= 0:
         result.reason = "the measurement came out as zero, which cannot be right"

@@ -93,6 +93,33 @@ class BatchedTrainer:
     # 6.02 and 386 in 119s. 1e-3 is faster than the old 3e-3 *and* slower to move the weights.
     DEFAULT_LEARNING_RATE = 1e-3
 
+    # Adam moves every weight by about the rate per step, whatever the gradient's size, so
+    # what a run does to its weights is (steps) x (rate) - not (batches) x (rate). Steps per
+    # batch is the number of unit ticks the batch ran, and that grows with the arena count
+    # because a batch ends when its slowest arena dies: ~200 at 128 arenas, ~500 at 1024.
+    #
+    # Measured: 2,000 steps at 1e-3 took the L1 norm 3112 -> 6725 and the curve was still
+    # climbing; 6,500 steps at 1e-3 took it to 64,071 and the curve fell apart after batch 5.
+    # Two units of displacement is therefore about all a run can absorb. `rate_for_run` turns
+    # that into a rate for the run that was actually queued.
+    DISPLACEMENT_BUDGET = 2.0
+    # Bounds. A rate outside these either cannot move the weights or re-randomises them.
+    MIN_RATE = 1e-5
+    MAX_RATE = 3e-3
+
+    @classmethod
+    def rate_for_run(cls, batches: int, steps_per_batch: int) -> float:
+        """The learning rate for a run of `batches`, given how many steps a batch takes.
+
+        A step is one unit tick, so `batches * steps_per_batch` is what the run will do to the
+        weights, and the agent's displacement is that multiplied by the rate. Solving for the
+        budget instead of guessing per batch is what makes two runs of different lengths
+        comparable: 20 batches of 1024 arenas (about 10,000 steps) gets 2e-4, 10 batches of
+        128 (about 2,000 steps) gets 1e-3.
+        """
+        steps = max(1, int(batches) * max(1, int(steps_per_batch)))
+        return min(cls.MAX_RATE, max(cls.MIN_RATE, cls.DISPLACEMENT_BUDGET / steps))
+
     # Unit ticks between optimiser steps. A unit tick is one pass of the batch loop: every
     # live arena moves once and one gradient covers all of them.
     #
@@ -151,6 +178,7 @@ class BatchedTrainer:
         self.should_stop = should_stop or (lambda: False)
 
         self.program = ProgramRunner(program)
+        self.learning_rate = learning_rate
         self.optimiser = torch.optim.Adam(module.parameters(), lr=learning_rate)
         # How many times the optimiser has stepped. Reported per batch so a run that is
         # accumulating but never updating is visible rather than inferred.
@@ -455,6 +483,16 @@ class BatchedTrainer:
         self._pending += 1
         if self._pending >= self.UPDATES_EVERY:
             self._apply_gradient()
+
+    def set_rate(self, rate: float) -> None:
+        """Change the learning rate mid-run.
+
+        Adam's step size does not depend on the gradient's magnitude, so a rate set after the
+        first batch takes effect immediately and there is no momentum keyed to the old one.
+        """
+        self.learning_rate = rate
+        for group in self.optimiser.param_groups:
+            group["lr"] = rate
 
     def _apply_gradient(self) -> None:
         """Step the optimiser on what the window accumulated.

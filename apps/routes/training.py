@@ -48,6 +48,9 @@ class TrainSubmit(BaseModel):
     # public endpoint is a way to make one job unusable, and a value that kills learning
     # is indistinguishable from a broken trainer to whoever ran it.
     learning_rate: float = Field(default=1e-3, gt=0, le=0.1)
+    # Networks competing in the population. Each gets an equal share of `batch_size`, so the
+    # cost per tick does not change; above 1 the worse half is replaced each generation.
+    population: int = Field(default=1, ge=1, le=32)
 
 
 @router.get("/jobs")
@@ -124,6 +127,7 @@ async def queue_training(
             mode=payload.mode,
             opponent_model_id=payload.opponent_model_id,
             learning_rate=payload.learning_rate,
+            population=payload.population,
         )
     except ValueError as caught:
         raise HTTPException(status_code=409, detail=str(caught)) from caught

@@ -27,6 +27,7 @@ from shared.models import ModelGraph, ModelVersion, TrainingJob, utcnow
 from shared.queue import append_console, append_history, finish
 from shared.series import append_point
 from trainer.batched import BatchStats, BatchedTrainer
+from trainer.population import PopulationTrainer
 from trainer.export import save_state, write_weight_mirror
 from trainer.to_torch import build
 from trainer.worker import model_dir
@@ -107,6 +108,11 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     per_slot = 2 if job.mode == "versus" else 1
     batch = max(1, job.batch_size // per_slot)
 
+    # Same graph, same seed, same starting weights whenever the job names the same seed. A
+    # reset that starts from a different random init every time makes two runs incomparable:
+    # the difference between them is then the dice, not the change.
+    torch.manual_seed(job.id)
+
     module, _ids, _names = build(definition, width, height)
     # The same path the compile step uses, so a run continues from the state that was
     # compiled and the next compile picks up what this run learned.
@@ -145,26 +151,35 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     live: dict = {}
 
     started = time.perf_counter()
-    append_console(
-        job,
-        f"starting job {job.id}: {job.batches} batches of {job.batch_size} "
-        f"{'snakes (' + str(batch) + ' arenas)' if per_slot == 2 else 'arenas'}, "
-        f"{loaded['restored']} tensors restored",
-    )
     await db.commit()
 
-    trainer = BatchedTrainer(
-        module,
+    population = max(1, int(job.population or 1))
+    shared = dict(
         program=job.program or {},
         width=width,
         height=height,
         batch=batch,
-        mode=job.mode,
         learning_rate=job.learning_rate or BatchedTrainer.DEFAULT_LEARNING_RATE,
         should_stop=lambda: cancel_flag[0],
         on_progress=lambda snapshot: live.update(snapshot),
     )
+    if population > 1:
+        trainer: BatchedTrainer | PopulationTrainer = PopulationTrainer(
+            module, population=population, seed=job.id, **shared
+        )
+    else:
+        trainer = BatchedTrainer(module, mode=job.mode, seed=job.id, **shared)
     trainer.reset()
+
+    rate = trainer.learning_rate if isinstance(trainer, BatchedTrainer) else trainer.step_rate
+    append_console(
+        job,
+        f"starting job {job.id}: {job.batches} batches of {job.batch_size} "
+        f"{'snakes (' + str(batch) + ' arenas)' if per_slot == 2 else 'arenas'}, "
+        f"{loaded['restored']} tensors restored, rate {rate:.2e}"
+        + (f", population {population} x {trainer.share} arenas" if population > 1 else ""),
+    )
+    await db.commit()
 
     for index in range(job.batches_done, job.batches):
         await db.refresh(job)
@@ -216,6 +231,27 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             raise outcome["error"]
         stats = outcome.get("stats") or BatchStats()
         total_ticks += stats.ticks
+
+        # The rate is chosen once, from what the first batch actually cost.
+        #
+        # A step is a unit tick and Adam moves each weight by about the rate per step, so the
+        # displacement a run applies is steps x rate. Steps per batch is the unit ticks the
+        # batch ran, which depends on the arena count and on how long the snakes live - not on
+        # anything known when the job is queued. So batch one is played at the queued rate,
+        # says how many steps a batch is, and the rate for the rest of the run follows.
+        if index == 0 and job.batches > 1:
+            steps_per_batch = max(1, round(stats.ticks / max(1, batch)))
+            chosen_rate = BatchedTrainer.rate_for_run(
+                job.batches - job.batches_done, steps_per_batch
+            )
+            if hasattr(trainer, "set_rate"):
+                trainer.set_rate(chosen_rate)
+            append_console(
+                job,
+                f"rate for the rest of the run: {chosen_rate:.2e} "
+                f"({job.batches - job.batches_done} batches x ~{steps_per_batch} steps "
+                f"at a {BatchedTrainer.DISPLACEMENT_BUDGET:.0f}-unit displacement budget)",
+            )
 
         # Two kinds of stop, and the difference is what happens to this batch.
         #
