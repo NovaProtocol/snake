@@ -370,3 +370,41 @@ def test_a_batch_reports_what_the_optimiser_did():
     assert stats.weight_delta > 0.0, "the weights did not move"
     assert stats.adv_std > 0.0
     assert stats.entropy > 0.0
+
+
+def test_a_committed_policy_gets_more_entropy_pressure():
+    """Entropy 0.00 is a policy that cannot recover.
+
+    A live open-ended run finished at entropy 0.00 - a hard argmax per state - and sat at 0.2
+    food a life for two thousand batches while the weights moved by 5-20 a batch. Whatever the
+    rate, a deterministic policy cannot try the move that would fix it, so the entropy weight
+    is multiplied while the policy is that committed and released when it explores again.
+    """
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.batched import BatchedTrainer
+    from trainer.to_torch import build
+
+    program = {
+        "version": 1,
+        "ops": [
+            {"out": "ate", "kind": "read", "args": [], "config": {"subject": "game", "field": "ate"}},
+            {"out": "one", "kind": "constant", "args": [], "config": {"value": 1}},
+            {"out": "zero", "kind": "constant", "args": [], "config": {"value": 0}},
+            {"out": "pay", "kind": "if", "args": ["ate", "one", "zero"], "config": {}},
+        ],
+        "reward": "pay",
+    }
+
+    torch.manual_seed(0)
+    module, _ids, _names = build(simple_hidden(10, 10), 10, 10)
+    trainer = BatchedTrainer(module, program=program, width=10, height=10, batch=8)
+    assert trainer.entropy_boost == 1.0
+
+    observed = []
+    for _ in range(4):
+        trainer.train_batch()
+        observed.append(trainer.entropy_boost)
+    assert observed, "no batch ran"
+    assert all(1.0 <= boost <= BatchedTrainer.ENTROPY_BOOST_MAX for boost in observed), observed

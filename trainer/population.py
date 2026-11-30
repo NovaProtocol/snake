@@ -131,6 +131,23 @@ class PopulationTrainer:
         for trainer in self.trainers:
             trainer.set_rate(rate)
 
+    def restore(self, state: dict) -> None:
+        """Put every network back to a saved state, and reset their optimisers.
+
+        A population cannot be restored one network at a time: the copies exist to be compared,
+        and leaving three of them in a collapsed state while one holds the best weights would
+        have the cull compare a good policy against three broken ones, and it only keeps the
+        half with the better food - so the broken ones would be replaced by the good one
+        eventually but the generation in between would train four different policies at once.
+        Everyone goes back, and Adam's moments go with them (they describe the weights they
+        were built on).
+        """
+        for index, own in enumerate(self.modules):
+            own.load_state_dict(state)
+            self.trainers[index].optimiser = torch.optim.Adam(
+                own.parameters(), lr=self.trainers[index].learning_rate
+            )
+
     def set_progress(self, progress: float) -> None:
         """The entropy anneal is a schedule, so it is a property of the run, not of a network."""
         for trainer in self.trainers:
@@ -187,6 +204,7 @@ class PopulationTrainer:
             combined.displacement = max(combined.displacement, stats.displacement)
             combined.weight_delta = max(combined.weight_delta, stats.weight_delta)
             combined.grad_norm = max(combined.grad_norm, stats.grad_norm)
+            combined.entropy_boost = max(combined.entropy_boost, stats.entropy_boost)
         if per_network:
             count = len(per_network)
             combined.adv_std = sum(stats.adv_std for stats in per_network) / count

@@ -181,7 +181,10 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # A generation is four batches, or fewer when the run is short: a two-batch run with
         # a four-batch generation would never cull and would be a single lineage with extra
         # memory.
-        cull_every = max(1, min(4, job.batches // 2))
+        # Four batches a generation, or the run length when it is shorter. An open-ended run
+        # has no length, and `0 // 2` asked for a cull every batch - on sixteen arenas a
+        # network, that is selecting noise, and the population churned instead of learning.
+        cull_every = 4 if int(job.batches or 0) <= 0 else max(1, min(4, job.batches // 2))
         trainer: BatchedTrainer | PopulationTrainer = PopulationTrainer(
             module, population=population, seed=job.id, cull_every=cull_every, **shared
         )
@@ -285,6 +288,23 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         stats = outcome.get("stats") or BatchStats()
         total_ticks += stats.ticks
 
+        # The best checkpoint, taken from the policy the trainer actually holds - for a
+        # population that is the best copy, not the lineage that happens to be in `module`.
+        #
+        # This was described in the publish block for a while and never assigned, so
+        # `best_state` was None for every run: nothing could be restored, and the summary
+        # reported `best_food_per_arena: -1.0`. A run that collapsed had no way back, which is
+        # exactly what happened to the first open-ended one - a best of 12.9 food a life, then
+        # two thousand batches at 0.2.
+        food_per_life = stats.food / max(1, stats.episodes)
+        if food_per_life > best_score:
+            best_score = food_per_life
+            best_length = stats.mean_length
+            best_state = {
+                name: value.detach().clone()
+                for name, value in trainer.module.state_dict().items()
+            }
+
         # The rate follows what the run is actually costing, every batch.
         #
         # A step is a unit tick and Adam moves each weight by about the rate per step, so the
@@ -300,22 +320,34 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             # No length to divide a budget by, so the curve decides. The measurement is food a
             # life, which is the one number that means the same thing at every stage and is
             # what the population selects on - length pays for circling.
-            food_per_life = stats.food / max(1, stats.episodes)
             decision = controller.observe(food_per_life)
             trainer.set_rate(decision.rate)
-            # An open-ended run is refined in place rather than annealed to a fixed end, so the
-            # entropy weight sits at its floor once the policy has committed to something.
-            trainer.set_progress(1.0)
+            # No end to anneal towards, so the entropy weight stays at its start. Driving it to
+            # the floor is what let a live run's policy become a hard argmax - entropy 0.00 -
+            # after which it could not try anything and sat at 0.2 food a life.
+            trainer.set_progress(0.0)
             append_console(
                 job,
                 f"rate {decision.rate:.2e} {decision.action} "
                 f"({food_per_life:.2f} food a life): {decision.why}",
             )
-            if decision.restore and best_state is not None and population == 1:
-                # Only a single lineage can be put back exactly: a population holds copies, and
-                # reloading one network's weights into the best copy would mix two policies.
-                module.load_state_dict(best_state)
-                append_console(job, "reloaded the best weights kept so far")
+            if decision.restore:
+                if best_state is None:
+                    append_console(job, "no better weights were kept; nothing to restore")
+                else:
+                    # A population goes back whole: every copy, at its own optimiser state.
+                    # Restoring one network of four would train a mix of the best policy and
+                    # three collapsed ones.
+                    if isinstance(trainer, PopulationTrainer):
+                        trainer.restore(best_state)
+                        module.load_state_dict(best_state)
+                    else:
+                        module.load_state_dict(best_state)
+                    append_console(
+                        job,
+                        f"restored the best weights: {best_score:.2f} food a life, "
+                        f"length {best_length:.1f}",
+                    )
         else:
             # Against the whole plan, not what is left. Using the remainder was backwards: as
             # a run neared its end the remaining count fell, the allowance per batch rose, and
@@ -432,7 +464,8 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             f"max {stats.max_length}, {stats.episodes} episodes ended, "
             f"{instance_tps:.2f} tps/snake, {batch_seconds:.0f}s, "
             f"adv {stats.adv_std:.3f} ent {stats.entropy:.2f} "
-            f"|dw| {stats.weight_delta:.2f} disp {stats.displacement:.2f}",
+            f"|dw| {stats.weight_delta:.2f} disp {stats.displacement:.2f}"
+            + (f" boost x{stats.entropy_boost:.0f}" if stats.entropy_boost > 1.0 else ""),
         )
         # The same line goes to the model's permanent log, which outlives the job. The job's
         # console is bounded at 200 lines and dies with the row; a run of five hundred batches

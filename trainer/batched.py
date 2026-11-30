@@ -60,6 +60,8 @@ class BatchStats:
     weight_delta: float = 0.0
     steps: int = 0
     displacement: float = 0.0
+    # How much the entropy weight was multiplied this batch (1.0 = no correction).
+    entropy_boost: float = 1.0
 
     @property
     def mean_length(self) -> float:
@@ -162,6 +164,16 @@ class BatchedTrainer:
     # towards uniform - the opposite of learning.
     ENTROPY_START = 0.01
     ENTROPY_END = 0.001
+
+    # The policy's own entropy, below which it has committed to one action per state.
+    #
+    # A run stopped at 0.00 on a live job: the policy was a hard argmax, every batch moved the
+    # weights by 5-20, and the score sat at 0.2 food a life for two thousand batches with no
+    # way back - a deterministic policy cannot try the thing that would fix it. The weight
+    # below is multiplied up to `ENTROPY_BOOST_MAX` while the policy is this committed, and
+    # decays back to one as soon as it explores again.
+    ENTROPY_FLOOR = 0.15
+    ENTROPY_BOOST_MAX = 8.0
 
     @classmethod
     def rate_for_run(cls, batches: int, steps_per_batch: int) -> float:
@@ -288,6 +300,8 @@ class BatchedTrainer:
         # nothing about the scale, a few hundred ticks do.
         self.adv_std = 0.1
         self._progress = 0.0
+        # Multiplies the entropy weight while the policy is over-committed (see ENTROPY_FLOOR).
+        self.entropy_boost = 1.0
         # Per-batch accumulators for the diagnostics in `BatchStats`.
         self._adv_sum = 0.0
         self._entropy_sum = 0.0
@@ -501,6 +515,16 @@ class BatchedTrainer:
             self._apply_gradient()
 
         # What the optimiser did with the batch, for the log line and the history.
+        # A policy that has stopped exploring cannot recover by itself, whatever the rate, so
+        # the entropy weight is raised while it is this committed and released when it is not.
+        if self._learning_ticks:
+            mean_entropy = stats.entropy if stats.entropy else self._entropy_sum / self._learning_ticks
+            if mean_entropy < self.ENTROPY_FLOOR:
+                self.entropy_boost = min(self.ENTROPY_BOOST_MAX, self.entropy_boost * 2.0)
+            else:
+                self.entropy_boost = max(1.0, self.entropy_boost * 0.5)
+        stats.entropy_boost = self.entropy_boost
+
         stats.steps = self.steps - steps_before
         stats.displacement = stats.steps * self.learning_rate
         stats.grad_norm = self._grad_max
@@ -627,7 +651,8 @@ class BatchedTrainer:
         # Divided by the window so the accumulated gradient is the mean of the ticks in it, not
         # a sum that grows with the window length.
         loss = (
-            -(picked * advantage).mean() - self.entropy_beta * entropy
+            -(picked * advantage).mean()
+            - self.entropy_beta * self.entropy_boost * entropy
         ) / self.UPDATES_EVERY
         loss.backward()
 

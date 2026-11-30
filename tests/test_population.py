@@ -224,3 +224,45 @@ def test_the_progress_callback_binds_its_dict_instead_of_closing_over_the_name()
         if line.strip().startswith("live =") or line.strip().startswith("live:")
     ]
     assert bindings == ["live: dict = {}"], bindings
+
+
+def test_restore_puts_every_copy_back_and_resets_their_optimisers():
+    """A population goes back whole, or the next generation compares a good policy with three
+    collapsed ones. The first open-ended run had a best of 12.9 food a life and finished at
+    0.2 with nothing restored, because the restore path never had weights to restore."""
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.population import PopulationTrainer
+    from trainer.to_torch import build
+
+    program = {
+        "version": 1,
+        "ops": [
+            {"out": "ate", "kind": "read", "args": [], "config": {"subject": "game", "field": "ate"}},
+            {"out": "one", "kind": "constant", "args": [], "config": {"value": 1}},
+            {"out": "zero", "kind": "constant", "args": [], "config": {"value": 0}},
+            {"out": "pay", "kind": "if", "args": ["ate", "one", "zero"], "config": {}},
+        ],
+        "reward": "pay",
+    }
+
+    torch.manual_seed(0)
+    module, _ids, _names = build(simple_hidden(10, 10), 10, 10)
+    trainer = PopulationTrainer(
+        module, program=program, width=10, height=10, batch=8, population=4, cull_every=4
+    )
+    saved = {name: value.detach().clone() for name, value in trainer.modules[0].state_dict().items()}
+
+    # Send every copy somewhere else, then put them back.
+    for own in trainer.modules:
+        for parameter in own.parameters():
+            with torch.no_grad():
+                parameter.add_(1.0)
+    trainer.restore(saved)
+
+    for own in trainer.modules:
+        for name, value in own.state_dict().items():
+            assert torch.equal(value, saved[name]), f"{name} was not restored"
+    for own in trainer.trainers:
+        assert own.optimiser.state_dict()["state"] == {}, "a reset optimiser has no moments"
