@@ -24,9 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from shared.artifacts import state_path_for
 from shared.config import get_config
 from shared.models import ModelGraph, ModelVersion, TrainingJob, utcnow
-from shared.queue import append_console, append_history, finish
+from shared.queue import append_console, append_history, append_model_log, finish
 from shared.series import append_point
 from trainer.batched import BatchStats, BatchedTrainer
+from trainer.controller import RateController
 from trainer.population import PopulationTrainer
 from trainer.export import save_state, write_weight_mirror
 from trainer.to_torch import build
@@ -175,6 +176,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # with "'NoneType' object has no attribute 'update'" on its first batch.
         on_progress=lambda snapshot, _live=live: _live.update(snapshot),
     )
+    cull_every = 1
     if population > 1:
         # A generation is four batches, or fewer when the run is short: a two-batch run with
         # a four-batch generation would never cull and would be a single lineage with extra
@@ -193,9 +195,24 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         trainer.set_rate(BatchedTrainer.RESUME_MAX_RATE)
 
     rate = trainer.learning_rate if isinstance(trainer, BatchedTrainer) else trainer.step_rate
+    # An open-ended run has no length to divide a budget by, so it is steered by the curve
+    # instead: the controller raises the rate while batches keep beating the best, and cuts it
+    # when they do not. A finite run keeps the planned schedule, which is the cheaper rule when
+    # the number of steps is known in advance.
+    open_ended = int(job.batches or 0) <= 0
+    controller = RateController(
+        min_rate=BatchedTrainer.MIN_RATE, max_rate=BatchedTrainer.MAX_RATE
+    )
+    if open_ended:
+        start_rate = (
+            BatchedTrainer.RESUME_MAX_RATE if loaded["restored"] > 0 else BatchedTrainer.MAX_RATE
+        )
+        rate = controller.start(start_rate)
+        trainer.set_rate(rate)
     append_console(
         job,
-        f"starting job {job.id}: {job.batches} batches of {job.batch_size} "
+        f"starting job {job.id}: "
+        f"{'open-ended' if open_ended else str(job.batches) + ' batches'} of {job.batch_size} "
         f"{'snakes (' + str(batch) + ' arenas)' if per_slot == 2 else 'arenas'}, "
         f"{loaded['restored']} tensors restored, rate {rate:.2e}"
         + (
@@ -205,9 +222,19 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             else ""
         ),
     )
+    await append_model_log(
+        db,
+        job.model_id,
+        f"job {job.id} starting: "
+        f"{'open-ended' if open_ended else str(job.batches) + ' batches'} of {job.batch_size}, "
+        f"{loaded['restored']} tensors restored, rate {rate:.2e}",
+        job_id=job.id,
+        source="job",
+    )
     await db.commit()
 
-    for index in range(job.batches_done, job.batches):
+    index = job.batches_done
+    while open_ended or index < job.batches:
         await db.refresh(job)
         cancel_flag[0] = bool(job.cancel_requested or job.force_stop)
 
@@ -269,23 +296,47 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # the run inside the same displacement budget, which is a cooling schedule with a
         # measured reason rather than a guessed one.
         steps_per_batch = max(1, round(stats.ticks / max(1, batch)))
-        # Against the whole plan, not what is left. Using the remainder was backwards: as a run
-        # neared its end the remaining count fell, the allowance per batch rose, and the rate
-        # climbed exactly when the policy was most refined - job 94 went 9.71e-4 -> 1.00e-3
-        # between batches 1 and 2 and kept losing ground.
-        planned = BatchedTrainer.rate_for_run(job.batches, steps_per_batch)
-        progress = min(1.0, job.batches_done / max(1, job.batches))
-        chosen_rate = BatchedTrainer.rate_for_job(
-            job.batches, steps_per_batch, progress, loaded["restored"]
-        )
-        if abs(chosen_rate - trainer.learning_rate) > 1e-7:
-            trainer.set_rate(chosen_rate)
+        if open_ended:
+            # No length to divide a budget by, so the curve decides. The measurement is food a
+            # life, which is the one number that means the same thing at every stage and is
+            # what the population selects on - length pays for circling.
+            food_per_life = stats.food / max(1, stats.episodes)
+            decision = controller.observe(food_per_life)
+            trainer.set_rate(decision.rate)
+            # An open-ended run is refined in place rather than annealed to a fixed end, so the
+            # entropy weight sits at its floor once the policy has committed to something.
+            trainer.set_progress(1.0)
             append_console(
                 job,
-                f"rate -> {chosen_rate:.2e} at {progress * 100:.0f}% of the run "
-                f"({planned:.2e} planned from ~{steps_per_batch} steps a batch, "
-                f"halved by the end)",
+                f"rate {decision.rate:.2e} {decision.action} "
+                f"({food_per_life:.2f} food a life): {decision.why}",
             )
+            if decision.restore and best_state is not None and population == 1:
+                # Only a single lineage can be put back exactly: a population holds copies, and
+                # reloading one network's weights into the best copy would mix two policies.
+                module.load_state_dict(best_state)
+                append_console(job, "reloaded the best weights kept so far")
+        else:
+            # Against the whole plan, not what is left. Using the remainder was backwards: as
+            # a run neared its end the remaining count fell, the allowance per batch rose, and
+            # the rate climbed exactly when the policy was most refined - job 94 went 9.71e-4
+            # -> 1.00e-3 between batches 1 and 2 and kept losing ground.
+            planned = BatchedTrainer.rate_for_run(job.batches, steps_per_batch)
+            progress = min(1.0, job.batches_done / max(1, job.batches))
+            chosen_rate = BatchedTrainer.rate_for_job(
+                job.batches, steps_per_batch, progress, loaded["restored"], job.batches_done
+            )
+            # The entropy weight anneals with the run, so it stops being the only term with a
+            # gradient once the advantage gets small.
+            trainer.set_progress(progress)
+            if abs(chosen_rate - trainer.learning_rate) > 1e-7:
+                trainer.set_rate(chosen_rate)
+                append_console(
+                    job,
+                    f"rate -> {chosen_rate:.2e} at {progress * 100:.0f}% of the run "
+                    f"({planned:.2e} planned from ~{steps_per_batch} steps a batch, "
+                    f"halved by the end)",
+                )
 
         # Two kinds of stop, and the difference is what happens to this batch.
         #
@@ -356,14 +407,44 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 "food": stats.food,
                 "seconds_per_batch": round(batch_seconds, 2),
                 "tps_per_instance": round(instance_tps, 2),
+                # What the optimiser did, so a flat curve can be read instead of guessed.
+                "adv_std": round(stats.adv_std, 4),
+                "entropy": round(stats.entropy, 4),
+                "value_loss": round(stats.value_loss, 5),
+                "grad_norm": round(stats.grad_norm, 4),
+                "weight_delta": round(stats.weight_delta, 4),
+                "steps": stats.steps,
+                "displacement": round(stats.displacement, 4),
             },
+        )
+        current_rate = (
+            trainer.learning_rate if isinstance(trainer, BatchedTrainer) else trainer.step_rate
+        )
+        where = (
+            f"batch {job.batches_done} (open-ended)"
+            if open_ended
+            else f"batch {job.batches_done} of {job.batches}"
         )
         append_console(
             job,
-            f"batch {job.batches_done} of {job.batches}: "
+            f"{where}: "
             f"length min {stats.min_length} avg {stats.mean_length:.1f} "
             f"max {stats.max_length}, {stats.episodes} episodes ended, "
-            f"{instance_tps:.2f} tps/snake, {batch_seconds:.0f}s",
+            f"{instance_tps:.2f} tps/snake, {batch_seconds:.0f}s, "
+            f"adv {stats.adv_std:.3f} ent {stats.entropy:.2f} "
+            f"|dw| {stats.weight_delta:.2f} disp {stats.displacement:.2f}",
+        )
+        # The same line goes to the model's permanent log, which outlives the job. The job's
+        # console is bounded at 200 lines and dies with the row; a run of five hundred batches
+        # would otherwise leave no record of its first four hundred.
+        await append_model_log(
+            db,
+            job.model_id,
+            f"job {job.id} {where}: "
+            f"len {stats.min_length}/{stats.mean_length:.1f}/{stats.max_length} "
+            f"food {stats.food} adv {stats.adv_std:.3f} ent {stats.entropy:.2f} "
+            f"|dw| {stats.weight_delta:.2f} disp {stats.displacement:.2f} rate {current_rate:.2e}",
+            job_id=job.id,
         )
 
         # Publish the weights after every batch, not only at the end.
@@ -420,6 +501,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             version.metrics = metrics
 
         await db.commit()
+        index += 1
 
     # The end of the run publishes its best batch, not its last one.
     if best_state is not None:

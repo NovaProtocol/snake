@@ -6,6 +6,7 @@ import { Board, laneHue } from "../components/Board";
 import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
 import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ServerTraining } from "../components/ServerTraining";
+import { ModelLog } from "../components/ModelLog";
 import { useTrainingQueue } from "../components/useTrainingQueue";
 import type { PreviewResult } from "../train/preview";
 import { playEpisodesAsync, previewSeeds } from "../train/preview";
@@ -532,6 +533,8 @@ export function Train() {
           previewBusy={previewBusy}
         />
       ) : null}
+
+      <ModelLog modelId={modelId} live={training.job?.status === "running"} />
 
       <div className="grid grid--two" style={{ display: where === "server" ? "none" : undefined }}>
         <section className="panel">

@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 from datetime import datetime
 
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # no torch and a boundary test enforces that. A test asserts these stay in step.
 DEFAULT_LEARNING_RATE = 1e-3
 
-from shared.models import TrainingJob, User, utcnow
+from shared.models import ModelLog, TrainingJob, User, utcnow
 
 # Two runs at 1024 environments each is about all four cores can hold before they start
 # competing. Four was measured to be slower per job with no gain in throughput.
@@ -326,3 +327,40 @@ def append_history(job: TrainingJob, point: dict) -> None:
     points.append(point)
     metrics["history"] = points[-400:]
     job.metrics = metrics
+
+
+# How many lines one model keeps. At a batch a minute a run of a week is ~10,000 lines, so this
+# is a few runs' worth: enough to see what happened, small enough that a model's log is not a
+# second database. Trimmed on write rather than on read, so the table cannot grow unbounded.
+MODEL_LOG_KEEP = 4000
+
+
+async def append_model_log(
+    db: AsyncSession,
+    model_id: int,
+    line: str,
+    *,
+    job_id: int | None = None,
+    source: str = "trainer",
+) -> None:
+    """Write one line to the model's permanent log.
+
+    Committed by the caller, which is already committing the job row - a log that committed
+    separately would be a second write per batch for no gain.
+    """
+    db.add(ModelLog(model_id=model_id, job_id=job_id, at=utcnow(), source=source, line=line))
+    await db.flush()
+
+    newest = (
+        await db.execute(
+            select(func.max(ModelLog.id)).where(ModelLog.model_id == model_id)
+        )
+    ).scalar_one_or_none()
+    if newest is not None:
+        # `id` is global, so the cutoff trims a little early for a model whose log is sparse.
+        # Early is safe: trimming less is the only failure mode, and it is invisible.
+        await db.execute(
+            sql_delete(ModelLog).where(
+                ModelLog.model_id == model_id, ModelLog.id <= newest - MODEL_LOG_KEEP
+            )
+        )

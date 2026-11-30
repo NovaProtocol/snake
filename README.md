@@ -93,10 +93,11 @@ seed, so neither side wins on spawn luck.
 
 ## Training
 
-Client-side. The browser downloads the model's weights, runs REINFORCE on jax-js, and
-uploads the result. The server does not train and has no training queue: `POST
-/api/training/jobs` no longer exists. Solo or versus, against its own live model, a chosen
-live model, or a random one, reading the owner's reward settings:
+Two places, sharing one weight format. The browser downloads the model's weights, runs
+REINFORCE on jax-js, and uploads the result; the server trains the same weights in batches of
+arenas behind a queue, so a run can start in the browser, continue on the server, and go back.
+Solo or versus, against its own live model, a chosen live model, or a random one, reading the
+owner's reward settings:
 
 | Setting | Meaning |
 |---|---|
@@ -106,6 +107,27 @@ live model, or a random one, reading the owner's reward settings:
 | `space` | bonus for keeping reachable space |
 | `win` | bonus for filling the board |
 | `max_steps_without_food` | episode cap without progress |
+
+### Server training
+
+`POST /api/models/{id}/queue` puts a run in the queue: `batches` of `batch_size` arenas, the
+compiled reward program, and a population size. One job per user, two running at a time, in
+arrival order; a job can be cancelled at any point without losing the batches already learned.
+
+`batches: 0` means **open-ended**. There is no end date to divide a learning-rate budget by, so
+the rate is steered by the curve instead (`trainer/controller.py`): food a life is smoothed
+against its own batch-to-batch noise, the rate is raised while batches keep beating the best,
+halved when a batch falls past that noise, and the best weights are reloaded after two drops in
+a row. Every decision and the number behind it go to the log.
+
+Each batch reports what the optimiser did, not only what the policy scored - `adv` (advantage
+spread), `ent` (entropy), `|dw|` (how far the weights moved), `disp` (steps x rate, the run's
+accumulated displacement). A flat curve with `adv` near zero is a signal problem; a flat curve
+with `disp` near zero is a rate problem; the two look identical on a chart of length alone.
+
+Every batch also appends a line to the **model's permanent log** (`model_logs`), which survives
+jobs and is cleared only when the weights are reset. `GET /api/models/{id}/log?after=<id>`
+pages it oldest first; the Train page shows it under the server panel.
 
 ### Reward programs
 

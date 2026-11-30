@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -345,6 +346,12 @@ async def reset_weights(
         metrics.pop("series", None)
         metrics.pop("client_training", None)
         version.metrics = metrics
-        await db.commit()
+
+    # The log described those same weights: a record that says "reached length 40" against a
+    # fresh initialisation is worse than no record, because it is true of nothing.
+    from shared.models import ModelLog
+
+    await db.execute(sql_delete(ModelLog).where(ModelLog.model_id == model.id))
+    await db.commit()
 
     return {"ok": True, "removed": removed, "message": "weights reset to a fresh start"}

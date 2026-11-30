@@ -131,6 +131,11 @@ class PopulationTrainer:
         for trainer in self.trainers:
             trainer.set_rate(rate)
 
+    def set_progress(self, progress: float) -> None:
+        """The entropy anneal is a schedule, so it is a property of the run, not of a network."""
+        for trainer in self.trainers:
+            trainer.set_progress(progress)
+
     @property
     def steps(self) -> int:
         return sum(trainer.steps for trainer in self.trainers)
@@ -176,6 +181,17 @@ class PopulationTrainer:
             combined.food += stats.food
             combined.rewards += stats.rewards
             combined.lengths.extend(stats.lengths)
+            combined.steps += stats.steps
+            # One rate for the population, so the largest displacement is the one that moved
+            # furthest; summing them would double-count the same schedule.
+            combined.displacement = max(combined.displacement, stats.displacement)
+            combined.weight_delta = max(combined.weight_delta, stats.weight_delta)
+            combined.grad_norm = max(combined.grad_norm, stats.grad_norm)
+        if per_network:
+            count = len(per_network)
+            combined.adv_std = sum(stats.adv_std for stats in per_network) / count
+            combined.entropy = sum(stats.entropy for stats in per_network) / count
+            combined.value_loss = sum(stats.value_loss for stats in per_network) / count
         combined.complete = all(stats.complete for stats in per_network)
         return combined
 

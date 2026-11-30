@@ -40,7 +40,9 @@ class TrainSubmit(BaseModel):
 
     # Already compiled by the browser, so the server needs no block-graph implementation.
     program: dict[str, Any]
-    batches: int = Field(default=20, ge=1, le=2000)
+    # 0 means open-ended: the run keeps going until it is stopped or a board is filled, and
+    # the rate is steered by the curve instead of by a planned number of steps.
+    batches: int = Field(default=20, ge=0, le=2000)
     batch_size: int = Field(default=1024, ge=64, le=1024)
     mode: str = Field(default="solo", pattern="^(solo|versus)$")
     opponent_model_id: int | None = None

@@ -191,12 +191,20 @@ def test_the_rate_decays_through_a_run_and_never_climbs():
     assert rates[-1] == pytest.approx(5.0e-4)
 
 
-def test_a_resumed_run_never_exceeds_the_resume_cap():
-    """A policy that already works needs a smaller step than one that does not."""
-    for progress in (0.0, 0.5, 1.0):
-        rate = BatchedTrainer.rate_for_job(20, 500, progress, restored=8)
-        assert rate <= BatchedTrainer.RESUME_MAX_RATE + 1e-12
-    # And a fresh run is not capped by it.
+def test_the_resume_cap_holds_only_the_first_batch():
+    """A resumed run is protected from the shock, not from learning.
+
+    The cap used to apply to every batch of a resumed run, and job 97 shows what that costs:
+    pinned at 2.5e-4 for 438 steps, it moved its weights by 0.11 of a 2.0 budget across nine
+    batches and the curve could not move at all. A cap that shields a converged policy and a
+    cap that starves a mediocre one are the same line of code, so it gets one batch.
+    """
+    first = BatchedTrainer.rate_for_job(20, 100, 0.0, restored=8, batch_index=0)
+    assert first <= BatchedTrainer.RESUME_MAX_RATE + 1e-12
+    for progress, index in ((0.05, 1), (0.5, 10), (0.95, 19)):
+        rate = BatchedTrainer.rate_for_job(20, 100, progress, restored=8, batch_index=index)
+        assert rate > BatchedTrainer.RESUME_MAX_RATE, (progress, index, rate)
+    # And a fresh run is not capped by it at all.
     assert BatchedTrainer.rate_for_job(4, 100, 0.0, restored=0) > BatchedTrainer.RESUME_MAX_RATE
 
 

@@ -244,3 +244,129 @@ def test_the_batched_trainer_improves_food_intake():
     assert final_norm < start_norm * 4.0, (
         f"weight norm went {start_norm:.0f} -> {final_norm:.0f}; the optimiser is diverging"
     )
+
+
+# The plateau. Job 97: nine batches of 1024 arenas, length pinned at 6.2 to within 0.05, the
+# curve flat enough to look like a finished policy. It was not finished - it was inaudible.
+# `_advantage` subtracted the mean reward of the other arenas on the same tick, so on a dense
+# program the part of the reward every position earns was cancelled before it could teach
+# anything: measured 0.112 reaching the optimiser out of a 0.153 mean, and exactly 0.000 on the
+# first tick of every life, because every snake started identical.
+
+
+def test_the_shared_part_of_a_reward_reaches_the_optimiser():
+    """A critic's baseline must not cancel what every position earns.
+
+    Two arenas, same reward, different positions. Against the peer mean the advantage is zero
+    for both - the trainer is blind to a reward it pays everyone. Against a critic the
+    advantage is whatever the move added, which is what the policy needs to see.
+    """
+    torch = pytest.importorskip("torch")
+
+    from trainer.batched import _advantage
+
+    values = torch.tensor([0.15, 0.15])
+    peer = _advantage(values)
+    assert float(peer.abs().max()) < 1e-6, "the peer baseline cancels a shared reward entirely"
+
+    baseline = torch.tensor([0.05, 0.20])
+    from_critic = _advantage(values, baseline)
+    assert float(from_critic[0]) == pytest.approx(0.10, abs=1e-6)
+    assert float(from_critic[1]) == pytest.approx(-0.05, abs=1e-6)
+
+
+def test_the_advantage_scale_does_not_collapse_with_the_policy():
+    """The step size must not depend on how alike the arenas are.
+
+    The peer baseline's signal is the difference between snakes, which shrinks as they learn
+    to behave alike - a gradual decline in learning with no relation to how far from good the
+    policy is. The scaling is one number for the run, floored so a quiet tick is not multiplied
+    back up to full scale and capped so a single sample cannot define it.
+    """
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.batched import BatchedTrainer
+    from trainer.to_torch import build
+
+    module, _ids, _names = build(simple_hidden(10, 10), 10, 10)
+    trainer = BatchedTrainer(module, program={"version": 1, "ops": [], "reward": ""}, width=10, height=10, batch=4)
+
+    # A tick with the spread the Early-game program actually produces trains the running
+    # estimate; after enough of them the scaled advantage has a spread near one, so the step
+    # is the rate and not a multiple of it.
+    spread = 0.25
+    steady = torch.tensor([spread, -spread, spread, -spread])
+    for _ in range(400):
+        scaled = trainer._scaled(steady)
+    assert 0.9 <= float(scaled.std(unbiased=False)) <= 1.1, float(scaled.std(unbiased=False))
+
+    # A quiet one must not be multiplied back up to full scale: the floor on the running
+    # spread keeps the factor at its cap, so a meaningless difference stays meaningless
+    # instead of becoming a full-size step.
+    quiet = torch.tensor([1e-6, -1e-6, 1e-6, -1e-6])
+    scaled = trainer._scaled(quiet)
+    assert float(scaled.abs().max()) <= BatchedTrainer.ADV_SCALE_MAX * 1e-6 + 1e-12, (
+        float(scaled.abs().max())
+    )
+
+
+def test_the_entropy_weight_anneals_with_the_run():
+    """Held fixed, the entropy term becomes the only live force once the advantage is small.
+
+    Maximising entropy pushes the policy back towards uniform, so a constant weight turns a
+    stalled advantage into active unlearning.
+    """
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.batched import BatchedTrainer
+    from trainer.to_torch import build
+
+    module, _ids, _names = build(simple_hidden(10, 10), 10, 10)
+    trainer = BatchedTrainer(module, program={"version": 1, "ops": [], "reward": ""}, width=10, height=10, batch=4)
+
+    trainer.set_progress(0.0)
+    assert trainer.entropy_beta == pytest.approx(BatchedTrainer.ENTROPY_START)
+    trainer.set_progress(0.5)
+    mid = trainer.entropy_beta
+    trainer.set_progress(1.0)
+    assert trainer.entropy_beta == pytest.approx(BatchedTrainer.ENTROPY_END)
+    assert BatchedTrainer.ENTROPY_END < mid < BatchedTrainer.ENTROPY_START
+
+
+def test_a_batch_reports_what_the_optimiser_did():
+    """A flat curve must be readable, not guessed at.
+
+    Length says whether the policy improved. These say whether it could: the advantage's
+    spread, the entropy, the step count, how far the weights moved, and how much of the run's
+    displacement was used.
+    """
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.batched import BatchedTrainer
+    from trainer.to_torch import build
+
+    program = {
+        "version": 1,
+        "ops": [
+            {"out": "ate", "kind": "read", "args": [], "config": {"subject": "game", "field": "ate"}},
+            {"out": "one", "kind": "constant", "args": [], "config": {"value": 1}},
+            {"out": "zero", "kind": "constant", "args": [], "config": {"value": 0}},
+            {"out": "pay", "kind": "if", "args": ["ate", "one", "zero"], "config": {}},
+        ],
+        "reward": "pay",
+    }
+
+    torch.manual_seed(0)
+    module, _ids, _names = build(simple_hidden(10, 10), 10, 10)
+    trainer = BatchedTrainer(module, program=program, width=10, height=10, batch=8)
+    trainer.reset()
+    stats = trainer.train_batch()
+
+    assert stats.steps > 0, "the batch applied no optimiser step"
+    assert stats.displacement == pytest.approx(stats.steps * trainer.learning_rate)
+    assert stats.weight_delta > 0.0, "the weights did not move"
+    assert stats.adv_std > 0.0
+    assert stats.entropy > 0.0

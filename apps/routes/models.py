@@ -227,10 +227,17 @@ async def delete_model(
     from sqlalchemy import delete as sql_delete
     from sqlalchemy import update as sql_update
 
-    from shared.models import BenchmarkRequest, Match, TournamentEntry, TrainingJob
+    from shared.models import (
+        BenchmarkRequest,
+        Match,
+        ModelLog,
+        TournamentEntry,
+        TrainingJob,
+    )
 
     model = await load_owned(db, model_id, user)
 
+    await db.execute(sql_delete(ModelLog).where(ModelLog.model_id == model.id))
     await db.execute(
         sql_delete(BenchmarkRequest).where(BenchmarkRequest.model_id == model.id)
     )
@@ -264,6 +271,46 @@ async def delete_model(
         await asyncio.to_thread(shutil.rmtree, directory, True)
 
     return None
+
+
+@router.get("/{model_id}/log")
+async def read_log(
+    model_id: int,
+    after: int = 0,
+    limit: int = 200,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """The model's training log, oldest first, paged by `after`.
+
+    Separate from a job's console on purpose: the console describes one run and is capped at
+    200 lines, while this is the record of everything the model has been through, across every
+    job, until its weights are reset. Owner only - a log says what was tried and what failed.
+    """
+    from shared.models import ModelLog
+
+    model = await load_owned(db, model_id, user)
+    rows = (
+        await db.execute(
+            select(ModelLog)
+            .where(ModelLog.model_id == model.id, ModelLog.id > max(0, after))
+            .order_by(ModelLog.id.asc())
+            .limit(max(1, min(1000, limit)))
+        )
+    ).scalars().all()
+    return {
+        "data": [
+            {
+                "id": row.id,
+                "job_id": row.job_id,
+                "at": row.at.isoformat() if row.at else None,
+                "source": row.source,
+                "line": row.line,
+            }
+            for row in rows
+        ],
+        "next": rows[-1].id if rows else max(0, after),
+    }
 
 
 @router.get("/{model_id}/graph")

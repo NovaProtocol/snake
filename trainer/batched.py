@@ -31,6 +31,7 @@ from shared.engine.observe import build_inputs
 from shared.engine.spawn import create_solo, create_versus
 from trainer.program import ProgramRunner
 from trainer.to_torch import GraphModule
+from trainer.value import Critic, state_features
 
 
 @dataclass
@@ -44,6 +45,21 @@ class BatchStats:
     rewards: float = 0.0
     # True when every arena finished its life, rather than the slice running out.
     complete: bool = False
+
+    # What the optimiser actually did, which the curve alone cannot show.
+    #
+    # `length` says whether the policy improved; these say whether it was ever able to. A
+    # flat curve means one of: the advantage carried no signal (`adv_std` near zero), the
+    # entropy term was the only live force (`entropy` climbing), the step was too small to
+    # move the weights (`weight_delta`, `displacement`), or the gradient was clipped flat
+    # (`grad_norm` pinned at the clip).
+    adv_std: float = 0.0
+    value_loss: float = 0.0
+    entropy: float = 0.0
+    grad_norm: float = 0.0
+    weight_delta: float = 0.0
+    steps: int = 0
+    displacement: float = 0.0
 
     @property
     def mean_length(self) -> float:
@@ -123,6 +139,30 @@ class BatchedTrainer:
     # uniform one has to gain, so a resume starts cautious and lets the schedule decide.
     RESUME_MAX_RATE = 2.5e-4
 
+    # The critic's own rate. It regresses a scalar, so it can be quick without destabilising
+    # the policy: a wrong baseline costs variance, never a wrong step direction.
+    CRITIC_RATE = 1e-3
+
+    # The advantage is scaled to unit spread before it reaches the loss, because otherwise the
+    # step size depends on how alike the arenas are: the peer baseline only ever saw the
+    # difference between snakes on one tick, which shrinks as the policy improves. That is the
+    # measured plateau - 72% of the reward was common and cancelled.
+    #
+    # A floor and a cap keep it honest. Without the floor a converged policy divides its own
+    # noise back up to full scale; without the cap a quiet tick multiplies a meaningless
+    # difference. Adam's step is ~rate whatever the gradient's size, so this changes the
+    # direction the advantage points, not how far the weights travel.
+    ADV_STD_FLOOR = 0.02
+    ADV_SCALE_MIN = 0.5
+    ADV_SCALE_MAX = 10.0
+
+    # The entropy bonus is a curriculum of its own: early it keeps the policy from committing
+    # to a direction that looked good by luck, late it is noise. Held at 0.01 it becomes the
+    # only term with any gradient once the advantage shrinks, which pushes the policy back
+    # towards uniform - the opposite of learning.
+    ENTROPY_START = 0.01
+    ENTROPY_END = 0.001
+
     @classmethod
     def rate_for_run(cls, batches: int, steps_per_batch: int) -> float:
         """The learning rate for a run of `batches`, given how many steps a batch takes.
@@ -138,7 +178,12 @@ class BatchedTrainer:
 
     @classmethod
     def rate_for_job(
-        cls, batches: int, steps_per_batch: int, progress: float, restored: int = 0
+        cls,
+        batches: int,
+        steps_per_batch: int,
+        progress: float,
+        restored: int = 0,
+        batch_index: int = 0,
     ) -> float:
         """The rate for one batch of a job, given how far through it is.
 
@@ -147,12 +192,19 @@ class BatchedTrainer:
         rose and the rate climbed exactly when the policy was most refined.
 
         `restored` is how many tensors came out of a saved state. A run that continues one gets
-        the resume cap instead, because the rate that shapes a policy from nothing destroys one
-        that already works.
+        the resume cap on its **first batch only**: enough to stop the shock that lost job 94's
+        policy, but not enough to matter afterwards.
+
+        The cap used to apply to every batch of a resumed run, and that froze training outright.
+        Job 97 restored eight tensors, was pinned at 2.5e-4, and moved its weights by 0.11 of a
+        2.0 budget across nine batches: the curve could not move, not because the policy was
+        finished but because it was not allowed to try. A cap that protects a converged policy
+        and a cap that starves a mediocre one are the same line of code, so it only gets one
+        batch to act.
         """
         planned = cls.rate_for_run(batches, steps_per_batch)
         rate = planned * (1.0 - 0.5 * min(1.0, max(0.0, progress)))
-        if restored > 0:
+        if restored > 0 and batch_index == 0:
             rate = min(rate, cls.RESUME_MAX_RATE)
         return rate
 
@@ -188,7 +240,7 @@ class BatchedTrainer:
         batch: int,
         learning_rate: float = DEFAULT_LEARNING_RATE,
         gamma: float = 0.99,
-        entropy_beta: float = 0.01,
+        entropy_beta: float | None = None,
         seed: int = 42,
         mode: str = "solo",
         decay_every: int = 50,
@@ -203,7 +255,7 @@ class BatchedTrainer:
         self.height = height
         self.batch = batch
         self.gamma = gamma
-        self.entropy_beta = entropy_beta
+        self.entropy_beta: float = self.ENTROPY_START if entropy_beta is None else float(entropy_beta)
         self.seed = seed
         self.mode = mode
         self.decay_every = decay_every
@@ -216,6 +268,12 @@ class BatchedTrainer:
         self.program = ProgramRunner(program)
         self.learning_rate = learning_rate
         self.optimiser = torch.optim.Adam(module.parameters(), lr=learning_rate)
+        # The critic is a separate module on purpose: it must never appear in the exported
+        # policy, which is the user's graph and its weights. It is also not saved with the
+        # state, so a resumed run starts from an untrained baseline - a minute of learning at
+        # most, and it cannot carry a stale value estimate into a different policy.
+        self.critic = Critic()
+        self.critic_optimiser = torch.optim.Adam(self.critic.parameters(), lr=self.CRITIC_RATE)
         # How many times the optimiser has stepped. Reported per batch so a run that is
         # accumulating but never updating is visible rather than inferred.
         self.steps = 0
@@ -223,6 +281,19 @@ class BatchedTrainer:
         # the end of one, so a batch never leaves a gradient half-applied.
         self._pending = 0
         self.episode = 0
+
+        # Running spread of the advantage, and the last batch's diagnostics. The spread is an
+        # exponential average rather than the tick's own, because a per-tick spread is what
+        # made one food event among a thousand arenas worth +-16: a single sample says
+        # nothing about the scale, a few hundred ticks do.
+        self.adv_std = 0.1
+        self._progress = 0.0
+        # Per-batch accumulators for the diagnostics in `BatchStats`.
+        self._adv_sum = 0.0
+        self._entropy_sum = 0.0
+        self._value_sum = 0.0
+        self._grad_max = 0.0
+        self._learning_ticks = 0
 
         # One arena per slot, respawned when it ends. Keeping them alive across ticks is what
         # makes the batch worth having: a fresh arena per tick would pay the spawn cost 1024
@@ -290,6 +361,17 @@ class BatchedTrainer:
         # observation and action, so nothing is accumulated across ticks.
         chosen_now: list[int] = [0] * self.batch
         rewards_now: list[float] = [0.0] * self.batch
+        # The position each move was made from, for the critic. Read before the tick resolves,
+        # so the advantage pairs a state with the reward its own move earned.
+        states_now: list[np.ndarray] = [
+            state_features(self.arenas[slot], 0, self.last_ate[slot])
+            for slot in range(self.batch)
+        ]
+
+        steps_before = self.steps
+        weights_before = {
+            name: tensor.detach().clone() for name, tensor in self.module.state_dict().items()
+        }
 
         for _step in range(max_ticks):
             # Checked every tick. The job polls the database from this callback, so a stop
@@ -366,6 +448,7 @@ class BatchedTrainer:
                 # One row per arena for this tick only. The reward arrives after the move, so
                 # the row is filled in below and consumed at the end of the same tick.
                 chosen_now[slot] = chosen
+                states_now[slot] = state_features(arena, 0, self.last_ate[slot])
                 acting.append(slot)
                 directions.append([legal[pick]])
 
@@ -410,12 +493,34 @@ class BatchedTrainer:
                     self.last_ate[slot] = 0
 
             # The gradient for this tick's decisions, applied every UPDATES_EVERY ticks.
-            self._learn_tick(observations, chosen_now, rewards_now, acting)
+            self._learn_tick(observations, chosen_now, rewards_now, acting, states_now)
 
         # Learn the tail of the last window, so a batch ends with its own work applied rather
         # than leaving it for the next one.
         if self._pending:
             self._apply_gradient()
+
+        # What the optimiser did with the batch, for the log line and the history.
+        stats.steps = self.steps - steps_before
+        stats.displacement = stats.steps * self.learning_rate
+        stats.grad_norm = self._grad_max
+        if self._learning_ticks:
+            count = self._learning_ticks
+            stats.adv_std = self._adv_sum / count
+            stats.entropy = self._entropy_sum / count
+            stats.value_loss = self._value_sum / count
+        with torch.no_grad():
+            moved = 0.0
+            for name, tensor in self.module.state_dict().items():
+                before = weights_before.get(name)
+                if before is not None and before.shape == tensor.shape:
+                    moved += float((tensor.detach() - before).pow(2).sum())
+            stats.weight_delta = math.sqrt(moved)
+        self._adv_sum = 0.0
+        self._entropy_sum = 0.0
+        self._value_sum = 0.0
+        self._grad_max = 0.0
+        self._learning_ticks = 0
 
         # Whether every arena finished its life, for the caller to know if the batch is done.
         stats.complete = all(finished)
@@ -468,17 +573,26 @@ class BatchedTrainer:
         chosen: list[int],
         rewards: list[float],
         acting: list[int],
+        states: list[np.ndarray],
     ) -> None:
         """One update from this tick's decisions, and step.
 
-        Each move is scored against the other moves made on the same tick, so the baseline
-        answers "was this better than what the other snakes did under the same policy" rather
-        than "was this better than the rest of my life".
+        Each move is scored against what its own *position* was worth, not against what the
+        other snakes happened to get. The reward at tick T is still the reward at tick T -
+        nothing is discounted and no return is estimated - but the thing subtracted is a
+        property of the state.
 
-        That is the point. Discounting a life backwards and comparing against the mean at tick
-        zero charged an identical action +0.75 simply for happening near the end of the life,
-        because fewer negative ticks remained - a structural pull toward surviving rather than
-        toward eating. Here the reward at tick T is the reward at tick T.
+        It used to subtract the mean of the arenas that acted on the same tick, and that is
+        what made the curve plateau. Measured with the Early-game program over 300 ticks at
+        128 arenas: the reward averaged +0.153 a tick and 72% of it was common to every arena,
+        so the peer mean cancelled it and the optimiser only ever saw 0.112. On the first tick
+        of every life it saw exactly 0.000, because every snake started identical. The worse
+        the policy was the more it learned, and the more alike the snakes behaved the less it
+        could learn - a gradual decline with no relation to how far from good the policy was.
+
+        A critic turns that into "what does this position pay whatever I do next", so the
+        remaining difference is what the move added, and it does not vanish when the arenas
+        start agreeing.
 
         The cost of giving up the return is credit assignment: a wall hit at tick 50 no longer
         reaches the move at tick 45 that caused it. For a dense program like Early-game, which
@@ -491,19 +605,20 @@ class BatchedTrainer:
         rows = [observations[slot] for slot in acting]
         picks = torch.tensor([chosen[slot] for slot in acting], dtype=torch.long)
         values = torch.tensor([rewards[slot] for slot in acting], dtype=torch.float32)
+        features = torch.from_numpy(np.stack([states[slot] for slot in acting]))
 
-        # The baseline is the mean reward of the arenas that acted on this same tick, not
-        # within a life. The differences are then in the program's own units, so a food tick
-        # stands out against ordinary movement and a death stands out against both.
-        #
-        # This used to divide by the tick's spread as well, and that was the defect that made
-        # server training a no-op. On a tick where one arena of a thousand ate, the spread is
-        # ~0.05, so that single sample came out at +-16 and every other arena's move was
-        # pushed by an amount that had nothing to do with its own reward. The program's own
-        # numbers stopped meaning anything: a food tick was worth 16 regardless of what the
-        # graph said food was worth. Measured at batch 128, that rule grew the weight norm
-        # 17x in twelve batches while length stayed at 3.1.
-        advantage = _advantage(values)
+        # The critic learns this tick's rewards against the positions they came from. Detached
+        # below, so the policy term never credits a move for lowering its own baseline.
+        baseline = self.critic(features)
+        critic_loss = F.mse_loss(baseline, values)
+        self.critic_optimiser.zero_grad(set_to_none=True)
+        critic_loss.backward()
+        self.critic_optimiser.step()
+
+        # The advantage, scaled to a stable spread. `_advantage` keeps its meaning - reward
+        # minus baseline, in the program's own units - and the scaling is a property of the
+        # step, not of the reward.
+        advantage = self._scaled(_advantage(values, baseline.detach()))
 
         logits = self._forward(rows)
         log_probs = F.log_softmax(logits, dim=1)
@@ -516,9 +631,47 @@ class BatchedTrainer:
         ) / self.UPDATES_EVERY
         loss.backward()
 
+        self._adv_sum += float(self.adv_std)
+        self._entropy_sum += float(entropy.detach())
+        self._value_sum += float(critic_loss.detach())
+        self._learning_ticks += 1
+
         self._pending += 1
         if self._pending >= self.UPDATES_EVERY:
             self._apply_gradient()
+
+    def _scaled(self, advantage: torch.Tensor) -> torch.Tensor:
+        """The advantage, scaled so its spread is about one, and kept there.
+
+        This is not the per-tick standardisation that broke server training. That divided by
+        the spread of a *single tick* - a tick where one arena of a thousand ate has a spread
+        of ~0.05, so its one sample came out at +-16 and pushed a thousand unrelated moves.
+
+        This is one scale for the whole run, an exponential average over ticks, floored and
+        capped. It exists because the peer baseline's signal was the difference between
+        snakes, which shrinks as they behave alike: without it, the step size would drift down
+        with the policy's own uniformity and the trainer would slow to nothing while still far
+        from good. Adam's step is ~rate whatever the gradient's size, so this changes the
+        direction the advantage points, not how far the weights travel.
+        """
+        with torch.no_grad():
+            spread = float(advantage.std(unbiased=False)) if advantage.numel() > 1 else 0.0
+            if math.isfinite(spread) and spread > 0:
+                self.adv_std = 0.98 * self.adv_std + 0.02 * spread
+            scale = 1.0 / max(self.adv_std, self.ADV_STD_FLOOR)
+            scale = min(self.ADV_SCALE_MAX, max(self.ADV_SCALE_MIN, scale))
+        return advantage * scale
+
+    def set_progress(self, progress: float) -> None:
+        """Move the entropy weight from `ENTROPY_START` to `ENTROPY_END` over the run.
+
+        Held fixed it becomes the only term with a gradient once the advantage is small - and
+        maximising entropy pushes the policy back towards uniform, which is the opposite of
+        learning. Annealed, it does its job early (stay uncommitted long enough to try things)
+        and gets out of the way later.
+        """
+        self._progress = min(1.0, max(0.0, progress))
+        self.entropy_beta = self.ENTROPY_START + (self.ENTROPY_END - self.ENTROPY_START) * self._progress
 
     def set_rate(self, rate: float) -> None:
         """Change the learning rate mid-run.
@@ -537,21 +690,39 @@ class BatchedTrainer:
         enormous, and the step is no longer per tick.
         """
         torch.nn.utils.clip_grad_norm_(self.module.parameters(), 1.0)
+        # Read after clipping, so a value pinned at the clip says "the step was held back",
+        # which is a different story from a gradient that was simply small.
+        total = 0.0
+        for parameter in self.module.parameters():
+            if parameter.grad is not None:
+                total += float(parameter.grad.detach().pow(2).sum())
+        self._grad_max = max(self._grad_max, math.sqrt(total))
         self.optimiser.step()
         self.optimiser.zero_grad(set_to_none=True)
         self.steps += 1
         self._pending = 0
 
 
-def _advantage(values: torch.Tensor) -> torch.Tensor:
-    """Reward minus the mean reward of the arenas that acted on the same tick.
+def _advantage(values: torch.Tensor, baseline: torch.Tensor | None = None) -> torch.Tensor:
+    """Reward minus a baseline, in the program's own units.
 
-    A baseline for the tick, so a move is scored against comparable moves. Deliberately not
-    divided by the spread: that turned one food event among a thousand arenas into a +-16
-    push on every unrelated move in the same step. Kept as a named function because its scale
-    is what broke server training, and it is what a test can pin.
+    With no baseline this is the mean reward of the arenas that acted on the same tick: a move
+    compared against comparable moves. That is where this started, and it was the plateau -
+    the mean is shared by nearly every arena on a dense program, so it cancels the part of the
+    reward that every position earns and leaves only the difference between snakes, which
+    shrinks as they learn to behave alike.
+
+    With a baseline it is the critic's value for the position the move was made from: what
+    this position pays on average, whatever is done next. Subtracting that leaves what the
+    move itself added.
+
+    Deliberately not divided by any spread here. Dividing by a tick's own spread turned one
+    food event among a thousand arenas into a +-16 push on every unrelated move in the same
+    step; the scaling that replaced it belongs to the step (`_scaled`), not to the reward.
     """
-    return values - values.mean()
+    if baseline is None:
+        return values - values.mean()
+    return values - baseline
 
 
 def _order_index(direction: tuple[int, int]) -> int:

@@ -56,6 +56,9 @@ class Model(Base):
     rewards: Mapped["RewardConfig | None"] = relationship(
         back_populates="model", uselist=False, cascade="all, delete-orphan"
     )
+    logs: Mapped[list["ModelLog"]] = relationship(
+        back_populates="model", cascade="all, delete-orphan"
+    )
     versions: Mapped[list["ModelVersion"]] = relationship(
         back_populates="model", cascade="all, delete-orphan"
     )
@@ -216,6 +219,35 @@ class RewardPlan(Base):
     date_modified: Mapped[dt.datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow
     )
+
+
+class ModelLog(Base):
+    """Every line the trainer wrote for a model, kept across jobs.
+
+    The job's own console lives in its `metrics` JSON, is bounded to 200 lines, and dies with
+    the job - so a model's history was, in practice, whatever its last job happened to say.
+    This is the record that survives: a new job appends to it rather than replacing it.
+
+    Cleared when the weights are reset, because at that point the history describes weights
+    that no longer exist, and a log that claims a model reached length 40 while its weights
+    are fresh is worse than no log.
+    """
+
+    __tablename__ = "model_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # The job that wrote the line. Kept as a plain integer: a log line is a record of what
+    # happened, and it must not disappear because the job row was cleaned up.
+    job_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    at: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
+    # "trainer" for what the run did, "job" for queue and lifecycle events.
+    source: Mapped[str] = mapped_column(String(16), default="trainer")
+    line: Mapped[str] = mapped_column(Text)
+
+    model: Mapped["Model"] = relationship(back_populates="logs")
 
 
 class BenchmarkRequest(Base):

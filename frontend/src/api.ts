@@ -25,6 +25,15 @@ export interface ModelSummary {
   training: Version | null;
 }
 
+/** One line of a model's permanent training log. */
+export interface ModelLogLine {
+  id: number;
+  job_id: number | null;
+  at: string | null;
+  source: string;
+  line: string;
+}
+
 export interface TensorSpec {
   board: { width: number; height: number };
   inputs: Record<string, { shape: number[]; kind: string; order?: string[] }>;
@@ -156,6 +165,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, preset }),
     }),
+  log: (id: number, after = 0, limit = 200) =>
+    request<{ data: ModelLogLine[]; next: number }>(
+      `/api/models/${id}/log?after=${after}&limit=${limit}`,
+    ),
   deleteModel: (id: number) =>
     request<void>(`/api/models/${id}`, { method: "DELETE" }),
   graph: (id: number) =>
