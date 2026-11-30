@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 # Mirrors `trainer.batched.BatchedTrainer`, which cannot be imported here: the web image has
 # no torch and a boundary test enforces that. A test asserts these stay in step.
-DEFAULT_LEARNING_RATE = 3e-3
+DEFAULT_LEARNING_RATE = 1e-3
 
 from shared.models import TrainingJob, User, utcnow
 

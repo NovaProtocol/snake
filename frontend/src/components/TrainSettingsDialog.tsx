@@ -16,7 +16,7 @@ export type TrainSettings = {
 };
 
 export const DEFAULT_SETTINGS: TrainSettings = {
-  learningRate: 3e-3,
+  learningRate: 1e-3,
   batchSize: 1024,
 };
 
@@ -74,8 +74,9 @@ export function TrainSettingsDialog({
               }
             />
             <span className="muted" style={{ fontSize: "0.65rem", textTransform: "none" }}>
-              How far each update moves the weights. Measured on Sprint at batch 128:
-              3e-3 climbs fastest; below 1e-3 nothing moves in twenty batches.
+              How far each update moves the weights - one update per tick. Measured on Sprint
+              at batch 128, ten batches: 1e-3 reached length 7.0, 3e-4 reached 5.1, and the old
+              single update per 32 ticks reached 6.0 in more wall clock.
             </span>
           </label>
 

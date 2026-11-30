@@ -87,9 +87,11 @@ class BatchedTrainer:
     # therefore produced near-zero gradient signal - a low rate hid the problem. With the
     # advantage fixed, 3e-4 is simply too slow: measured over 20 batches at batch 128 on
     # Sprint, food intake went 13 -> 24 at 1e-3, 14 -> 46 at 2e-3, and 15 -> 70 at 3e-3.
-    # 5e-3 is stable but slower again (20 -> 58), so 3e-3 is the peak. It is only safe
-    # because of UPDATES_EVERY: the rate is no longer applied once per tick.
-    DEFAULT_LEARNING_RATE = 3e-3
+    # The rate that wins with one step per unit tick. Measured at batch 128, ten batches, same
+    # seed, on Sprint with Early game: 1e-3 reached length 7.01 and 513 food in 71s with the
+    # weight norm at 2.2x; 3e-4 reached 5.14 and 274 in 97s; 3e-3 with a 32-tick window reached
+    # 6.02 and 386 in 119s. 1e-3 is faster than the old 3e-3 *and* slower to move the weights.
+    DEFAULT_LEARNING_RATE = 1e-3
 
     # Unit ticks between optimiser steps. A unit tick is one pass of the batch loop: every
     # live arena moves once and one gradient covers all of them.
@@ -101,15 +103,17 @@ class BatchedTrainer:
     # batch, the policy saturated, and Sprint sat at length 3.3 through 570 server batches
     # while its L1 weight norm grew from 3.1k to 54k.
     #
-    # 32 unit ticks gives a handful of steps per server batch and 0.012 per weight per batch -
-    # two thirds of the initial scale. Measured on Sprint with Early game at batch 512: the
-    # per-tick version went 3.12 -> 3.86 while its weight norm ran 3112 -> 89544; this rule
-    # went 3.12 -> 5.26 with the norm at 6285.
+    # A window of 32 was measured and thrown away: it cost two orders of magnitude of learning
+    # per minute for nothing. Twenty batches at 1024 arenas gave 79 optimiser updates in
+    # seventeen minutes, and 79 steps cannot shape a 175k-parameter policy whatever the batch or
+    # the rate. What made per-tick stepping diverge was never the step count - it was dividing
+    # the advantage by the tick's own spread, which is gone. With the advantage back in the
+    # program's own units the rate bounds how far one step travels, and the count is free.
     #
     # What accumulates across a window is the *gradient*, never the reward: every tick still
     # contributes its own reward against its own action, so a distance-based program keeps
     # paying or charging the move that earned it.
-    UPDATES_EVERY = 32
+    UPDATES_EVERY = 1
 
     def __init__(
         self,

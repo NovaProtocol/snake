@@ -147,8 +147,14 @@ def test_one_food_tick_is_not_amplified_by_the_tick_spread():
     )
 
 
-def test_the_optimiser_steps_per_window_not_per_tick():
-    """A step per tick is what re-randomised the weights: ~127 steps per server batch."""
+def test_the_optimiser_steps_on_every_tick():
+    """Starving the update count is the other way to stop learning.
+
+    A 32-tick window gave twenty batches at 1024 arenas only 79 optimiser updates in seventeen
+    minutes - 79 steps cannot shape a 175k-parameter policy. The window was introduced to
+    contain a divergence that was actually caused by dividing the advantage by the tick's own
+    spread, so the window is gone and this pins that it stays gone.
+    """
     torch = pytest.importorskip("torch")
 
     from shared.graph import simple_hidden
@@ -175,12 +181,13 @@ def test_the_optimiser_steps_per_window_not_per_tick():
     # `stats.ticks` is summed over arenas, so `ticks / episodes` is a lower bound on the unit
     # ticks the loop ran: a batch ends when its last arena dies, not its average one.
     unit_ticks_at_least = stats.ticks / max(1, stats.episodes)
-    ceiling = unit_ticks_at_least / BatchedTrainer.UPDATES_EVERY + 2
-    assert trainer.steps <= ceiling, (
-        f"{trainer.steps} optimiser steps for >= {unit_ticks_at_least:.0f} unit ticks; "
-        f"a window of {BatchedTrainer.UPDATES_EVERY} allows at most {ceiling:.0f}"
+    assert BatchedTrainer.UPDATES_EVERY == 1, (
+        "a window above one starves the run: 79 updates in seventeen minutes at batch 1024"
     )
-    assert trainer.steps >= 1, "the batch must apply its own gradient, not leave it pending"
+    assert trainer.steps >= unit_ticks_at_least, (
+        f"{trainer.steps} optimiser steps for >= {unit_ticks_at_least:.0f} unit ticks; "
+        "every tick must be learned from"
+    )
 
 
 @pytest.mark.slow
@@ -231,6 +238,9 @@ def test_the_batched_trainer_improves_food_intake():
     last = sum(foods[-2:]) / 2
     assert last > first * 1.5, f"food intake stalled at {first:.1f} -> {last:.1f} per batch"
     final_norm = sum(float(p.detach().abs().sum()) for p in module.parameters())
-    assert final_norm < start_norm * 2.0, (
+    # The old per-tick rule doubled this norm every batch (2.8x in two, 17x in twelve) while
+    # the curve stayed flat. One step per tick at 1e-3 grows it ~5% a batch *while* food intake
+    # climbs 9 -> 68, so the guard is against the explosion, not against any growth at all.
+    assert final_norm < start_norm * 4.0, (
         f"weight norm went {start_norm:.0f} -> {final_norm:.0f}; the optimiser is diverging"
     )

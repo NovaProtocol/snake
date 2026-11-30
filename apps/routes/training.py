@@ -47,7 +47,7 @@ class TrainSubmit(BaseModel):
     # Tunables. Bounded here rather than in the trainer: an unbounded rate or window from a
     # public endpoint is a way to make one job unusable, and a value that kills learning
     # is indistinguishable from a broken trainer to whoever ran it.
-    learning_rate: float = Field(default=3e-3, gt=0, le=0.1)
+    learning_rate: float = Field(default=1e-3, gt=0, le=0.1)
 
 
 @router.get("/jobs")
