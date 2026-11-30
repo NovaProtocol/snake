@@ -184,7 +184,7 @@ def test_the_route_charge_is_smaller_than_the_enclosure_charge():
     )
 
     # The endgame variant keeps the same ordering while making food worth more late.
-    endgame = next(entry for entry in STARTER_PROGRAMS if entry[0] == "Route endgame")
+    endgame = next(entry for entry in STARTER_PROGRAMS if entry[0] == "Route-endgame")
     end = {block["id"]: block for block in endgame[2]}
     assert abs(end["routeFine"]["config"]["value"]) < abs(end["cutWeight"]["config"]["value"])
 
@@ -267,7 +267,7 @@ def test_the_route_programs_use_the_setting_not_the_old_subject():
             config = block.get("config") or {}
             assert config.get("subject") != "history", f"{name}: the history subject is gone"
             assert "frame" not in config, f"{name}: path no longer chooses a board by setting"
-        if name in ("Route", "Route endgame"):
+        if name in ("Route", "Route-endgame"):
             aged = [b for b in blocks if (b.get("config") or {}).get("nthTick") == 1]
             assert aged, f"{name} reads the board one tick back"
             assert any(b["kind"] == "path" and len(b.get("config") or {}) >= 0 for b in blocks)
