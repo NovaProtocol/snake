@@ -401,8 +401,11 @@ export const BLOCKS: BlockSpec[] = [
       {
         name: "board",
         type: "board",
-        label: "B: board to walk (optional)",
-        // Unwired means the board as it is now.
+        label: "board to walk",
+        // Unwired means the board as it is now, so the port is genuinely optional: the
+        // inspector prints "(required)" for every port without this flag, and printing
+        // "optional" in the label while the flag said otherwise showed both at once.
+        optional: true,
       },
     ],
     outputs: [

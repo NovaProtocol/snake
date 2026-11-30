@@ -127,6 +127,17 @@ test("the extra input is optional otherwise the block is always broken", () => {
   assert.ok(extra?.optional, "an unwired fallback must not make the block an error");
 });
 
+test("the board input is optional and says so once", () => {
+  const board = inputsOf({ id: "p", kind: "path", config: {} }, []).find(
+    (port) => port.name === "board",
+  );
+  assert.ok(board, "a path offers a board input");
+  // The inspector prints "(required)" for any port without this flag, so a label that also
+  // says "optional" would contradict the flag right next to it.
+  assert.equal(board?.optional, true);
+  assert.doesNotMatch(board?.label ?? "", /optional/i);
+});
+
 test("the three fallback modes are the ones offered", () => {
   const path = BLOCKS.find((block) => block.kind === "path")!;
   const setting = path.settings!.find((entry) => entry.key === "missing")!;
