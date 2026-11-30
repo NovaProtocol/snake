@@ -328,7 +328,7 @@ def _blocked_cells(arena: Arena, index: int, start: tuple[int, int], board) -> s
         blocked = set(arena.snakes[index].cells[1:-1]) | _occupied(arena, index)
     else:
         blocked = set()
-        for cells in board.cells:
+        for cells in (board.cells if hasattr(board, "cells") else board["cells"]):
             blocked.update(cells[1:-1] if len(cells) > 1 else cells)
     blocked.discard(start)
     return blocked
@@ -384,6 +384,23 @@ def path_distance(
     """Shortest route length around every body, or None when there is none."""
     route = path_route(arena, index, start, goal, board)
     return None if route is None else len(route) - 1
+
+
+def _board_state(arena: Arena, ticks_ago: int = 0) -> dict:
+    """Every snake's cells and the food, as a value a Path block can walk."""
+    frame = history_frame(arena, ticks_ago) if ticks_ago else None
+    if frame is None:
+        cells = [tuple(snake.cells) for snake in arena.snakes]
+        food = arena.food
+    else:
+        cells = [frame.cells[index] for index in range(len(arena.snakes))]
+        food = frame.food
+    return {"cells": cells, "food": food}
+
+
+def _board_value(value: Any) -> dict | None:
+    """A value that came out of a Read set to Board state, or None for the live board."""
+    return value if isinstance(value, dict) and "cells" in value else None
 
 
 def history_frame(arena: Arena, ticks_ago: int):
@@ -544,9 +561,9 @@ class ProgramRunner:
         if kind == "path":
             start = _pos((values.get(args[0]) if 0 < count and args[0] else None))
             goal = _pos((values.get(args[1]) if 1 < count and args[1] else None))
-            board = None
-            if config.get("frame") == "history":
-                board = history_frame(arena, config.get("ticksAgo", 1))
+            # A board value on the third input walks that board instead of the live one, so a
+            # program can ask for a route on the board as it stood before the move.
+            board = _board_value(values.get(args[2]) if 2 < count and args[2] else None)
             route = path_route(arena, index, start, goal, board)
             port = config.get("port", "distance")
             if port == "reachable":
@@ -577,7 +594,7 @@ class ProgramRunner:
             template = str(config.get("template", ""))
             out = template
             for i, name in enumerate(_placeholders(template)):
-                value = arg(i)
+                value = values.get(args[i]) if i < count and args[i] else None
                 text = (
                     "NULL"
                     if value is None
@@ -605,7 +622,8 @@ class ProgramRunner:
     def _read(self, config: dict[str, Any], ctx: dict[str, Any]) -> Any:
         subject = str(config.get("subject", "mine"))
         field = str(config.get("field", ""))
-        ticks_ago = int(config.get("ticksAgo", 1) or 1)
+        # 0 is now; n is the board n ticks ago.
+        ticks_ago = max(0, int(config.get("nthTick", 0) or 0))
         cache: dict[str, Any] = ctx["cache"]
         key = f"{subject}:{ticks_ago}:{field}"
         if key in cache:
@@ -628,24 +646,39 @@ class ProgramRunner:
         # The Early-game program then paid for three full flood fills on every read, ten reads
         # a tick. This is the difference between 6.8 ms and 0.3 ms per tick.
         if subject == "mine":
+            if ticks_ago:
+                # The board that many ticks back, if it was recorded.
+                frame = history_frame(arena, ticks_ago)
+                if frame is not None and index < len(frame.cells):
+                    cells = frame.cells[index]
+                    score = frame.scores[index]
+                else:
+                    cells = tuple(snake.cells)
+                    score = float(snake.score)
+            else:
+                cells = tuple(snake.cells)
+                score = float(snake.score)
+            if not cells:
+                return NOWHERE if field in ("head", "neck", "tail", "lastMove") else 0.0
             if field == "head":
-                return (snake.head[0], snake.head[1])
-            if field == "neck":
-                return (snake.cells[1][0], snake.cells[1][1]) if len(snake.cells) > 1 else (snake.head[0], snake.head[1])
+                return (cells[0][0], cells[0][1])
+            if field == "neck" or field == "lastMove":
+                cell = cells[1] if len(cells) > 1 else cells[0]
+                return (cell[0], cell[1])
             if field == "tail":
-                return (snake.tail[0], snake.tail[1])
+                return (cells[-1][0], cells[-1][1])
             if field == "length":
-                return float(len(snake.cells))
+                return float(len(cells))
             if field == "score":
-                return float(snake.score)
+                return score
             if field == "x":
-                return float(snake.head[0])
+                return float(cells[0][0])
             if field == "y":
-                return float(snake.head[1])
+                return float(cells[0][1])
             return 0.0
 
         if subject == "history":
-            frame = history_frame(arena, ticks_ago)
+            frame = history_frame(arena, max(1, ticks_ago))
             if frame is None or index >= len(frame.cells):
                 # Nothing recorded yet (the first tick): answer with the live board so a
                 # program comparing two ticks compares something real.
@@ -654,6 +687,8 @@ class ProgramRunner:
             else:
                 cells = frame.cells[index]
                 score = frame.scores[index]
+            if not cells:
+                return NOWHERE if field in ("head", "neck", "tail") else 0.0
             if field == "head":
                 return (cells[0][0], cells[0][1])
             if field == "neck":
@@ -675,6 +710,8 @@ class ProgramRunner:
             return 0.0
 
         if subject == "board":
+            if field == "state":
+                return _board_state(arena, ticks_ago)
             if field == "food":
                 return (arena.food[0], arena.food[1]) if arena.food else NOWHERE
             if field == "width":

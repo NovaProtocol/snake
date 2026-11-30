@@ -114,9 +114,10 @@ test("path gains an input only in block mode", () => {
   const names = (config: Record<string, unknown>) =>
     inputsOf({ id: "p", kind: "path", config }, []).map((port) => port.name);
 
-  assert.deepEqual(names({}), ["from", "to"]);
-  assert.deepEqual(names({ missing: "fixed", missingValue: 99 }), ["from", "to"]);
-  assert.deepEqual(names({ missing: "node" }), ["from", "to", "missingValue"]);
+  // The board input is always offered: an unwired one means "the board as it is now".
+  assert.deepEqual(names({}), ["from", "to", "board"]);
+  assert.deepEqual(names({ missing: "fixed", missingValue: 99 }), ["from", "to", "board"]);
+  assert.deepEqual(names({ missing: "node" }), ["from", "to", "board", "missingValue"]);
 });
 
 test("the extra input is optional otherwise the block is always broken", () => {

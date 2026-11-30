@@ -372,9 +372,11 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # in the trainer either way; this only decides what the preview and the next compile
         # see, and a run must not hand out a worse model than it already had.
         publish = trainer.module
-        live: dict | None = None
+        # Named apart from `live`, the progress snapshot: rebinding that name would break the
+        # `on_progress` closure, which holds the dict itself.
+        held: dict | None = None
         if best_state is not None:
-            live = {name: value.detach().clone() for name, value in module.state_dict().items()}
+            held = {name: value.detach().clone() for name, value in module.state_dict().items()}
             module.load_state_dict(best_state)
         save_state(
             publish,
@@ -388,8 +390,8 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             },
         )
         write_weight_mirror(publish, artifact, "server-training")
-        if live is not None:
-            module.load_state_dict(live)
+        if held is not None:
+            module.load_state_dict(held)
 
         # The same curve the browser writes, tagged so the chart can tint it. Length means
         # the same thing whichever trainer produced it, so one line is honest - the tag is

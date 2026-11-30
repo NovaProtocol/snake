@@ -11,7 +11,7 @@
    - a position for something that does not exist (food on an empty board) reads as
      (-1, -1), which every distance and path block handles as "far away". */
 
-import { type ArenaState, type Cell, cells, occupied } from "../game/engine.ts";
+import { type ArenaState, type BoardFrame, type Cell, cells, occupied } from "../game/engine.ts";
 import {
   type BlockInstance,
   type ProgramEdge,
@@ -20,7 +20,14 @@ import {
   inputsOf,
 } from "./blocks.ts";
 
-export type Value = number | boolean | string | Position | Position[] | number[];
+export type Value =
+  | number
+  | boolean
+  | string
+  | Position
+  | Position[]
+  | number[]
+  | BoardValue;
 export interface Position {
   x: number;
   y: number;
@@ -251,49 +258,70 @@ export function pathDistance(
   return null;
 }
 
+/** The board `nthTick` ticks back: 0 is the live one, 1 is the one before the last move. */
+function frameAt(arena: ArenaState, nthTick: number): BoardFrame {
+  const history = arena.history ?? [];
+  if (nthTick <= 0 || history.length === 0) {
+    return {
+      cells: arena.snakes.map((snake) => snake.cells.map((cell) => [cell[0], cell[1]] as Cell)),
+      scores: arena.snakes.map((snake) => snake.score),
+      tick: arena.ticks,
+      food: arena.food ? ([arena.food[0], arena.food[1]] as Cell) : null,
+    };
+  }
+  return history[Math.max(0, history.length - nthTick)];
+}
+
+/** The whole board as one value, so a Path block can walk it. */
+export interface BoardValue {
+  cells: Array<Array<[number, number]>>;
+  food: [number, number] | null;
+}
+
+function boardValue(frame: BoardFrame): BoardValue {
+  return { cells: frame.cells, food: frame.food };
+}
+
 function readField(
   context: EvalContext,
   subject: string,
   field: string,
-  ticksAgo = 1,
+  nthTick = 0,
 ): Value {
   const { arena, index } = context;
+  const frame = frameAt(arena, nthTick);
   const snake = arena.snakes[index];
 
-  if (subject === "history") {
-    /* The recorded board, or the live one when nothing has been recorded yet - a preview
-       evaluates one snapshot, so there is no past to read. */
-    const history = arena.history ?? [];
-    const frame = history[Math.max(0, history.length - ticksAgo)];
-    const cells = frame?.cells[index] ?? snake.cells;
-    const score = frame?.scores[index] ?? snake.score;
+  if (subject === "mine" || subject === "enemy") {
+    const which = subject === "enemy" && frame.cells.length > 1 ? 1 - index : index;
+    const own = frame.cells[which] ?? arena.snakes[which].cells;
     switch (field) {
-      case "head": return { x: cells[0][0], y: cells[0][1] };
+      case "head": return { x: own[0][0], y: own[0][1] };
       case "neck": {
-        const cell = cells.length > 1 ? cells[1] : cells[0];
+        const cell = own.length > 1 ? own[1] : own[0];
         return { x: cell[0], y: cell[1] };
       }
       case "tail": {
-        const cell = cells[cells.length - 1];
+        const cell = own[own.length - 1];
         return { x: cell[0], y: cell[1] };
       }
-      case "length": return cells.length;
-      case "score": return score;
-      case "food": {
-        const food = frame ? frame.food : arena.food;
-        return food ? { x: food[0], y: food[1] } : { x: -1, y: -1 };
+      case "lastMove": {
+        const cell = own.length > 1 ? own[1] : own[0];
+        return { x: cell[0], y: cell[1] };
       }
-      case "ticksAgo": return ticksAgo;
+      case "length": return own.length;
+      case "score": return frame.scores[which] ?? snake.score;
+      case "foodEaten": return snake.foodEaten;
+      case "alive": return arena.snakes[which].alive;
       default: return 0;
     }
   }
-  const enemy = arena.snakes.length > 1 ? arena.snakes[1 - index] : null;
-  const chosen = subject === "enemy" ? enemy : snake;
 
   if (subject === "board") {
     switch (field) {
+      case "state": return boardValue(frame);
       case "food": {
-        const food = arena.food;
+        const food = frame.food;
         return food ? { x: food[0], y: food[1] } : { x: -1, y: -1 };
       }
       case "width": return arena.width;
@@ -319,33 +347,7 @@ function readField(
     }
   }
 
-  // A snake subject. An absent enemy yields neutral values rather than throwing, so a
-  // solo program that reads the enemy still runs.
-  if (!chosen) {
-    if (field === "head" || field === "tail" || field === "neck" || field === "lastMove") {
-      return { x: -1, y: -1 };
-    }
-    return 0;
-  }
-
-  switch (field) {
-    case "length": return chosen.cells.length;
-    case "head": {
-      const head = chosen.cells[0];
-      return { x: head[0], y: head[1] };
-    }
-    case "tail": {
-      const last = chosen.cells[chosen.cells.length - 1];
-      return { x: last[0], y: last[1] };
-    }
-    case "neck":
-    case "lastMove":
-      return subject === "enemy" ? neckOf(arena, 1 - index) : neckOf(arena, index);
-    case "foodEaten": return chosen.foodEaten;
-    case "score": return chosen.score;
-    case "alive": return chosen.alive;
-    default: return 0;
-  }
+  return 0;
 }
 
 const asNumber = (value: Value | undefined): number =>
@@ -447,11 +449,11 @@ export function evaluate(
      change during one evaluation, so one result per field is correct and free after the
      first. */
   const fieldCache = new Map<string, Value>();
-  const readCached = (subject: string, field: string, ticksAgo = 1): Value => {
-    const key = `${subject}:${ticksAgo}:${field}`;
+  const readCached = (subject: string, field: string, nthTick = 0): Value => {
+    const key = `${subject}:${nthTick}:${field}`;
     const hit = fieldCache.get(key);
     if (hit !== undefined) return hit;
-    const value = readField(context, subject, field, ticksAgo);
+    const value = readField(context, subject, field, nthTick);
     fieldCache.set(key, value);
     return value;
   };
@@ -465,9 +467,10 @@ export function evaluate(
     switch (block.kind) {
       case "read": {
         const subject = String(config.subject ?? "mine");
-        const ticksAgo = Math.max(1, Number(config.ticksAgo ?? 1));
+        // 0 is now; n is the board n ticks ago.
+        const nthTick = Math.max(0, Math.trunc(Number(config.nthTick ?? 0)));
         for (const field of block.fields ?? []) {
-          set(field, readCached(subject, field, ticksAgo));
+          set(field, readCached(subject, field, nthTick));
         }
         break;
       }

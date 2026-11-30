@@ -73,7 +73,7 @@ test("a route walks a recorded board past the head that just moved", () => {
   assert.deepEqual(onOldBoard![0], { x: oldHead[0], y: oldHead[1] });
 });
 
-test("the history subject reads the recorded head, not the live one", () => {
+test("a read set to one tick ago reports the head that has already moved", () => {
   const arena = solo();
   const before = arena.snakes[0].cells[0];
   recordHistory(arena);
@@ -81,7 +81,7 @@ test("the history subject reads the recorded head, not the live one", () => {
 
   const program = defaultProgram();
   program.blocks = [
-    { id: "h", kind: "read", config: { subject: "history", ticksAgo: 1 }, fields: ["head"] } as never,
+    { id: "h", kind: "read", config: { subject: "mine", nthTick: 1 }, fields: ["head"] } as never,
     { id: "out", kind: "reward", config: {} } as never,
   ];
   program.edges = [

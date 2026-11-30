@@ -7,7 +7,7 @@
    Everything here is shared by the editor (to build the palette and validate wiring), the
    evaluator (to compute), and the server (to check a saved program before training on it). */
 
-export type ValueType = "number" | "position" | "bool" | "areaList" | "string";
+export type ValueType = "number" | "position" | "bool" | "areaList" | "string" | "board";
 
 export interface PortSpec {
   name: string;
@@ -68,6 +68,7 @@ export const BOARD_FIELDS = [
   { key: "cells", label: "Total cells", type: "number" as ValueType },
   { key: "ticks", label: "Tick", type: "number" as ValueType, help: "Ticks elapsed this episode." },
   { key: "areas", label: "Open areas", type: "areaList" as ValueType, help: "Regions of empty space, found by flood fill from the head. One region is normal; two or more means the snake has cut the board in half." },
+  { key: "state", label: "Board state", type: "board" as ValueType, help: "Every snake's cells and the food, as one value. Feed it to a Path block to find a route on that board instead of the one right now." },
 ];
 
 export const GAME_FIELDS = [
@@ -86,19 +87,9 @@ export const GAME_FIELDS = [
   { key: "tailReachable", label: "Can reach tail", type: "bool" as ValueType, help: "False once the snake has sealed itself into a pocket it cannot escape." },
 ];
 
-/* The same snake, a few ticks ago. The trainer keeps sixteen ticks of board state, so a
-   program can compare this tick with the one before it - which is the only way to see whether
-   a move made progress before the head itself became an obstacle. */
-export const HISTORY_FIELDS = [
-  ...SNAKE_FIELDS.filter((field) => field.key !== "foodEaten" && field.key !== "alive" && field.key !== "lastMove"),
-  { key: "food", label: "Food then", type: "position" as ValueType, help: "Where the food was at that moment. A route judged against this cannot be misled by a bite that respawned the food somewhere else." },
-  { key: "ticksAgo", label: "Ticks ago (as recorded)", type: "number" as ValueType },
-];
-
 export const SUBJECTS = [
   { key: "mine", label: "My snake", fields: SNAKE_FIELDS },
   { key: "enemy", label: "Enemy snake", fields: SNAKE_FIELDS },
-  { key: "history", label: "My snake, earlier", fields: HISTORY_FIELDS },
   { key: "board", label: "Board", fields: BOARD_FIELDS },
   { key: "game", label: "Game", fields: GAME_FIELDS },
 ] as const;
@@ -112,7 +103,7 @@ export const BLOCKS: BlockSpec[] = [
     label: "Read",
     category: "source",
     description:
-      "Read a value from the game. Pick the subject, then tick the fields you want; each one becomes an output.",
+      "Read a value from the game. Pick the subject and how far back, then tick the fields you want; each one becomes an output.",
     inputs: [],
     outputs: [],
     settings: [
@@ -122,6 +113,27 @@ export const BLOCKS: BlockSpec[] = [
         type: "select",
         options: SUBJECTS.map((s) => ({ value: s.key, label: s.label })),
         default: "mine",
+      },
+      {
+        key: "nthTick",
+        label: "Ticks ago",
+        type: "number",
+        default: 0,
+        showWhen: { key: "subject", equals: "mine" },
+      },
+      {
+        key: "nthTick",
+        label: "Ticks ago",
+        type: "number",
+        default: 0,
+        showWhen: { key: "subject", equals: "enemy" },
+      },
+      {
+        key: "nthTick",
+        label: "Ticks ago",
+        type: "number",
+        default: 0,
+        showWhen: { key: "subject", equals: "board" },
       },
     ],
   },
@@ -386,6 +398,12 @@ export const BLOCKS: BlockSpec[] = [
     inputs: [
       { name: "from", type: "position", label: "A: start" },
       { name: "to", type: "position", label: "B: target" },
+      {
+        name: "board",
+        type: "board",
+        label: "B: board to walk (optional)",
+        // Unwired means the board as it is now.
+      },
     ],
     outputs: [
       { name: "distance", type: "number", label: "steps A -> B" },
@@ -393,23 +411,6 @@ export const BLOCKS: BlockSpec[] = [
       { name: "reachable", type: "bool", label: "a route exists" },
     ],
     settings: [
-      {
-        key: "frame",
-        label: "Walk which board",
-        type: "select",
-        options: [
-          { value: "now", label: "the board as it is" },
-          { value: "history", label: "the board N ticks ago" },
-        ],
-        default: "now",
-      },
-      {
-        key: "ticksAgo",
-        label: "Ticks ago",
-        type: "number",
-        default: 1,
-        showWhen: { key: "frame", equals: "history" },
-      },
       {
         key: "missing",
         label: "If there is no route",

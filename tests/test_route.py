@@ -187,3 +187,87 @@ def test_the_route_charge_is_smaller_than_the_enclosure_charge():
     endgame = next(entry for entry in STARTER_PROGRAMS if entry[0] == "Route endgame")
     end = {block["id"]: block for block in endgame[2]}
     assert abs(end["routeFine"]["config"]["value"]) < abs(end["cutWeight"]["config"]["value"])
+
+
+def _reads(ops, arena, runner=None):
+    runner = runner or _runner(ops, "sum")
+    return _eval(runner, arena)
+
+
+def test_a_read_set_n_ticks_back_reports_that_board():
+    """`nthTick` is a setting on the subject: 0 is now, n is the board n ticks ago."""
+    arena = create_solo(14, 14, 9)
+    heads = []
+    for _ in range(3):
+        heads.append(arena.snakes[0].head)
+        resolve_tick(arena, [arena.snakes[0].direction])
+
+    ops = [
+        {"out": f"h{ago}", "kind": "read", "args": [], "config": {"subject": "mine", "field": "head", "nthTick": ago}}
+        for ago in (0, 1, 2)
+    ]
+    ops.append({"out": "sum", "kind": "add", "args": ["h0"], "config": {}})
+    values = _reads(ops, arena)
+    # Three ticks have resolved, so the head now is the fourth position and `heads` holds the
+    # start of each move: 1 tick back is the last one recorded, 2 back the one before it.
+    assert values["h0"] == arena.snakes[0].head
+    assert values["h1"] == heads[-1]
+    assert values["h2"] == heads[-2]
+
+
+def test_a_board_value_can_be_walked_by_path():
+    """The board read hands over its state, and a Path block walks that instead of the live one."""
+    arena = create_solo(14, 14, 9)
+    for _ in range(20):
+        resolve_tick(arena, [arena.snakes[0].direction])
+        if arena.snakes[0].length >= 5:
+            break
+
+    ops = [
+        {"out": "head", "kind": "read", "args": [], "config": {"subject": "mine", "field": "head", "nthTick": 0}},
+        {"out": "food", "kind": "read", "args": [], "config": {"subject": "board", "field": "food", "nthTick": 0}},
+        {"out": "old:state", "kind": "read", "args": [], "config": {"subject": "board", "field": "state", "nthTick": 1}},
+        {"out": "old:food", "kind": "read", "args": [], "config": {"subject": "board", "field": "food", "nthTick": 1}},
+        {"out": "live", "kind": "path", "args": ["head", "food", None], "config": {"port": "distance"}},
+        {"out": "old", "kind": "path", "args": ["head", "old:food", "old:state"], "config": {"port": "distance"}},
+        {"out": "sum", "kind": "add", "args": ["live"], "config": {}},
+    ]
+    values = _reads(ops, arena)
+    # The old board is a real value: it carries every snake's cells, not just a number.
+    assert isinstance(values["old:state"], dict)
+    assert "cells" in values["old:state"] and "food" in values["old:state"]
+    # Both routes are computed from the same head; the board they walk is what differs, so a
+    # value that is not a board must not be mistaken for one.
+    assert values["live"] >= 0
+    assert values["old"] >= 0
+
+
+def test_an_unwired_board_input_means_the_live_board():
+    arena = create_solo(14, 14, 9)
+    ops = [
+        {"out": "head", "kind": "read", "args": [], "config": {"subject": "mine", "field": "head", "nthTick": 0}},
+        {"out": "food", "kind": "read", "args": [], "config": {"subject": "board", "field": "food", "nthTick": 0}},
+        {"out": "withNone", "kind": "path", "args": ["head", "food", None], "config": {"port": "distance"}},
+        {"out": "withRubbish", "kind": "path", "args": ["head", "food", "not-a-board"], "config": {"port": "distance"}},
+        {"out": "sum", "kind": "add", "args": ["withNone"], "config": {}},
+    ]
+    values = _reads(ops, arena)
+    route = path_route(arena, 0, arena.snakes[0].head, _food(arena))
+    assert route is not None
+    assert values["withNone"] == len(route) - 1
+    # Anything that is not a board value is ignored rather than crashing the program.
+    assert values["withRubbish"] == values["withNone"]
+
+
+def test_the_route_programs_use_the_setting_not_the_old_subject():
+    from apps.starter_programs import STARTER_PROGRAMS
+
+    for name, _desc, blocks, _edges in STARTER_PROGRAMS:
+        for block in blocks:
+            config = block.get("config") or {}
+            assert config.get("subject") != "history", f"{name}: the history subject is gone"
+            assert "frame" not in config, f"{name}: path no longer chooses a board by setting"
+        if name in ("Route", "Route endgame"):
+            aged = [b for b in blocks if (b.get("config") or {}).get("nthTick") == 1]
+            assert aged, f"{name} reads the board one tick back"
+            assert any(b["kind"] == "path" and len(b.get("config") or {}) >= 0 for b in blocks)

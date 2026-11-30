@@ -114,10 +114,9 @@ function configFor(block: BlockInstance): Record<string, unknown> | undefined {
     case "read":
       return {
         subject: String(config.subject ?? "mine"),
-        // Only meaningful for the history subject; harmless elsewhere.
-        ...(config.subject === "history"
-          ? { ticksAgo: Math.max(1, Number(config.ticksAgo ?? 1)) }
-          : {}),
+        // How far back the subject is read, in ticks. 0 is now. A setting on the subject
+        // rather than an output, because it chooses *which* value to read, not a value.
+        nthTick: Math.max(0, Math.trunc(Number(config.nthTick ?? 0))),
       };
     case "compare":
       return { op: String(config.op ?? "gt") };
@@ -129,8 +128,6 @@ function configFor(block: BlockInstance): Record<string, unknown> | undefined {
       return {
         missing: String(config.missing ?? "zero"),
         missingValue: Number(config.missingValue ?? 0),
-        frame: String(config.frame ?? "now"),
-        ticksAgo: Math.max(1, Number(config.ticksAgo ?? 1)),
       };
     case "format":
       return { template: String(config.template ?? "") };
@@ -175,9 +172,7 @@ export function compileProgram(program: RewardProgram): CompiledProgram {
           config: {
             subject: String(block.config?.subject ?? "mine"),
             field,
-            ...(block.config?.subject === "history"
-              ? { ticksAgo: Math.max(1, Number(block.config?.ticksAgo ?? 1)) }
-              : {}),
+            nthTick: Math.max(0, Math.trunc(Number(block.config?.nthTick ?? 0))),
           },
         });
       }

@@ -61,6 +61,7 @@ const TYPE_COLOR: Record<ValueType, string> = {
   bool: "#63d471",
   areaList: "#c084fc",
   string: "#e879f9",
+  board: "#38bdf8",
 };
 
 const TYPE_LABEL: Record<ValueType, string> = {
@@ -68,6 +69,7 @@ const TYPE_LABEL: Record<ValueType, string> = {
   position: "pos",
   bool: "bool",
   areaList: "areas",
+  board: "board",
   string: "text",
 };
 
@@ -980,11 +982,19 @@ function RewardBuilderInner() {
                   {setting.type === "select" ? (
                     <select
                       value={String(selectedBlock.config[setting.key] ?? setting.default)}
-                      onChange={(event) =>
+                      onChange={(event) => {
+                        // Changing the subject changes which fields exist. Keeping the old
+                        // ticks left a read reporting fields from the subject it used to be,
+                        // which is how a snake came to output a value it no longer had.
+                        const next = event.target.value;
+                        const allowed = fieldsFor(next).map((field) => field.key);
                         updateBlock(selectedBlock.id, {
-                          config: { ...selectedBlock.config, [setting.key]: event.target.value },
-                        })
-                      }
+                          config: { ...selectedBlock.config, [setting.key]: next },
+                          ...(setting.key === "subject"
+                            ? { fields: (selectedBlock.fields ?? []).filter((key) => allowed.includes(key)) }
+                            : {}),
+                        });
+                      }}
                     >
                       {setting.options?.map((option) => (
                         <option key={option.value} value={option.value}>
@@ -996,11 +1006,19 @@ function RewardBuilderInner() {
                     <input
                       type="text"
                       value={String(selectedBlock.config[setting.key] ?? setting.default)}
-                      onChange={(event) =>
+                      onChange={(event) => {
+                        // Changing the subject changes which fields exist. Keeping the old
+                        // ticks left a read reporting fields from the subject it used to be,
+                        // which is how a snake came to output a value it no longer had.
+                        const next = event.target.value;
+                        const allowed = fieldsFor(next).map((field) => field.key);
                         updateBlock(selectedBlock.id, {
-                          config: { ...selectedBlock.config, [setting.key]: event.target.value },
-                        })
-                      }
+                          config: { ...selectedBlock.config, [setting.key]: next },
+                          ...(setting.key === "subject"
+                            ? { fields: (selectedBlock.fields ?? []).filter((key) => allowed.includes(key)) }
+                            : {}),
+                        });
+                      }}
                     />
                   ) : (
                     <input
