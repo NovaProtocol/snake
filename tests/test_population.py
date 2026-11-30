@@ -198,3 +198,21 @@ def test_a_resumed_run_never_exceeds_the_resume_cap():
         assert rate <= BatchedTrainer.RESUME_MAX_RATE + 1e-12
     # And a fresh run is not capped by it.
     assert BatchedTrainer.rate_for_job(4, 100, 0.0, restored=0) > BatchedTrainer.RESUME_MAX_RATE
+
+
+def test_the_progress_callback_binds_its_dict_instead_of_closing_over_the_name():
+    """The trainer calls `on_progress` from a worker thread while the job coroutine runs.
+
+    A name closed over is a name another line can rebind; a loop-local `live` in the publish
+    block did that and failed job 95 on its first batch with "'NoneType' object has no
+    attribute 'update'". Binding the dict as a default argument removes the possibility.
+    """
+    source = (Path(__file__).resolve().parents[1] / "trainer" / "jobs.py").read_text()
+    assert "on_progress=lambda snapshot, _live=live: _live.update(snapshot)" in source
+    # And nothing else may bind that name.
+    bindings = [
+        line.strip()
+        for line in source.splitlines()
+        if line.strip().startswith("live =") or line.strip().startswith("live:")
+    ]
+    assert bindings == ["live: dict = {}"], bindings

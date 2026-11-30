@@ -169,7 +169,11 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         batch=batch,
         learning_rate=job.learning_rate or BatchedTrainer.DEFAULT_LEARNING_RATE,
         should_stop=lambda: cancel_flag[0],
-        on_progress=lambda snapshot: live.update(snapshot),
+        # Bound as a default argument, not closed over. The trainer calls this from a worker
+        # thread while this coroutine runs, so a name that anything later rebinds becomes a
+        # race: a loop-local `live` in the publish block did exactly that and failed job 95
+        # with "'NoneType' object has no attribute 'update'" on its first batch.
+        on_progress=lambda snapshot, _live=live: _live.update(snapshot),
     )
     if population > 1:
         # A generation is four batches, or fewer when the run is short: a two-batch run with
