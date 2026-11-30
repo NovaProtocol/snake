@@ -8,6 +8,8 @@ not a longer jump.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 import torch
 
@@ -156,3 +158,22 @@ def test_setting_the_rate_retunes_the_optimiser_in_place():
     trainer.set_rate(2e-4)
     assert trainer.learning_rate == pytest.approx(2e-4)
     assert trainer.optimiser.param_groups[0]["lr"] == pytest.approx(2e-4)
+
+
+def test_the_job_publishes_the_population_s_best_network():
+    """A population trains copies, so the module that was built is never updated.
+
+    Saving it published the initial weights and threw a run's learning away - every population
+    job wrote back exactly the weights it started with. The job reads `trainer.module`, which
+    must be the best-scoring copy and must change as generations produce a better one.
+    """
+    source = (Path(__file__).resolve().parents[1] / "trainer" / "jobs.py").read_text()
+    assert "trainer.module" in source, "the job must save the trained network, not the built one"
+    assert "save_state(\n                module," not in source
+
+    trainer = _population(size=4, batch=32)
+    first = trainer.module
+    trainer.scores = [[1], [9], [2], [3]]
+    trainer.generations = 1
+    assert trainer.module is trainer.modules[1]
+    assert trainer.module is not first

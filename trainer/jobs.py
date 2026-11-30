@@ -283,7 +283,9 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
 
         if cancel_flag[0]:
             save_state(
-                module,
+                # Read at every save: a single lineage is the module itself, while a
+                # population trains copies and the best one changes as generations go by.
+                trainer.module,
                 artifact,
                 {
                     "episodes": trainer.episode,
@@ -293,7 +295,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                     "updated": utcnow().isoformat(),
                 },
             )
-            write_weight_mirror(module, artifact, "server-training")
+            write_weight_mirror(trainer.module, artifact, "server-training")
             job.metrics = {
                 **(job.metrics or {}),
                 "summary": {
@@ -349,7 +351,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # seven blocks in training replayed as a snake that died at length three, because it
         # was not that model yet. A batch is a natural checkpoint and the write is one file.
         save_state(
-            module,
+            trainer.module,
             artifact,
             {
                 "episodes": trainer.episode,
@@ -359,7 +361,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 "updated": utcnow().isoformat(),
             },
         )
-        write_weight_mirror(module, artifact, "server-training")
+        write_weight_mirror(trainer.module, artifact, "server-training")
 
         # The same curve the browser writes, tagged so the chart can tint it. Length means
         # the same thing whichever trainer produced it, so one line is honest - the tag is
@@ -386,7 +388,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         await db.commit()
 
     save_state(
-        module,
+        trainer.module,
         artifact,
         {
             "episodes": trainer.episode,
@@ -398,7 +400,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     )
     # The JSON mirror too, or the browser keeps reading the last compile's weights: training
     # wrote only the torch file, which the torch-less web image cannot read.
-    write_weight_mirror(module, artifact, "server-training")
+    write_weight_mirror(trainer.module, artifact, "server-training")
 
     elapsed = time.perf_counter() - started
     total_instance_tps = total_ticks / max(elapsed, 1e-9) / max(1, batch)
