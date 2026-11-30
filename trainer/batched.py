@@ -30,6 +30,7 @@ from shared.engine.rules import resolve_tick
 from shared.engine.observe import build_inputs
 from shared.engine.spawn import create_solo, create_versus
 from trainer.program import ProgramRunner
+from trainer.to_torch import GraphModule
 
 
 @dataclass
@@ -86,23 +87,33 @@ class BatchedTrainer:
     # therefore produced near-zero gradient signal - a low rate hid the problem. With the
     # advantage fixed, 3e-4 is simply too slow: measured over 20 batches at batch 128 on
     # Sprint, food intake went 13 -> 24 at 1e-3, 14 -> 46 at 2e-3, and 15 -> 70 at 3e-3.
-    # 5e-3 is stable but slower again (20 -> 58), so 3e-3 is the peak.
+    # 5e-3 is stable but slower again (20 -> 58), so 3e-3 is the peak. It is only safe
+    # because of UPDATES_EVERY: the rate is no longer applied once per tick.
     DEFAULT_LEARNING_RATE = 3e-3
 
-    # How many finished lives accumulate before the optimiser steps.
+    # Unit ticks between optimiser steps. A unit tick is one pass of the batch loop: every
+    # live arena moves once and one gradient covers all of them.
     #
-    # A batch of 1024 arenas runs ~1100 backward passes but used to apply exactly ONE update:
-    # every life in the batch was averaged into a single step. Measured at 1024 arenas, the
-    # backward is 6% of a batch (4.9s of 85.5s) and `optimiser.step()` is 1.2ms, so the whole
-    # batch was being compressed into an update that cost 0.0014% of it.
+    # Adam moves each weight by roughly the learning rate per step, whatever the size of the
+    # gradient. One step per tick therefore did not mean "learn continuously": a server batch
+    # runs ~127 unit ticks, so twenty batches applied ~2,500 steps of 3e-3 - a displacement of
+    # 0.38 per weight against a 0.018 initial scale. The weights were re-randomised every
+    # batch, the policy saturated, and Sprint sat at length 3.3 through 570 server batches
+    # while its L1 weight norm grew from 3.1k to 54k.
     #
-    # 128 gives eight updates per batch for about 0.1s of extra work. Below that the gradient
-    # per step gets small enough that the clip at 1.0 stops being meaningful; above it there
-    # are too few updates to learn from in twenty batches.
+    # 32 unit ticks gives a handful of steps per server batch and 0.012 per weight per batch -
+    # two thirds of the initial scale. Measured on Sprint with Early game at batch 512: the
+    # per-tick version went 3.12 -> 3.86 while its weight norm ran 3112 -> 89544; this rule
+    # went 3.12 -> 5.26 with the norm at 6285.
+    #
+    # What accumulates across a window is the *gradient*, never the reward: every tick still
+    # contributes its own reward against its own action, so a distance-based program keeps
+    # paying or charging the move that earned it.
+    UPDATES_EVERY = 32
 
     def __init__(
         self,
-        module: torch.nn.Module,
+        module: GraphModule,
         *,
         program: dict[str, Any],
         width: int,
@@ -140,6 +151,9 @@ class BatchedTrainer:
         # How many times the optimiser has stepped. Reported per batch so a run that is
         # accumulating but never updating is visible rather than inferred.
         self.steps = 0
+        # Unit ticks accumulated since the last optimiser step. Reset per batch and flushed at
+        # the end of one, so a batch never leaves a gradient half-applied.
+        self._pending = 0
         self.episode = 0
 
         # One arena per slot, respawned when it ends. Keeping them alive across ticks is what
@@ -195,9 +209,10 @@ class BatchedTrainer:
         if not self.arenas:
             self.reset()
 
-        # Gradients accumulate across every life in the batch, so they are cleared once here
-        # and applied once at the end.
+        # Gradients accumulate across the ticks of a window (see UPDATES_EVERY), so they are
+        # cleared here rather than inside the loop.
         self.optimiser.zero_grad(set_to_none=True)
+        self._pending = 0
 
         stats = BatchStats()
         # Which arenas have finished their life. All of them must, or the batch is partial.
@@ -326,8 +341,13 @@ class BatchedTrainer:
                     self.arenas[slot] = self._spawn(slot)
                     self.last_ate[slot] = 0
 
-            # One update per tick, from this tick's decisions and their rewards.
+            # The gradient for this tick's decisions, applied every UPDATES_EVERY ticks.
             self._learn_tick(observations, chosen_now, rewards_now, acting)
+
+        # Learn the tail of the last window, so a batch ends with its own work applied rather
+        # than leaving it for the next one.
+        if self._pending:
+            self._apply_gradient()
 
         # Whether every arena finished its life, for the caller to know if the batch is done.
         stats.complete = all(finished)
@@ -404,23 +424,57 @@ class BatchedTrainer:
         picks = torch.tensor([chosen[slot] for slot in acting], dtype=torch.long)
         values = torch.tensor([rewards[slot] for slot in acting], dtype=torch.float32)
 
-        # Normalised across the tick, not within a life. Return values are the raw rewards of
-        # comparable moves, so a food tick stands out against ordinary movement and a death
-        # stands out against both.
-        if len(values) > 1 and float(values.std()) > 1e-6:
-            values = (values - values.mean()) / (values.std() + 1e-8)
+        # The baseline is the mean reward of the arenas that acted on this same tick, not
+        # within a life. The differences are then in the program's own units, so a food tick
+        # stands out against ordinary movement and a death stands out against both.
+        #
+        # This used to divide by the tick's spread as well, and that was the defect that made
+        # server training a no-op. On a tick where one arena of a thousand ate, the spread is
+        # ~0.05, so that single sample came out at +-16 and every other arena's move was
+        # pushed by an amount that had nothing to do with its own reward. The program's own
+        # numbers stopped meaning anything: a food tick was worth 16 regardless of what the
+        # graph said food was worth. Measured at batch 128, that rule grew the weight norm
+        # 17x in twelve batches while length stayed at 3.1.
+        advantage = _advantage(values)
 
         logits = self._forward(rows)
         log_probs = F.log_softmax(logits, dim=1)
         picked = log_probs.gather(1, picks.unsqueeze(1)).squeeze(1)
         entropy = -(log_probs.exp() * log_probs).sum(dim=1).mean()
-        loss = -(picked * values).mean() - self.entropy_beta * entropy
+        # Divided by the window so the accumulated gradient is the mean of the ticks in it, not
+        # a sum that grows with the window length.
+        loss = (
+            -(picked * advantage).mean() - self.entropy_beta * entropy
+        ) / self.UPDATES_EVERY
         loss.backward()
 
+        self._pending += 1
+        if self._pending >= self.UPDATES_EVERY:
+            self._apply_gradient()
+
+    def _apply_gradient(self) -> None:
+        """Step the optimiser on what the window accumulated.
+
+        Clipped per window rather than per tick: the clip exists to keep one step from being
+        enormous, and the step is no longer per tick.
+        """
         torch.nn.utils.clip_grad_norm_(self.module.parameters(), 1.0)
         self.optimiser.step()
         self.optimiser.zero_grad(set_to_none=True)
         self.steps += 1
+        self._pending = 0
+
+
+def _advantage(values: torch.Tensor) -> torch.Tensor:
+    """Reward minus the mean reward of the arenas that acted on the same tick.
+
+    A baseline for the tick, so a move is scored against comparable moves. Deliberately not
+    divided by the spread: that turned one food event among a thousand arenas into a +-16
+    push on every unrelated move in the same step. Kept as a named function because its scale
+    is what broke server training, and it is what a test can pin.
+    """
+    return values - values.mean()
+
 
 def _order_index(direction: tuple[int, int]) -> int:
     from shared.engine.arena import DOWN, LEFT, RIGHT, UP

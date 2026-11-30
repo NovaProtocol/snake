@@ -111,3 +111,126 @@ def test_each_episode_uses_a_different_seed():
     assert trainer.episode == 1
     trainer.run_episode()
     assert trainer.episode == 2
+
+
+# The server trainer is `trainer/batched.py`, and until this file covered it, nothing did.
+# Every test above trains `trainer/runner.py`, the reference implementation, so the shipped
+# trainer could stop learning - and did. Sprint sat at length 3.3 through 570 server batches
+# of 1024 arenas: 20,480 lives a job, no curve, and a resumed job reproduced the previous
+# job's first batch exactly. The cause was `_learn_tick`, which standardised each tick's
+# rewards by their own spread (one food event among a thousand arenas came out at +-16 and
+# dragged a thousand unrelated moves with it) and stepped the optimiser once per tick, so
+# twenty batches applied ~2,500 Adam steps at 3e-3 and re-randomised the weights every batch.
+
+
+def test_one_food_tick_is_not_amplified_by_the_tick_spread():
+    """A tick's advantage is its reward over the tick's baseline, in the program's units.
+
+    Dividing that difference by the tick's own spread is what made one food event among a
+    thousand arenas worth +-16, which is more than the graph said food was worth and enough
+    to push a thousand unrelated moves in the same step.
+    """
+    torch = pytest.importorskip("torch")
+
+    from trainer.batched import _advantage
+
+    values = torch.full((1024,), -0.05)
+    values[7] = 1.0
+    advantage = _advantage(values)
+
+    expected = 1.0 - float(values.mean())
+    assert abs(float(advantage[7]) - expected) < 1e-5, (
+        "the eater's advantage must be its own reward over the baseline, in reward units"
+    )
+    assert float(advantage.abs().max()) <= expected + 1e-6, (
+        "advantage amplified past the program's own reward range"
+    )
+
+
+def test_the_optimiser_steps_per_window_not_per_tick():
+    """A step per tick is what re-randomised the weights: ~127 steps per server batch."""
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.batched import BatchedTrainer
+    from trainer.to_torch import build
+
+    program = {
+        "version": 1,
+        "ops": [
+            {"out": "one", "kind": "constant", "args": [], "config": {"value": 1}},
+            {"out": "zero", "kind": "constant", "args": [], "config": {"value": 0}},
+            {"out": "ate", "kind": "read", "args": [], "config": {"subject": "game", "field": "ate"}},
+            {"out": "pay", "kind": "if", "args": ["ate", "one", "zero"], "config": {}},
+        ],
+        "reward": "pay",
+    }
+
+    torch.manual_seed(0)
+    module, _ids, _names = build(simple_hidden(10, 10), 10, 10)
+    trainer = BatchedTrainer(module, program=program, width=10, height=10, batch=8)
+    trainer.reset()
+    stats = trainer.train_batch()
+
+    # `stats.ticks` is summed over arenas, so `ticks / episodes` is a lower bound on the unit
+    # ticks the loop ran: a batch ends when its last arena dies, not its average one.
+    unit_ticks_at_least = stats.ticks / max(1, stats.episodes)
+    ceiling = unit_ticks_at_least / BatchedTrainer.UPDATES_EVERY + 2
+    assert trainer.steps <= ceiling, (
+        f"{trainer.steps} optimiser steps for >= {unit_ticks_at_least:.0f} unit ticks; "
+        f"a window of {BatchedTrainer.UPDATES_EVERY} allows at most {ceiling:.0f}"
+    )
+    assert trainer.steps >= 1, "the batch must apply its own gradient, not leave it pending"
+
+
+@pytest.mark.slow
+def test_the_batched_trainer_improves_food_intake():
+    """The server trainer must actually learn, on a board and graph the job uses.
+
+    Measured on Sprint with Early game at batch 512: the per-tick rule went 3.12 -> 3.86
+    while its L1 weight norm ran 3112 -> 89544; this rule went 3.12 -> 5.26 with the norm at
+    6285. A trainer that only rewrites its weights is what this test is for.
+    """
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.batched import BatchedTrainer
+    from trainer.to_torch import build
+
+    program = {
+        "version": 1,
+        "ops": [
+            {"out": "ate", "kind": "read", "args": [], "config": {"subject": "game", "field": "ate"}},
+            {"out": "one", "kind": "constant", "args": [], "config": {"value": 1}},
+            {"out": "zero", "kind": "constant", "args": [], "config": {"value": 0}},
+            {"out": "atePay", "kind": "if", "args": ["ate", "one", "zero"], "config": {}},
+            {"out": "died", "kind": "read", "args": [], "config": {"subject": "game", "field": "died"}},
+            {"out": "minus", "kind": "constant", "args": [], "config": {"value": -1}},
+            {"out": "deathPay", "kind": "if", "args": ["died", "minus", "zero"], "config": {}},
+            {"out": "tick", "kind": "constant", "args": [], "config": {"value": -0.05}},
+            {"out": "sum", "kind": "add", "args": ["atePay", "deathPay", "tick"], "config": {}},
+            {"out": "now", "kind": "read", "args": [], "config": {"subject": "game", "field": "tick"}},
+            {"out": "last", "kind": "read", "args": [], "config": {"subject": "game", "field": "lastAteTick"}},
+            {"out": "wait", "kind": "subtract", "args": ["now", "last"], "config": {}},
+            {"out": "room", "kind": "read", "args": [], "config": {"subject": "game", "field": "reachable"}},
+            {"out": "over", "kind": "compare", "args": ["wait", "room"], "config": {"op": "gt"}},
+        ],
+        "reward": "sum",
+        "kills": [{"when": "over", "reason": "stalled"}],
+    }
+
+    torch.manual_seed(0)
+    module, _ids, _names = build(simple_hidden(20, 20), 20, 20)
+    trainer = BatchedTrainer(module, program=program, width=20, height=20, batch=64)
+    trainer.reset()
+    start_norm = sum(float(p.detach().abs().sum()) for p in module.parameters())
+
+    foods = [trainer.train_batch().food for _ in range(8)]
+
+    first = sum(foods[:2]) / 2
+    last = sum(foods[-2:]) / 2
+    assert last > first * 1.5, f"food intake stalled at {first:.1f} -> {last:.1f} per batch"
+    final_norm = sum(float(p.detach().abs().sum()) for p in module.parameters())
+    assert final_norm < start_norm * 2.0, (
+        f"weight norm went {start_norm:.0f} -> {final_norm:.0f}; the optimiser is diverging"
+    )
