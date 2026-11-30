@@ -9,14 +9,17 @@ So an open-ended run needs a closed loop. The measurement is food eaten per life
 one number that means the same thing at every stage of a policy - it is what the population
 already selects on, for the same reason: length pays for circling.
 
-The loop is deliberately the crudest thing that can work:
+Three rules, and each one exists because the obvious version failed on a live run (job 98):
 
-- Score each batch, keep an exponential average of it and of its own batch-to-batch noise.
-- Improving past the noise: the rate is doing something. Hold it, and let the budget's usual
-  decay handle refinement.
-- Flat for `patience` batches: the step is too small to move the policy, so raise it by half.
-- Worse than the best by more than the noise: the step was too big. Halve it. Two of those in a
-  row means the policy itself is gone rather than noisy, so restore the best weights as well.
+1. **Decide on the smoothed score, not the batch.** A single batch of 64 lives jumps by 10-25%
+   on nothing but spawn luck and a cull. Judging each batch against the best cut the rate on
+   every dip: fourteen cuts against five raises, down to the floor at 1e-5, where the weights
+   moved by 0.04 a batch and learning stopped. The smoothed line moves a fraction of a dip, so
+   a bump stays a bump.
+2. **A cut needs two batches, not one.** One batch below the noise band is what noise is.
+3. **A restore puts the rate back too.** Reloading the best weights at the rate that just
+   failed is a loop that can only lose; the rate that *produced* the best is the one worth
+   retrying.
 
 Every decision returns the number that caused it. A controller that cannot say why it moved is
 indistinguishable from a schedule.
@@ -45,29 +48,35 @@ class RateController:
 
     min_rate: float = 1e-5
     max_rate: float = 1e-3
-    # How far a batch must beat the best before it counts as progress. In units of the score's
-    # own batch-to-batch noise: 1.0 means "outside the jitter".
+    # How far the smoothed score must beat the best before it counts as progress, in units of
+    # the score's own batch-to-batch noise. 1.0 means "outside the jitter".
     noise_multiple: float = 1.0
+    # And never less than this fraction of the best, so a nearly flat run cannot call a
+    # rounding difference progress. Measured on job 98: the jitter was 10-25% of the score.
+    band_floor: float = 0.12
     # Batches without progress before the rate is raised. Three is short enough to react and
     # long enough that one unlucky batch does not move it.
     patience: int = 3
     raise_by: float = 1.5
     cut_by: float = 0.5
-    smooth: float = 0.3
+    # How far the smoothing leans on the newest batch. Low on purpose: this line is a trend,
+    # and the point is that it does not inherit one batch's luck.
+    smooth: float = 0.2
 
     best: float = -math.inf
+    best_rate: float = 0.0
     smoothed: float = 0.0
     noise: float = 0.0
     since_progress: int = 0
-    falls: int = 0
+    below: int = 0
     batches: int = 0
     rate: float = 0.0
-    # Every decision, for the model log. Bounded so a long run cannot grow it.
     trail: list[str] = field(default_factory=list)
 
     def start(self, rate: float) -> float:
         """The rate for the first batch, and the baseline the loop compares against."""
         self.rate = min(self.max_rate, max(self.min_rate, rate))
+        self.best_rate = self.rate
         self.best = -math.inf
         return self.rate
 
@@ -80,46 +89,62 @@ class RateController:
             self.smoothed = score
             self.noise = 0.0
             self.best = score
+            self.best_rate = self.rate
             return self._decide("start", f"first batch scored {score:.2f} food a life")
 
-        # Track the smoothed curve and its own jitter, so "better" is measured against what
-        # this run's batches do to each other rather than against a guess.
-        gap = abs(score - self.smoothed)
-        self.noise = (1.0 - self.smooth) * self.noise + self.smooth * gap
+        # Track the trend and how far one batch strays from it. Both on the raw score, so the
+        # band describes the jitter this run actually has.
+        self.noise = (1.0 - self.smooth) * self.noise + self.smooth * abs(score - self.smoothed)
         self.smoothed = (1.0 - self.smooth) * self.smoothed + self.smooth * score
-        band = max(self.noise, 1e-9) * self.noise_multiple
+        band = max(
+            self.noise * self.noise_multiple,
+            self.band_floor * max(1.0, abs(self.best)),
+        )
 
-        if score > self.best + band:
-            gain = score - self.best
-            self.best = score
+        if self.smoothed > self.best + band:
+            gain = self.smoothed - self.best
+            self.best = self.smoothed
+            # The rate that earns a new best is the rate worth returning to after a fall.
+            self.best_rate = self.rate
             self.since_progress = 0
-            self.falls = 0
-            # Hold the rate. Refinement is the budget's job; this loop only decides when the
-            # step is no longer able to move the policy.
-            return self._decide("hold", f"new best {score:.2f} (+{gain:.2f} over {band:.2f} band)")
+            self.below = 0
+            return self._decide(
+                "hold",
+                f"trend {self.smoothed:.2f} is a new best (+{gain:.2f} over the {band:.2f} band)",
+            )
 
-        self.since_progress += 1
-
-        # A drop past the band means the last step undid work, not that the batch was noisy.
-        if score < self.best - band:
-            self.falls += 1
+        if self.smoothed < self.best - band:
+            self.below += 1
+            if self.below == 1:
+                # One batch under the band is what noise looks like. Wait for the second.
+                return self._decide(
+                    "hold",
+                    f"trend {self.smoothed:.2f} under best {self.best:.2f} by "
+                    f"{self.best - self.smoothed:.2f} (band {band:.2f}); one batch is not a fall",
+                )
             self.rate = max(self.min_rate, self.rate * self.cut_by)
-            if self.falls >= 2:
-                self.falls = 0
+            if self.below >= 3:
+                # Two cuts deep and still under the band: the policy went somewhere worse, so
+                # go back to the weights that scored the best, at the rate that made them.
+                self.below = 0
                 self.since_progress = 0
+                previous = self.rate
+                self.rate = min(self.max_rate, max(self.min_rate, self.best_rate))
                 return self._decide(
                     "restore",
-                    f"{score:.2f} against best {self.best:.2f}, {(1 - self.cut_by) * 100:.0f}% cut "
-                    f"twice; reloading the best weights",
+                    f"trend {self.smoothed:.2f} still {self.best - self.smoothed:.2f} under best "
+                    f"{self.best:.2f} after a cut ({previous:.1e}); reloading the best weights at "
+                    f"{self.rate:.1e}",
                     restore=True,
                 )
             return self._decide(
                 "cut",
-                f"{score:.2f} is {self.best - score:.2f} under best {self.best:.2f} "
-                f"(band {band:.2f}); rate halved",
+                f"trend {self.smoothed:.2f} is {self.best - self.smoothed:.2f} under best "
+                f"{self.best:.2f} (band {band:.2f}) twice; rate halved",
             )
 
-        self.falls = 0
+        self.below = 0
+        self.since_progress += 1
 
         if self.since_progress >= self.patience:
             self.since_progress = 0
@@ -134,7 +159,7 @@ class RateController:
 
         return self._decide(
             "hold",
-            f"{score:.2f} inside the {band:.2f} band around best {self.best:.2f}",
+            f"trend {self.smoothed:.2f} inside the {band:.2f} band around best {self.best:.2f}",
         )
 
     def _decide(self, action: str, why: str, *, restore: bool = False) -> Decision:
