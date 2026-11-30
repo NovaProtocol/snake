@@ -63,9 +63,15 @@ class PopulationTrainer:
         population: int,
         learning_rate: float = BatchedTrainer.DEFAULT_LEARNING_RATE,
         seed: int = 42,
+        cull_every: int = 4,
         **kwargs: Any,
     ) -> None:
         self.size = max(1, min(int(population), max(1, batch)))
+        # Batches per generation. Culling after every batch was measured and is too often: a
+        # batch is only ~68 unit ticks at 128 arenas per network, so selection ran on a
+        # difference that was mostly noise and the pool was replaced before any of it learned.
+        # Four batches gives each network a few hundred steps to show what it can do.
+        self.cull_every = max(1, int(cull_every))
         # Each network gets an equal share of the arenas. Total arenas stay at `batch`, so a
         # population costs the same memory and the same wall clock per tick as a single run.
         self.share = max(1, batch // self.size)
@@ -92,6 +98,8 @@ class PopulationTrainer:
         # Mean food per generation, per slot. The best mean is what `module` returns.
         self.scores: list[list[int]] = [[] for _ in range(self.size)]
         self.generations = 0
+        # The last generation's food per network, which is what the cull scores on.
+        self._generation_food: list[list[int]] = [[] for _ in range(self.size)]
         # The batch stats of the generation just played, kept so the cull and the log line
         # read the same numbers.
         self._last_network_stats: list[BatchStats] = []
@@ -146,7 +154,14 @@ class PopulationTrainer:
         self.episode += self.share * self.size
         self.generations += 1
 
-        replaced = self._cull()
+        # Score the whole generation, not the batch that just ended, and only replace when
+        # the generation is over.
+        self._generation_food = [row[-self.cull_every:] for row in self.scores]
+        replaced = (
+            self._cull()
+            if self.generations % self.cull_every == 0 and self.generations >= self.cull_every
+            else []
+        )
         self._last = GenerationStats(
             generation=self.generations,
             food=[stats.food for stats in per_network],
@@ -171,7 +186,7 @@ class PopulationTrainer:
 
     def _cull(self) -> list[tuple[int, int]]:
         """Copy the better half over the worse half, then reset the copies' optimiser."""
-        scored = [stats.food for stats in self._last_network_stats]
+        scored = [sum(row) / max(1, len(row)) for row in self._generation_food]
         order = sorted(range(self.size), key=lambda index: scored[index], reverse=True)
         winners = order[: max(1, self.size // 2)]
         losers = order[len(winners):]

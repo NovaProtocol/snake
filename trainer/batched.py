@@ -104,8 +104,15 @@ class BatchedTrainer:
     # that into a rate for the run that was actually queued.
     DISPLACEMENT_BUDGET = 2.0
     # Bounds. A rate outside these either cannot move the weights or re-randomises them.
+    #
+    # The ceiling is 1e-3 because that is the largest rate measured to be safe for a whole
+    # run: 3e-3 was tried on Sprint (job 85) and the curve peaked at batch 12 and collapsed to
+    # length 3.6 with the weight norm at 7x. A short run with little learning time asks the
+    # budget formula for more than that - 700 steps would allow 2.8e-3 - and the ceiling has
+    # to win, because a short run is exactly the case where there is no time to recover from
+    # an overshoot.
     MIN_RATE = 1e-5
-    MAX_RATE = 3e-3
+    MAX_RATE = 1e-3
 
     @classmethod
     def rate_for_run(cls, batches: int, steps_per_batch: int) -> float:
@@ -114,8 +121,8 @@ class BatchedTrainer:
         A step is one unit tick, so `batches * steps_per_batch` is what the run will do to the
         weights, and the agent's displacement is that multiplied by the rate. Solving for the
         budget instead of guessing per batch is what makes two runs of different lengths
-        comparable: 20 batches of 1024 arenas (about 10,000 steps) gets 2e-4, 10 batches of
-        128 (about 2,000 steps) gets 1e-3.
+        comparable: 20 batches of 1024 arenas (about 10,000 steps) gets 2e-4, while a short
+        run gets the ceiling, 1e-3.
         """
         steps = max(1, int(batches) * max(1, int(steps_per_batch)))
         return min(cls.MAX_RATE, max(cls.MIN_RATE, cls.DISPLACEMENT_BUDGET / steps))

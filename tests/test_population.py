@@ -73,8 +73,9 @@ def test_a_loser_is_replaced_by_a_copy_not_by_an_average():
             for parameter in module.parameters():
                 parameter.add_(float(index))
 
-    # Slot 0 ate least, slot 3 ate most.
-    trainer._last_network_stats = [_stats(1, 9), _stats(4, 3), _stats(2, 5), _stats(7, 2)]
+    # Slot 0 ate least, slot 3 ate most. A cull scores the whole generation, so it is handed
+    # one batch per network as the generation.
+    trainer._generation_food = [[1], [4], [2], [7]]
     replaced = trainer._cull()
 
     winners = {3, 1}
@@ -94,7 +95,7 @@ def test_a_loser_is_replaced_by_a_copy_not_by_an_average():
 def test_selection_is_by_food_not_by_length():
     trainer = _population(size=4, batch=32)
     # The two longest snakes ate least. Selecting on length would keep them.
-    trainer._last_network_stats = [_stats(9, 3), _stats(1, 20), _stats(8, 3), _stats(2, 18)]
+    trainer._generation_food = [[9], [1], [8], [2]]
     replaced = trainer._cull()
     assert {loser for _, loser in replaced} == {1, 3}
 
@@ -139,7 +140,7 @@ def test_one_network_is_the_single_trainer():
         (20, 200, 5.0e-4),
         (10, 200, 1.0e-3),
         (200, 500, 2.0e-5),
-        (2, 100, 3.0e-3),
+        (2, 100, 1.0e-3),
     ],
 )
 def test_the_rate_bounds_the_run_s_total_displacement(batches, steps, expected):

@@ -164,8 +164,12 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         on_progress=lambda snapshot: live.update(snapshot),
     )
     if population > 1:
+        # A generation is four batches, or fewer when the run is short: a two-batch run with
+        # a four-batch generation would never cull and would be a single lineage with extra
+        # memory.
+        cull_every = max(1, min(4, job.batches // 2))
         trainer: BatchedTrainer | PopulationTrainer = PopulationTrainer(
-            module, population=population, seed=job.id, **shared
+            module, population=population, seed=job.id, cull_every=cull_every, **shared
         )
     else:
         trainer = BatchedTrainer(module, mode=job.mode, seed=job.id, **shared)
@@ -177,7 +181,12 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         f"starting job {job.id}: {job.batches} batches of {job.batch_size} "
         f"{'snakes (' + str(batch) + ' arenas)' if per_slot == 2 else 'arenas'}, "
         f"{loaded['restored']} tensors restored, rate {rate:.2e}"
-        + (f", population {population} x {trainer.share} arenas" if population > 1 else ""),
+        + (
+            f", population {population} x {trainer.share} arenas, "
+            f"cull every {cull_every} batches"
+            if population > 1
+            else ""
+        ),
     )
     await db.commit()
 
@@ -232,26 +241,29 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         stats = outcome.get("stats") or BatchStats()
         total_ticks += stats.ticks
 
-        # The rate is chosen once, from what the first batch actually cost.
+        # The rate follows what the run is actually costing, every batch.
         #
         # A step is a unit tick and Adam moves each weight by about the rate per step, so the
-        # displacement a run applies is steps x rate. Steps per batch is the unit ticks the
-        # batch ran, which depends on the arena count and on how long the snakes live - not on
-        # anything known when the job is queued. So batch one is played at the queued rate,
-        # says how many steps a batch is, and the rate for the rest of the run follows.
-        if index == 0 and job.batches > 1:
+        # displacement applied is steps x rate. Steps per batch is the unit ticks the batch
+        # ran, which grows as the snakes live longer - 68 at the start of a 1024-arena run,
+        # several hundred once they survive. Setting the rate once after batch one therefore
+        # left it far too high by batch eight: the curve rose to a peak and then fell while
+        # every batch overshot. Recomputing it against the remaining batches keeps the rest of
+        # the run inside the same displacement budget, which is a cooling schedule with a
+        # measured reason rather than a guessed one.
+        remaining = max(0, job.batches - job.batches_done)
+        if remaining:
             steps_per_batch = max(1, round(stats.ticks / max(1, batch)))
-            chosen_rate = BatchedTrainer.rate_for_run(
-                job.batches - job.batches_done, steps_per_batch
-            )
-            if hasattr(trainer, "set_rate"):
-                trainer.set_rate(chosen_rate)
-            append_console(
-                job,
-                f"rate for the rest of the run: {chosen_rate:.2e} "
-                f"({job.batches - job.batches_done} batches x ~{steps_per_batch} steps "
-                f"at a {BatchedTrainer.DISPLACEMENT_BUDGET:.0f}-unit displacement budget)",
-            )
+            chosen_rate = BatchedTrainer.rate_for_run(remaining, steps_per_batch)
+            if abs(chosen_rate - trainer.learning_rate) > 1e-6:
+                if hasattr(trainer, "set_rate"):
+                    trainer.set_rate(chosen_rate)
+                append_console(
+                    job,
+                    f"rate for the remaining {remaining} batches: {chosen_rate:.2e} "
+                    f"(~{steps_per_batch} steps a batch, "
+                    f"{BatchedTrainer.DISPLACEMENT_BUDGET:.0f}-unit displacement budget)",
+                )
 
         # Two kinds of stop, and the difference is what happens to this batch.
         #
