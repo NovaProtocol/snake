@@ -177,3 +177,24 @@ def test_the_job_publishes_the_population_s_best_network():
     trainer.generations = 1
     assert trainer.module is trainer.modules[1]
     assert trainer.module is not first
+
+
+def test_the_rate_decays_through_a_run_and_never_climbs():
+    """Planning against the batches left was backwards: the rate rose as a run finished.
+
+    Job 94 went 9.71e-4 -> 1.00e-3 between its first two batches on a length-11 policy, and
+    lost it. The schedule is planned against the whole run and halved by the end.
+    """
+    rates = [BatchedTrainer.rate_for_job(20, 100, progress) for progress in (0, 0.25, 0.5, 0.75, 1.0)]
+    assert rates == sorted(rates, reverse=True), rates
+    assert rates[0] == pytest.approx(1.0e-3)
+    assert rates[-1] == pytest.approx(5.0e-4)
+
+
+def test_a_resumed_run_never_exceeds_the_resume_cap():
+    """A policy that already works needs a smaller step than one that does not."""
+    for progress in (0.0, 0.5, 1.0):
+        rate = BatchedTrainer.rate_for_job(20, 500, progress, restored=8)
+        assert rate <= BatchedTrainer.RESUME_MAX_RATE + 1e-12
+    # And a fresh run is not capped by it.
+    assert BatchedTrainer.rate_for_job(4, 100, 0.0, restored=0) > BatchedTrainer.RESUME_MAX_RATE

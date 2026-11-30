@@ -142,6 +142,14 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     # `should_stop` closure sees the update without rebinding.
     cancel_flag = [False]
 
+    # The best batch this run produced: its food per arena, its mean length, and the weights.
+    # Published instead of the last batch's, because a run's tail is not its peak and job 94
+    # showed how fast a tail can undo a peak. A population supersedes this (its own best is
+    # kept inside the trainer), so the state is only held for a single lineage.
+    best_score = -1.0
+    best_length = 0.0
+    best_state: dict | None = None
+
     total_ticks = 0
     job.heartbeat_at = utcnow()
 
@@ -174,6 +182,11 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     else:
         trainer = BatchedTrainer(module, mode=job.mode, seed=job.id, **shared)
     trainer.reset()
+
+    # Continuing a trained policy starts at the resume cap, whatever the queue said: job 94
+    # took a length-11 policy and lost it in one batch at 1e-3.
+    if loaded["restored"] > 0 and trainer.learning_rate > BatchedTrainer.RESUME_MAX_RATE:
+        trainer.set_rate(BatchedTrainer.RESUME_MAX_RATE)
 
     rate = trainer.learning_rate if isinstance(trainer, BatchedTrainer) else trainer.step_rate
     append_console(
@@ -251,19 +264,24 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # every batch overshot. Recomputing it against the remaining batches keeps the rest of
         # the run inside the same displacement budget, which is a cooling schedule with a
         # measured reason rather than a guessed one.
-        remaining = max(0, job.batches - job.batches_done)
-        if remaining:
-            steps_per_batch = max(1, round(stats.ticks / max(1, batch)))
-            chosen_rate = BatchedTrainer.rate_for_run(remaining, steps_per_batch)
-            if abs(chosen_rate - trainer.learning_rate) > 1e-6:
-                if hasattr(trainer, "set_rate"):
-                    trainer.set_rate(chosen_rate)
-                append_console(
-                    job,
-                    f"rate for the remaining {remaining} batches: {chosen_rate:.2e} "
-                    f"(~{steps_per_batch} steps a batch, "
-                    f"{BatchedTrainer.DISPLACEMENT_BUDGET:.0f}-unit displacement budget)",
-                )
+        steps_per_batch = max(1, round(stats.ticks / max(1, batch)))
+        # Against the whole plan, not what is left. Using the remainder was backwards: as a run
+        # neared its end the remaining count fell, the allowance per batch rose, and the rate
+        # climbed exactly when the policy was most refined - job 94 went 9.71e-4 -> 1.00e-3
+        # between batches 1 and 2 and kept losing ground.
+        planned = BatchedTrainer.rate_for_run(job.batches, steps_per_batch)
+        progress = min(1.0, job.batches_done / max(1, job.batches))
+        chosen_rate = BatchedTrainer.rate_for_job(
+            job.batches, steps_per_batch, progress, loaded["restored"]
+        )
+        if abs(chosen_rate - trainer.learning_rate) > 1e-7:
+            trainer.set_rate(chosen_rate)
+            append_console(
+                job,
+                f"rate -> {chosen_rate:.2e} at {progress * 100:.0f}% of the run "
+                f"({planned:.2e} planned from ~{steps_per_batch} steps a batch, "
+                f"halved by the end)",
+            )
 
         # Two kinds of stop, and the difference is what happens to this batch.
         #
@@ -350,8 +368,16 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # twenty batches showed the *previous* state for the whole of it - a model averaging
         # seven blocks in training replayed as a snake that died at length three, because it
         # was not that model yet. A batch is a natural checkpoint and the write is one file.
+        # Publish the best batch so far, not the one that just finished. The live policy stays
+        # in the trainer either way; this only decides what the preview and the next compile
+        # see, and a run must not hand out a worse model than it already had.
+        publish = trainer.module
+        live: dict | None = None
+        if best_state is not None:
+            live = {name: value.detach().clone() for name, value in module.state_dict().items()}
+            module.load_state_dict(best_state)
         save_state(
-            trainer.module,
+            publish,
             artifact,
             {
                 "episodes": trainer.episode,
@@ -361,7 +387,9 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 "updated": utcnow().isoformat(),
             },
         )
-        write_weight_mirror(trainer.module, artifact, "server-training")
+        write_weight_mirror(publish, artifact, "server-training")
+        if live is not None:
+            module.load_state_dict(live)
 
         # The same curve the browser writes, tagged so the chart can tint it. Length means
         # the same thing whichever trainer produced it, so one line is honest - the tag is
@@ -386,6 +414,10 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             version.metrics = metrics
 
         await db.commit()
+
+    # The end of the run publishes its best batch, not its last one.
+    if best_state is not None:
+        module.load_state_dict(best_state)
 
     save_state(
         trainer.module,
@@ -417,6 +449,8 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             "episodes": trainer.episode,
             "batch_size": batch,
             "loaded": loaded,
+            "best_length": round(best_length, 2),
+            "best_food_per_arena": round(best_score, 2),
         },
     }
     await finish(db, job, status="done")

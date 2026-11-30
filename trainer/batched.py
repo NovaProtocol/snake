@@ -114,6 +114,15 @@ class BatchedTrainer:
     MIN_RATE = 1e-5
     MAX_RATE = 1e-3
 
+    # A run that starts from trained weights gets a quarter of that.
+    #
+    # The rate that shapes a policy from nothing is not the rate that refines one. Job 93
+    # finished at length 11.3 and its weights were restored into job 94, which continued at
+    # 1e-3 - almost exactly the rate that got it there - and lost the policy in one batch:
+    # 10.5, 7.9, 7.4 and falling. A confident policy has far more to lose per step than a
+    # uniform one has to gain, so a resume starts cautious and lets the schedule decide.
+    RESUME_MAX_RATE = 2.5e-4
+
     @classmethod
     def rate_for_run(cls, batches: int, steps_per_batch: int) -> float:
         """The learning rate for a run of `batches`, given how many steps a batch takes.
@@ -126,6 +135,26 @@ class BatchedTrainer:
         """
         steps = max(1, int(batches) * max(1, int(steps_per_batch)))
         return min(cls.MAX_RATE, max(cls.MIN_RATE, cls.DISPLACEMENT_BUDGET / steps))
+
+    @classmethod
+    def rate_for_job(
+        cls, batches: int, steps_per_batch: int, progress: float, restored: int = 0
+    ) -> float:
+        """The rate for one batch of a job, given how far through it is.
+
+        Planned against the whole run and halved by the end. Planning against what is *left*
+        was backwards: the remaining count falls as a run finishes, so the allowance per batch
+        rose and the rate climbed exactly when the policy was most refined.
+
+        `restored` is how many tensors came out of a saved state. A run that continues one gets
+        the resume cap instead, because the rate that shapes a policy from nothing destroys one
+        that already works.
+        """
+        planned = cls.rate_for_run(batches, steps_per_batch)
+        rate = planned * (1.0 - 0.5 * min(1.0, max(0.0, progress)))
+        if restored > 0:
+            rate = min(rate, cls.RESUME_MAX_RATE)
+        return rate
 
     # Unit ticks between optimiser steps. A unit tick is one pass of the batch loop: every
     # live arena moves once and one gradient covers all of them.
