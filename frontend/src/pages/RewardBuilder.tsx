@@ -1031,6 +1031,8 @@ function RewardBuilderInner() {
                     <input
                       type="number"
                       step="any"
+                      min={setting.min}
+                      max={setting.max}
                       value={Number(selectedBlock.config[setting.key] ?? setting.default)}
                       onChange={(event) =>
                         updateBlock(selectedBlock.id, {

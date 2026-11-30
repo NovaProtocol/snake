@@ -163,3 +163,31 @@ test("the fixed value only shows in fixed mode", () => {
   const fixed = path.settings!.find((entry) => entry.key === "missingValue")!;
   assert.deepEqual(fixed.showWhen, { key: "missing", equals: "fixed" });
 });
+
+test("a ticks-ago setting cannot be negative or fractional", () => {
+  const program = (nthTick: number) => ({
+    version: 1,
+    blocks: [
+      { id: "h", kind: "read", config: { subject: "mine", nthTick }, fields: ["head"] },
+      { id: "out", kind: "reward", config: {} },
+    ],
+    edges: [{ from: "h", fromPort: "head", to: "out", toPort: "value" }],
+  });
+
+  const negative = validateProgram(program(-1) as never);
+  assert.ok(
+    negative.some((issue) => /Ticks ago must be a whole number/.test(issue.message)),
+    "a negative ticks-ago has to be refused, not clamped to zero",
+  );
+  assert.ok(validateProgram(program(1) as never).every((issue) => !/Ticks ago/.test(issue.message)));
+  assert.ok(
+    validateProgram(program(1.5) as never).some((issue) => /Ticks ago/.test(issue.message)),
+  );
+});
+
+test("the ticks-ago setting states its floor", () => {
+  const read = BLOCKS.find((block) => block.kind === "read")!;
+  const setting = read.settings!.find((entry) => entry.key === "nthTick")!;
+  assert.equal(setting.min, 0);
+  assert.match(setting.label, /0 is now/i);
+});

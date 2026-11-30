@@ -37,6 +37,10 @@ export interface BlockSpec {
     options?: Array<{ value: string; label: string }>;
     default: string | number;
     help?: string;
+    /** Smallest allowed value, for a number setting. The input uses it and validation says so. */
+    min?: number;
+    /** Largest allowed value. */
+    max?: number;
     /** Only show this setting when another setting holds a given value. */
     showWhen?: { key: string; equals: string };
   }>;
@@ -87,6 +91,28 @@ export const GAME_FIELDS = [
   { key: "tailReachable", label: "Can reach tail", type: "bool" as ValueType, help: "False once the snake has sealed itself into a pocket it cannot escape." },
 ];
 
+/**
+ * The "how far back" setting, once per subject it applies to.
+ *
+ * Counted in ticks *ago*, not as a signed offset: 0 is now and 1 is the state before the last
+ * move. A negative number has no meaning here and used to be clamped to 0 without a word, which
+ * turned a two-path comparison into a path against itself - every term read zero and nothing
+ * said why. The floor plus the validation below make that impossible to save quietly.
+ */
+function TICKS_AGO(subject: string) {
+  return [
+    {
+      key: "nthTick",
+      label: "Ticks ago (0 is now)",
+      type: "number" as const,
+      default: 0,
+      min: 0,
+      help: "0 is the board as it is now, 1 is the board before the last move, 2 the one before that.",
+      showWhen: { key: "subject", equals: subject },
+    },
+  ];
+}
+
 export const SUBJECTS = [
   { key: "mine", label: "My snake", fields: SNAKE_FIELDS },
   { key: "enemy", label: "Enemy snake", fields: SNAKE_FIELDS },
@@ -114,27 +140,9 @@ export const BLOCKS: BlockSpec[] = [
         options: SUBJECTS.map((s) => ({ value: s.key, label: s.label })),
         default: "mine",
       },
-      {
-        key: "nthTick",
-        label: "Ticks ago",
-        type: "number",
-        default: 0,
-        showWhen: { key: "subject", equals: "mine" },
-      },
-      {
-        key: "nthTick",
-        label: "Ticks ago",
-        type: "number",
-        default: 0,
-        showWhen: { key: "subject", equals: "enemy" },
-      },
-      {
-        key: "nthTick",
-        label: "Ticks ago",
-        type: "number",
-        default: 0,
-        showWhen: { key: "subject", equals: "board" },
-      },
+      ...TICKS_AGO("mine"),
+      ...TICKS_AGO("enemy"),
+      ...TICKS_AGO("board"),
     ],
   },
   {
@@ -752,6 +760,25 @@ export function validateProgram(program: RewardProgram): ProgramIssue[] {
       issues.push({
         blockId: to.id,
         message: `Cannot connect ${out.type} into ${inp.type}.`,
+        fatal: true,
+      });
+    }
+  }
+
+  /* A read asking for a board that cannot exist. Clamping this at run time was invisible:
+     "-1" became 0, the block still produced a value, and a program comparing two ticks quietly
+     compared one tick with itself. */
+  for (const block of program.blocks) {
+    if (block.kind !== "read") continue;
+    const raw = block.config?.nthTick;
+    if (raw === undefined || raw === null || raw === "") continue;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 0) {
+      issues.push({
+        blockId: block.id,
+        message:
+          `Ticks ago must be a whole number of ticks, 0 or more: 0 is now and 1 is the state ` +
+          `before the last move. "${String(raw)}" is not.`,
         fatal: true,
       });
     }
