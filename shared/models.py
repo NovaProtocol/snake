@@ -292,6 +292,9 @@ class TrainingJob(Base):
         Integer, ForeignKey("users.id"), nullable=False, index=True
     )
     mode: Mapped[str] = mapped_column(String(16), default="solo")
+    # Which learner runs this job: `policy` (per-tick REINFORCE), `ppo` (rollout + GAE) or
+    # `dqn` (Double DQN). Stored on the job so a run is reproducible after the default changes.
+    trainer: Mapped[str] = mapped_column(String(16), default="policy")
     opponent_kind: Mapped[str | None] = mapped_column(String(16))
     opponent_model_id: Mapped[int | None] = mapped_column(Integer)
     episodes: Mapped[int] = mapped_column(Integer, default=100)

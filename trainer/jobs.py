@@ -27,6 +27,8 @@ from shared.models import ModelGraph, ModelVersion, TrainingJob, utcnow
 from shared.queue import append_console, append_history, append_model_log, finish
 from shared.series import append_point
 from trainer.batched import BatchStats, BatchedTrainer
+from trainer.dqn import DQNTrainer
+from trainer.ppo import PPOTrainer
 from trainer.controller import RateController
 from trainer.population import PopulationTrainer
 from trainer.export import save_state, write_weight_mirror
@@ -100,6 +102,46 @@ def rollback_streak(score: float, best: float, streak: int) -> int:
     if best <= 0:
         return 0
     return streak + 1 if score < ROLLBACK_FRACTION * best else 0
+
+
+def apply_rollback(
+    job: Any,
+    trainer: Any,
+    module: torch.nn.Module,
+    state: dict | None,
+    best_score: float,
+    best_length: float,
+    food_per_life: float,
+    streak: int,
+    rate: float | None = None,
+) -> int:
+    """Reload the best weights after `ROLLBACK_BATCHES` batches under the band.
+
+    One rule for every learner. It used to exist only inside the open-ended branch of the
+    policy trainer, which is why job 105 - a finite run - fell 14.6 -> 7.8 with no way back.
+    Returns the new streak: zero after a restore, otherwise the running count.
+    """
+    if state is None:
+        return 0
+    streak = rollback_streak(food_per_life, best_score, streak)
+    if streak < ROLLBACK_BATCHES:
+        return streak
+    # A population goes back whole; restoring one copy of four trains a mix of the best policy
+    # and three collapsed ones.
+    if isinstance(trainer, PopulationTrainer):
+        trainer.restore(state)
+    module.load_state_dict(state)
+    # Adam's moments are not in the checkpoint, so the first steps after a restore carry the
+    # momentum that took the run downhill. Halving the rate is what stops them repeating it.
+    base = rate if rate is not None else trainer.learning_rate
+    trainer.set_rate(base * 0.5)
+    append_console(
+        job,
+        f"restored the best weights after {streak} batches below {ROLLBACK_FRACTION:.0%} of "
+        f"the best ({best_score:.2f} food a life, length {best_length:.1f}); "
+        f"rate halved to {base * 0.5:.2e}",
+    )
+    return 0
 
 
 async def run_job(db: AsyncSession, job: TrainingJob) -> None:
@@ -200,8 +242,16 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # with "'NoneType' object has no attribute 'update'" on its first batch.
         on_progress=lambda snapshot, _live=live: _live.update(snapshot),
     )
+    kind = (getattr(job, "trainer", "policy") or "policy").lower()
+
     cull_every = 1
-    if population > 1:
+    if kind == "ppo":
+        # A rollout of 128 ticks across the arenas is the batch. The rate is owned by a KL
+        # controller inside the trainer, so `rate` here is only where it starts.
+        trainer = PPOTrainer(module, mode=job.mode, seed=job.id, **shared)
+    elif kind == "dqn":
+        trainer = DQNTrainer(module, mode=job.mode, seed=job.id, **shared)
+    elif population > 1:
         # A generation is four batches, or fewer when the run is short: a two-batch run with
         # a four-batch generation would never cull and would be a single lineage with extra
         # memory.
@@ -221,7 +271,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     if loaded["restored"] > 0 and trainer.learning_rate > BatchedTrainer.RESUME_MAX_RATE:
         trainer.set_rate(BatchedTrainer.RESUME_MAX_RATE)
 
-    rate = trainer.learning_rate if isinstance(trainer, BatchedTrainer) else trainer.step_rate
+    rate = getattr(trainer, "learning_rate", None) or getattr(trainer, "step_rate", 0.0)
     # An open-ended run has no length to divide a budget by, so it is steered by the curve
     # instead: the controller raises the rate while batches keep beating the best, and cuts it
     # when they do not. A finite run keeps the planned schedule, which is the cheaper rule when
@@ -404,38 +454,21 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                     f"halved by the end)",
                 )
 
-            # A rollback, which a finite run did not have.
-            #
-            # The controller, its rate decision and its restore all lived inside the
-            # open-ended branch, so a run with a planned batch count had no way back at all.
-            # Job 105 was 20 batches from resumed weights: average length 14.65 -> 7.76,
-            # entropy 0.018 -> 0.014, and not one line in its console about a restore because
-            # there was no code path to reach. The rate stays the plan's here; only the way
-            # back is added.
-            if best_state is None:
-                declines = 0
-            else:
-                declines = rollback_streak(food_per_life, best_score, declines)
-                if declines >= ROLLBACK_BATCHES:
-                    # Same shape as the open-ended restore: a population goes back whole,
-                    # because restoring one copy of four trains a mix of the best policy and
-                    # three collapsed ones.
-                    if isinstance(trainer, PopulationTrainer):
-                        trainer.restore(best_state)
-                        module.load_state_dict(best_state)
-                    else:
-                        module.load_state_dict(best_state)
-                    # Halve the rate on the way back. Adam's moments are not part of the
-                    # checkpoint, so the first steps after a restore carry the momentum that
-                    # took the run downhill; a halved rate is what keeps them from repeating it.
-                    trainer.set_rate(chosen_rate * 0.5)
-                    append_console(
-                        job,
-                        f"restored the best weights after {declines} batches below "
-                        f"{ROLLBACK_FRACTION:.0%} of the best ({best_score:.2f} food a life, "
-                        f"length {best_length:.1f}); rate halved to {chosen_rate * 0.5:.2e}",
-                    )
-                    declines = 0
+            # A rollback, which a finite run did not have at all until now.
+            declines = apply_rollback(
+                job, trainer, module, best_state, best_score, best_length,
+                food_per_life, declines, chosen_rate,
+            )
+
+        if not isinstance(trainer, BatchedTrainer):
+            # PPO steers its rate by KL and DQN by a fixed Adam step; neither has a planned
+            # schedule to recompute. They still need the way back, and the entropy target that
+            # PPO holds is set from the run's progress here.
+            trainer.set_progress(0.0 if open_ended else min(1.0, job.batches_done / max(1, job.batches)))
+            declines = apply_rollback(
+                job, trainer, module, best_state, best_score, best_length,
+                food_per_life, declines, None,
+            )
 
         # Two kinds of stop, and the difference is what happens to this batch.
         #

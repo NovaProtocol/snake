@@ -120,6 +120,33 @@ against its own batch-to-batch noise, the rate is raised while batches keep beat
 halved when a batch falls past that noise, and the best weights are reloaded after two drops in
 a row. Every decision and the number behind it go to the log.
 
+### Learners
+
+Three, selected per job by `trainer` on `POST /api/models/{id}/queue`. The graph and the reward
+program are the same three; only the estimator changes.
+
+| `trainer` | Estimator | Batch is |
+|---|---|---|
+| `policy` (default) | REINFORCE on `r_t - V(s_t)`, one tick at a time | one tick across every arena |
+| `ppo` | clipped policy gradient on 128-tick rollouts, GAE `lambda .95`, `gamma .99` | one 128-tick rollout |
+| `dqn` | Double DQN, replay 100k, target net `0.005`, epsilon 1 -> 0.01 | one step per four transitions |
+
+`policy` learns from the reward of a single move against the value of the position it was made
+from. Nothing that pays off twenty ticks later carries a gradient through it, and on a 20x20
+board almost everything does; that is why its curve flattens at length 10-14 and stays there.
+`ppo` keeps the return, so a death fifty ticks later charges the opening that caused it.
+
+`ppo` also owns two things the legacy trainer tuned by hand: a **critic over the observation**
+(a small convolution, not the 17 hand-built features) and a **KL controller** on the rate. Its
+entropy coefficient is a target, not a weight: it moves both ways, with a floor, towards
+`fraction * ln 3` - entropy over the three legal moves, because the 180-degree move is masked to
+`-inf` before the softmax and was never available. Both are logged per batch as `ev` (explained
+variance - near zero means the baseline is noise) and `kl`/`clip`.
+
+Policy and critic step through separate optimisers with separate gradient clips. A single shared
+optimiser let a critic regressing a -100 death produce a gradient large enough to eat the clip,
+and the policy stopped moving while the value loss fell.
+
 Each batch reports what the optimiser did, not only what the policy scored - `adv` (advantage
 spread), `ent` (entropy), `w` (the effective entropy coefficient, beta x boost, so the line says
 how hard the loss is charging a committed policy), `|dw|` (how far the weights moved), `disp`

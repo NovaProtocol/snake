@@ -53,6 +53,9 @@ class TrainSubmit(BaseModel):
     # Networks competing in the population. Each gets an equal share of `batch_size`, so the
     # cost per tick does not change; above 1 the worse half is replaced each generation.
     population: int = Field(default=1, ge=1, le=32)
+    # Which learner. `policy` is the legacy per-tick REINFORCE; `ppo` is rollouts plus GAE;
+    # `dqn` is Double DQN. The graph and the reward program are the same three either way.
+    trainer: str = Field(default="policy", pattern="^(policy|ppo|dqn)$")
 
 
 @router.get("/jobs")
@@ -130,6 +133,7 @@ async def queue_training(
             opponent_model_id=payload.opponent_model_id,
             learning_rate=payload.learning_rate,
             population=payload.population,
+            trainer=payload.trainer,
         )
     except ValueError as caught:
         raise HTTPException(status_code=409, detail=str(caught)) from caught

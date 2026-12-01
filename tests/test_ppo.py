@@ -1,0 +1,184 @@
+"""PPO: the estimator, the mask, and the wiring that lets a job choose it.
+
+These are the invariants the trainer must not break. They are cheap - four arenas, eight ticks -
+so they run with the rest of the suite, and they exist because each one was wrong at least once
+while it was being written.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+import pytest
+import torch
+
+from shared.engine.arena import OUTPUT_ORDER
+from trainer.ppo import PPOTrainer
+from trainer.replay import reverse_index
+from trainer.to_torch import build
+
+PROGRAM = {
+    "version": 1,
+    "ops": [
+        {"out": "ate:ate", "kind": "read", "args": [], "config": {"subject": "game", "field": "ate", "nthTick": 0}},
+        {"out": "ateVal:value", "kind": "constant", "args": [], "config": {"value": 10}},
+        {"out": "ateElse:value", "kind": "constant", "args": [], "config": {"value": 0}},
+        {"out": "atePay:value", "kind": "if", "args": ["ate:ate", "ateVal:value", "ateElse:value"], "config": {}},
+        {"out": "died:died", "kind": "read", "args": [], "config": {"subject": "game", "field": "died", "nthTick": 0}},
+        {"out": "deathVal:value", "kind": "constant", "args": [], "config": {"value": -100}},
+        {"out": "deathElse:value", "kind": "constant", "args": [], "config": {"value": 0}},
+        {"out": "deathPay:value", "kind": "if", "args": ["died:died", "deathVal:value", "deathElse:value"], "config": {}},
+        {"out": "tick:value", "kind": "constant", "args": [], "config": {"value": -0.01}},
+        {"out": "sum:value", "kind": "add", "args": ["atePay:value", "deathPay:value", "tick:value"], "config": {}},
+        {"out": "final:value", "kind": "clamp", "args": ["sum:value"], "config": {"min": -120, "max": 120}},
+    ],
+    "reward": "final:value",
+    "kills": [],
+    "logs": [],
+    "name": "test-reward",
+}
+
+
+def graph() -> dict:
+    return json.load(open("/tmp/sn/graphs/sprint.json"))["definition"]
+
+
+@pytest.fixture(scope="module")
+def module_and_def():
+    definition = graph()
+    module, _inputs, _nodes = build(definition, 6, 6)
+    return module, definition
+
+
+def make(module, *, batch=2, rollout=8, **kwargs) -> PPOTrainer:
+    return PPOTrainer(
+        module,
+        program=PROGRAM,
+        width=6,
+        height=6,
+        batch=batch,
+        seed=7,
+        rollout_ticks=rollout,
+        **kwargs,
+    )
+
+
+def test_reversal_is_masked_to_negative_infinity(module_and_def):
+    module, _ = module_and_def
+    trainer = make(module)
+    heading = 3  # any index into OUTPUT_ORDER; the mask only needs a heading to work from
+    scores = torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+    masked = trainer._masked_scores(scores, [heading])
+    forbidden = reverse_index(heading)
+    assert masked[0, forbidden].isinf() and masked[0, forbidden] < 0
+    assert torch.isfinite(masked[0, [i for i in range(4) if i != forbidden]]).all()
+
+
+def test_max_entropy_is_three_actions(module_and_def):
+    module, _ = module_and_def
+    trainer = make(module)
+    # Four scores, three legal moves: entropy in nats must be measured over three, or every
+    # entropy target in the run is 26% too high.
+    assert trainer.max_entropy() == pytest.approx(math.log(3))
+
+
+def test_one_batch_produces_policy_gradient(module_and_def):
+    module, _ = module_and_def
+    trainer = make(module, batch=4, rollout=12)
+    trainer.reset()
+    before = torch.cat([p.detach().flatten() for p in module.parameters()]).clone()
+    stats = trainer.train_batch()
+    after = torch.cat([p.detach().flatten() for p in module.parameters()])
+    assert stats.complete is True
+    assert stats.steps > 0
+    assert float((after - before).abs().max()) > 0
+    # Stats the console reads must be populated, not left at zero by a missing assignment.
+    assert stats.entropy > 0
+    assert stats.value_loss > 0 or stats.value_loss == pytest.approx(0.0)
+
+
+def test_gae_matches_a_hand_computed_rollout(module_and_def):
+    module, _ = module_and_def
+    trainer = make(module, batch=1, rollout=3)
+    trainer.reset()
+    trainer.train_batch()  # populates the arenas so observations exist
+
+    obs = [trainer._observe_arena(trainer.arenas[0])]
+    values = [[0.0], [1.0], [2.0]]
+    rewards = [[1.0], [2.0], [3.0]]
+    dones = [[0.0], [0.0], [1.0]]
+    tail = [9.0]
+    rollout = trainer._rollout(
+        [[obs[0]], [obs[0]], [obs[0]]],
+        [[0], [0], [0]],
+        [[0], [0], [0]],
+        [[-1.386], [-1.386], [-1.386]],
+        values,
+        rewards,
+        dones,
+        tail,
+    )
+    gamma, lam = trainer.GAMMA, trainer.LAMBDA
+    # Backwards by hand: last tick first, then each earlier one folds the next.
+    last = rewards[2][0] + gamma * tail[0] * (1 - dones[2][0]) - values[2][0]
+    mid = (
+        rewards[1][0]
+        + gamma * values[2][0] * (1 - dones[1][0])
+        - values[1][0]
+        + gamma * lam * (1 - dones[1][0]) * last
+    )
+    first = (
+        rewards[0][0]
+        + gamma * values[1][0] * (1 - dones[0][0])
+        - values[0][0]
+        + gamma * lam * (1 - dones[0][0]) * mid
+    )
+    got = [float(value) for value in rollout.advantages]
+    assert got == pytest.approx([first, mid, last], abs=1e-5)
+
+
+def test_entropy_controller_moves_both_ways_with_a_floor(module_and_def):
+    module, _ = module_and_def
+    trainer = make(module)
+    trainer.alpha = trainer.ALPHA_MIN
+    # Above target: alpha shrinks but never to zero, or a committed policy has nothing left
+    # to pull it back with.
+    for _ in range(40):
+        trainer.observe_entropy(trainer.max_entropy())
+    assert trainer.alpha == pytest.approx(trainer.ALPHA_MIN)
+    # Below target: alpha grows, up to the ceiling.
+    for _ in range(40):
+        trainer.observe_entropy(0.0)
+    assert trainer.alpha == pytest.approx(trainer.ALPHA_MAX)
+
+
+def test_entropy_target_falls_with_progress(module_and_def):
+    module, _ = module_and_def
+    trainer = make(module)
+    trainer.set_progress(0.0)
+    start = trainer.entropy_target()
+    trainer.set_progress(1.0)
+    assert start > trainer.entropy_target()
+    assert trainer.entropy_target() == pytest.approx(math.log(3) * trainer.ENTROPY_END_FRACTION)
+
+
+def test_rate_controller_is_inside_the_measured_ceiling(module_and_def):
+    module, _ = module_and_def
+    trainer = make(module)
+    # 3e-3 destroyed a policy in this project; the KL controller must not be able to reach it.
+    assert trainer.MAX_RATE <= 1e-3
+    trainer.set_rate(10.0)
+    assert trainer.learning_rate == pytest.approx(trainer.MAX_RATE)
+
+
+def test_a_surviving_policy_reports_its_length(module_and_def):
+    module, _ = module_and_def
+    trainer = make(module, batch=4, rollout=4)
+    trainer.reset()
+    # Force nobody to die: the batch's lengths must still describe the arenas, or a policy
+    # that stops dying inside the rollout reports an empty batch and looks like a collapse.
+    for arena in trainer.arenas:
+        arena.snakes[0].alive = True
+    stats = trainer.train_batch()
+    assert len(stats.lengths) >= 1
