@@ -400,7 +400,20 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         if frozen_steps is None:
             frozen_steps = measured_steps
         steps_per_batch = frozen_steps
-        if open_ended:
+        if not isinstance(trainer, BatchedTrainer):
+            # PPO steers its rate by KL and DQN by a fixed Adam step. The planned schedule is
+            # the per-tick trainer's, and running it over another learner overwrites the rate
+            # that learner chose for itself: job 107 was pinned at 2.05e-04 by the plan while
+            # its KL controller wanted otherwise. Progress is still reported, because the
+            # entropy target is a function of it, and the way back is the same rule for all.
+            trainer.set_progress(
+                0.0 if open_ended else min(1.0, job.batches_done / max(1, job.batches))
+            )
+            declines = apply_rollback(
+                job, trainer, module, best_state, best_score, best_length,
+                food_per_life, declines, None,
+            )
+        elif open_ended:
             # No length to divide a budget by, so the curve decides. The measurement is food a
             # life, which is the one number that means the same thing at every stage and is
             # what the population selects on - length pays for circling.
@@ -458,16 +471,6 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             declines = apply_rollback(
                 job, trainer, module, best_state, best_score, best_length,
                 food_per_life, declines, chosen_rate,
-            )
-
-        if not isinstance(trainer, BatchedTrainer):
-            # PPO steers its rate by KL and DQN by a fixed Adam step; neither has a planned
-            # schedule to recompute. They still need the way back, and the entropy target that
-            # PPO holds is set from the run's progress here.
-            trainer.set_progress(0.0 if open_ended else min(1.0, job.batches_done / max(1, job.batches)))
-            declines = apply_rollback(
-                job, trainer, module, best_state, best_score, best_length,
-                food_per_life, declines, None,
             )
 
         # Two kinds of stop, and the difference is what happens to this batch.

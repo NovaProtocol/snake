@@ -256,3 +256,24 @@ def test_every_line_the_job_writes_works_for_ppo(module_and_def):
     rate = getattr(trainer, "learning_rate", None) or getattr(trainer, "step_rate", 0.0)
     assert rate > 0
     assert stats.entropy_beta >= 0 and stats.entropy_boost >= 1.0
+
+
+def test_the_planned_rate_schedule_is_the_per_tick_trainers_only():
+    """It used to run over every learner and overwrite the rate the learner chose.
+
+    Job 107 ran PPO pinned at 2.05e-04 by the legacy schedule while its KL controller was
+    deciding something else - the console said so twice a batch. Structural, because the
+    branch needs a database and a worker to reach; the cost of the check is nothing.
+    """
+    import inspect
+
+    from trainer import jobs
+
+    source = inspect.getsource(jobs.run_job)
+    guard = source.index("if not isinstance(trainer, BatchedTrainer):")
+    chain = source.index("elif open_ended:", guard)
+    planner = source.index("rate_for_job(", chain)
+    # The guard comes first, the open-ended controller and the planned schedule are its elif
+    # branches, so only a BatchedTrainer reaches the planner.
+    assert guard < chain < planner
+    assert source.count("rate_for_job(") == 1
