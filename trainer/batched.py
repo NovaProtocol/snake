@@ -60,8 +60,10 @@ class BatchStats:
     weight_delta: float = 0.0
     steps: int = 0
     displacement: float = 0.0
-    # How much the entropy weight was multiplied this batch (1.0 = no correction).
+    # How much the entropy weight was multiplied this batch (1.0 = no correction), and the
+    # annealed weight it multiplied - their product is the coefficient on the entropy term.
     entropy_boost: float = 1.0
+    entropy_beta: float = 0.0
 
     @property
     def mean_length(self) -> float:
@@ -162,8 +164,14 @@ class BatchedTrainer:
     # to a direction that looked good by luck, late it is noise. Held at 0.01 it becomes the
     # only term with any gradient once the advantage shrinks, which pushes the policy back
     # towards uniform - the opposite of learning.
+    #
+    # The anneal has a floor, because annealing to 0.001 made the term arithmetically
+    # irrelevant exactly when it was needed: at 92% progress the weight was 0.0017, a live
+    # boost was x5, and the term came to 1.7e-4 against an advantage of order 1. A policy that
+    # had collapsed to entropy 0.018 by batch 1 could not be recovered by it. The weight still
+    # leaves the way early, but the floor keeps the boosted term able to act.
     ENTROPY_START = 0.01
-    ENTROPY_END = 0.001
+    ENTROPY_MIN_BETA = 0.004
 
     # The policy's own entropy, below which it has committed to one action per state.
     #
@@ -179,8 +187,12 @@ class BatchedTrainer:
     # four actions; a third of that leaves the policy free to prefer a direction while still
     # able to try another. The weight is adjusted towards this target every batch, which is the
     # part a fixed bonus cannot do: 0.01 held the policy at 0.07 nats for two thousand batches.
+    # Doubling per batch below the target rather than 1.15: the cap is reached in five batches
+    # instead of twenty-four, and by twenty-four the base weight has annealed further, so the
+    # ceiling used to cost more than it earned. 0.004 x 32 = 0.128 is the coefficient's
+    # ceiling, about 13% of the advantage term.
     TARGET_ENTROPY = 0.45
-    ENTROPY_GAIN_UP = 1.15
+    ENTROPY_GAIN_UP = 2.0
     ENTROPY_GAIN_DOWN = 0.9
 
     @classmethod
@@ -567,6 +579,7 @@ class BatchedTrainer:
             # The entropy weight follows the policy's own entropy, in both directions.
             self.observe_entropy(stats.entropy)
         stats.entropy_boost = self.entropy_boost
+        stats.entropy_beta = self.entropy_beta
         with torch.no_grad():
             moved = 0.0
             for name, tensor in self.module.state_dict().items():
@@ -761,15 +774,17 @@ class BatchedTrainer:
             self.entropy_boost = max(1.0, self.entropy_boost * self.ENTROPY_GAIN_DOWN)
 
     def set_progress(self, progress: float) -> None:
-        """Move the entropy weight from `ENTROPY_START` to `ENTROPY_END` over the run.
+        """Move the entropy weight from `ENTROPY_START` to `ENTROPY_MIN_BETA` over the run.
 
         Held fixed it becomes the only term with a gradient once the advantage is small - and
         maximising entropy pushes the policy back towards uniform, which is the opposite of
         learning. Annealed, it does its job early (stay uncommitted long enough to try things)
-        and gets out of the way later.
+        and gets out of the way later - but not out of sight: the anneal is floored at
+        `ENTROPY_MIN_BETA`, so the boost still has something to multiply.
         """
         self._progress = min(1.0, max(0.0, progress))
-        self.entropy_beta = self.ENTROPY_START + (self.ENTROPY_END - self.ENTROPY_START) * self._progress
+        annealed = self.ENTROPY_START + (self.ENTROPY_MIN_BETA - self.ENTROPY_START) * self._progress
+        self.entropy_beta = max(self.ENTROPY_MIN_BETA, annealed)
 
     def set_rate(self, rate: float) -> None:
         """Change the learning rate mid-run.

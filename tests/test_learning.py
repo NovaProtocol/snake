@@ -331,8 +331,36 @@ def test_the_entropy_weight_anneals_with_the_run():
     trainer.set_progress(0.5)
     mid = trainer.entropy_beta
     trainer.set_progress(1.0)
-    assert trainer.entropy_beta == pytest.approx(BatchedTrainer.ENTROPY_END)
-    assert BatchedTrainer.ENTROPY_END < mid < BatchedTrainer.ENTROPY_START
+    assert trainer.entropy_beta == pytest.approx(BatchedTrainer.ENTROPY_MIN_BETA)
+    assert BatchedTrainer.ENTROPY_MIN_BETA < mid < BatchedTrainer.ENTROPY_START
+
+
+def test_a_shortfall_reaches_the_cap_and_the_term_survives_the_anneal():
+    """The guard has to be arithmetically able to act, not merely present.
+
+    Annealing to 0.001 left the boosted term at 1.7e-4 of the advantage term at 92% progress,
+    against a policy that had already collapsed to entropy 0.018 by batch 1. Five shortfall
+    batches have to reach the cap, and the coefficient at full progress - the smallest it ever
+    gets - has to stay above the point where it can move entropy at all.
+    """
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.batched import BatchedTrainer
+    from trainer.to_torch import build
+
+    module, _ids, _names = build(simple_hidden(10, 10), 10, 10)
+    trainer = BatchedTrainer(module, program={"version": 1, "ops": [], "reward": ""}, width=10, height=10, batch=4)
+
+    for _ in range(4):
+        trainer.observe_entropy(0.0)
+    assert trainer.entropy_boost < BatchedTrainer.ENTROPY_BOOST_MAX, trainer.entropy_boost
+    trainer.observe_entropy(0.0)
+    assert trainer.entropy_boost == pytest.approx(BatchedTrainer.ENTROPY_BOOST_MAX)
+
+    trainer.set_progress(1.0)
+    effective = trainer.entropy_beta * trainer.entropy_boost
+    assert effective >= 0.1, effective
 
 
 def test_a_batch_reports_what_the_optimiser_did():

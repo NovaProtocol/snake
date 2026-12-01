@@ -452,6 +452,10 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         current_rate = (
             trainer.learning_rate if isinstance(trainer, BatchedTrainer) else trainer.step_rate
         )
+        # The coefficient actually on the entropy term this batch, which is what the line had
+        # no way of showing before: `ent 0.02` says how committed the policy is, `w` says how
+        # much the loss is charging it for that.
+        entropy_weight = stats.entropy_beta * stats.entropy_boost
         where = (
             f"batch {job.batches_done} (open-ended)"
             if open_ended
@@ -463,7 +467,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             f"length min {stats.min_length} avg {stats.mean_length:.1f} "
             f"max {stats.max_length}, {stats.episodes} episodes ended, "
             f"{instance_tps:.2f} tps/snake, {batch_seconds:.0f}s, "
-            f"adv {stats.adv_std:.3f} ent {stats.entropy:.2f} "
+            f"adv {stats.adv_std:.3f} ent {stats.entropy:.2f} w {entropy_weight:.3f} "
             f"|dw| {stats.weight_delta:.2f} disp {stats.displacement:.2f}"
             + (f" boost x{stats.entropy_boost:.0f}" if stats.entropy_boost > 1.0 else ""),
         )

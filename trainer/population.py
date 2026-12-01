@@ -205,6 +205,7 @@ class PopulationTrainer:
             combined.weight_delta = max(combined.weight_delta, stats.weight_delta)
             combined.grad_norm = max(combined.grad_norm, stats.grad_norm)
             combined.entropy_boost = max(combined.entropy_boost, stats.entropy_boost)
+            combined.entropy_beta = max(combined.entropy_beta, stats.entropy_beta)
         if per_network:
             count = len(per_network)
             combined.adv_std = sum(stats.adv_std for stats in per_network) / count
