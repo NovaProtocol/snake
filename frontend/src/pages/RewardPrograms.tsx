@@ -125,6 +125,18 @@ export function RewardPrograms() {
     );
   }
 
+  async function remove(program: Program) {
+    const label = program.qualified || program.name || `program ${program.id}`;
+    if (!window.confirm(`Delete ${label}? This cannot be undone.`)) return;
+    const response = await fetch(`/api/reward-programs/${program.id}`, { method: "DELETE" });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      setError(body.detail ?? "Could not delete that program.");
+      return;
+    }
+    setItems((current) => current.filter((item) => item.id !== program.id));
+  }
+
   return (
     <div>
       <div className="row row--between">
@@ -262,6 +274,11 @@ export function RewardPrograms() {
               <Link className="button" to={`/reward-program/${program.id}`}>
                 Open
               </Link>
+              {program.mine ? (
+                <button className="small" onClick={() => void remove(program)}>
+                  Delete
+                </button>
+              ) : null}
             </div>
           </section>
         ))}

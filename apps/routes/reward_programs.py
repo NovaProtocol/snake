@@ -392,6 +392,30 @@ async def update_program(
     return {"ok": True, "id": row.id}
 
 
+@router.delete("/reward-programs/{program_id}")
+async def delete_program(
+    program_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove a library program. Only its owner may delete it.
+
+    There was no delete at all until now, so every experiment stayed in the library forever:
+    a mistyped name was permanent, a throwaway test program was permanent, and the only way to
+    take something out was to edit it until it meant nothing. The marks and favourites cascade
+    (`RewardProgramMark.program_id` has ON DELETE CASCADE); a training row that recorded the
+    program id in its metrics keeps the number and loses only the link, which is correct - the
+    run happened, the program is gone.
+    """
+    row = await db.get(RewardProgramRow, program_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Program not found")
+    require_owner(row.owner_id, user, "program")
+    await db.delete(row)
+    await db.commit()
+    return {"ok": True, "id": program_id}
+
+
 @router.get("/reward-programs/{program_id}")
 async def get_program_by_id(
     program_id: int,
