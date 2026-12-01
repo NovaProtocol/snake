@@ -323,7 +323,12 @@ class PPOTrainer:
     def train_batch(self, max_ticks: int | None = None) -> BatchStats:
         if not self.arenas:
             self.reset()
-        ticks = max_ticks or self.rollout_ticks
+        # `max_ticks` is a guard, not a length. The job passes 20,000 ("a batch runs until the
+        # snakes die", which is true of the per-tick trainer), and honouring it here made the
+        # rollout 20,000 ticks: the live snapshot read tick 208 and the memory grew 2.5 MB a
+        # tick towards the 3 GB limit. A rollout is the configured length; the guard can only
+        # shorten it.
+        ticks = self.rollout_ticks if not max_ticks else min(self.rollout_ticks, max_ticks)
         self.optimiser.param_groups[0]["lr"] = self.learning_rate
         self.critic_optimiser.param_groups[0]["lr"] = self.learning_rate
 

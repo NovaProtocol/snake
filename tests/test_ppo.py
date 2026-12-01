@@ -227,3 +227,20 @@ def test_minibatches_are_sized_not_counted(module_and_def):
     # A tiny rollout still gets at least four minibatches.
     assert trainer._minibatch_size(64) == 16
     assert trainer.MINIBATCHES_MAX <= 32
+
+
+def test_the_job_tick_guard_cannot_lengthen_a_rollout(module_and_def):
+    """The job passes a 20,000-tick guard meant for the per-tick trainer.
+
+    Honouring it as a length made one live batch collect 20,000 ticks of observations and grow
+    2.5 MB a tick into a 3 GB limit. The guard may shorten a rollout; it may not extend it.
+    """
+    module, _ = module_and_def
+    trainer = make(module, batch=2, rollout=32)
+    trainer.reset()
+    # `stats.ticks` counts arena-ticks, so the rollout length is that over the arena count.
+    stats = trainer.train_batch(max_ticks=20_000)
+    assert stats.ticks / trainer.batch <= 32
+    short = make(module, batch=2, rollout=32)
+    short.reset()
+    assert short.train_batch(max_ticks=8).ticks / short.batch <= 8
