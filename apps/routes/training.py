@@ -25,7 +25,7 @@ router = APIRouter(prefix="/api/training", tags=["training"])
 # cancel. The queue rules themselves live in `shared/queue.py` so the worker and the API
 # cannot disagree about who runs when.
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from shared.queue import (
     MAX_CONCURRENT,
@@ -57,6 +57,17 @@ class TrainSubmit(BaseModel):
     # `dqn` is Double DQN. The graph and the reward program are the same three either way.
     trainer: str = Field(default="policy", pattern="^(policy|ppo|dqn)$")
 
+    @model_validator(mode="after")
+    def _check_learner(self) -> "TrainSubmit":
+        # PPO and DQN train one network from one rollout buffer; a population would be silently
+        # ignored, and a job that quietly ran a different configuration than it was queued with
+        # is worse than a rejection.
+        if self.trainer in ("ppo", "dqn") and self.population != 1:
+            raise ValueError(
+                f"trainer {self.trainer} does not support a population"
+            )
+        return self
+
 
 @router.get("/jobs")
 async def list_jobs(
@@ -72,6 +83,7 @@ async def list_jobs(
                 "id": row.id,
                 "model_id": row.model_id,
                 "mode": row.mode,
+                "trainer": row.trainer,
                 "status": row.status,
                 "episodes": row.episodes,
                 "episodes_done": row.episodes_done,

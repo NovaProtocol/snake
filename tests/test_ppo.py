@@ -182,3 +182,20 @@ def test_a_surviving_policy_reports_its_length(module_and_def):
         arena.snakes[0].alive = True
     stats = trainer.train_batch()
     assert len(stats.lengths) >= 1
+
+
+def test_a_population_is_rejected_rather_than_ignored():
+    """PPO trains one network; a population would be silently dropped."""
+    from apps.routes.training import TrainSubmit
+
+    with pytest.raises(ValueError):
+        TrainSubmit(program={}, batches=1, batch_size=64, population=4, trainer="ppo")
+    # The legacy trainer still takes one.
+    assert TrainSubmit(program={}, batches=1, batch_size=64, population=4).trainer == "policy"
+
+
+def test_the_job_reports_which_learner_ran():
+    from shared.models import TrainingJob
+
+    job = TrainingJob(model_id=1, owner_id=1, trainer="ppo")
+    assert job.trainer == "ppo"

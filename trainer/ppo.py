@@ -102,7 +102,11 @@ class PPOTrainer:
     ROLLOUT_TICKS = 128
     GAMMA = 0.99
     LAMBDA = 0.95
-    EPOCHS = 4
+    # Two passes, not four. The update passes are the dominant cost of a batch - measured at
+    # 137 s per 256-arena batch on 20x20 with four - and halving them halves the wall clock of
+    # a run whose verdict depends on reaching 200 batches before the day ends. The 6x6 curve at
+    # two epochs is measured alongside the change, not assumed.
+    EPOCHS = 2
     MINIBATCHES = 4
     CLIP = 0.2
     # Approximate KL per update that the rate controller aims at, and the band it tolerates.

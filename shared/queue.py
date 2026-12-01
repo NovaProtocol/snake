@@ -298,6 +298,9 @@ async def progress(db: AsyncSession, job: TrainingJob) -> dict:
         "batches": job.batches,
         "batches_done": job.batches_done,
         "batch_size": job.batch_size,
+        "population": job.population,
+        # Which learner ran, so the page can name it instead of assuming the per-tick one.
+        "trainer": job.trainer,
         "error": job.error,
         "cancel_requested": job.cancel_requested,
         "force_stop": job.force_stop,
