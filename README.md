@@ -136,6 +136,11 @@ from. Nothing that pays off twenty ticks later carries a gradient through it, an
 board almost everything does; that is why its curve flattens at length 10-14 and stays there.
 `ppo` keeps the return, so a death fifty ticks later charges the opening that caused it.
 
+A batch is cut into **512-sample minibatches, between four and thirty-two of them**, rather than
+a fixed four. Both numbers were measured: at 20x20 and 512 arenas a fixed four made the minibatch
+grow to a size whose activations peaked at 3.5 GB - more than the container's limit - and the same
+change learns faster (6x6 at 25 batches: length 4.55 with four, 5.91 with thirty-two).
+
 `ppo` also owns two things the legacy trainer tuned by hand: a **critic over the observation**
 (a small convolution, not the 17 hand-built features) and a **KL controller** on the rate. Its
 entropy coefficient is a target, not a weight: it moves both ways, with a floor, towards

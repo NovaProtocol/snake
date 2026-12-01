@@ -214,3 +214,16 @@ def test_progress_is_reported_inside_a_rollout():
     assert seen, "no progress snapshot inside the rollout"
     assert seen[-1]["rollout"] == 32
     assert seen[-1]["tick"] % trainer.PROGRESS_EVERY == 0
+
+
+def test_minibatches_are_sized_not_counted(module_and_def):
+    """Four minibatches made the update pass own the memory: 3.5 GB at 512 arenas in a 3 GB box."""
+    module, _ = module_and_def
+    trainer = make(module)
+    # 16,384 samples: 512 a minibatch, the size that was measured fastest.
+    assert trainer._minibatch_size(16_384) == 512
+    # 65,536 samples: the count is capped, so the minibatch grows instead of the count.
+    assert trainer._minibatch_size(65_536) == 2048
+    # A tiny rollout still gets at least four minibatches.
+    assert trainer._minibatch_size(64) == 16
+    assert trainer.MINIBATCHES_MAX <= 32

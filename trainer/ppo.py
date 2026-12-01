@@ -110,7 +110,13 @@ class PPOTrainer:
     # a run whose verdict depends on reaching 200 batches before the day ends. The 6x6 curve at
     # two epochs is measured alongside the change, not assumed.
     EPOCHS = 2
-    MINIBATCHES = 4
+    # Minibatches are sized, not counted. A fixed count of four made the minibatch grow with the
+    # rollout, and the activation of one update pass is what owns the memory: at 20x20 and 512
+    # arenas, four minibatches peaked at 3.5 GB - more than the 3 GB the container has - while
+    # 512-sample minibatches peaked at 1.0 GB. It also learns faster, measured on both boards.
+    MINIBATCH_SIZE = 512
+    MINIBATCHES_MIN = 4
+    MINIBATCHES_MAX = 32
     CLIP = 0.2
     # Approximate KL per update that the rate controller aims at, and the band it tolerates.
     TARGET_KL = 0.015
@@ -469,6 +475,10 @@ class PPOTrainer:
 
     # -- optimisation ----------------------------------------------------------------
 
+    def _minibatch_size(self, count: int) -> int:
+        wanted = max(self.MINIBATCHES_MIN, min(self.MINIBATCHES_MAX, count // self.MINIBATCH_SIZE))
+        return max(1, count // max(1, wanted))
+
     def _optimise(self, rollout: Rollout) -> None:
         """Clipped policy updates over the rollout, then the two controllers.
 
@@ -479,7 +489,7 @@ class PPOTrainer:
         count = int(rollout.actions.shape[0])
         if count == 0:
             return
-        size = max(1, count // self.MINIBATCHES)
+        size = self._minibatch_size(count)
         approximate_kl: list[float] = []
         clipped: list[float] = []
         entropy_total = 0.0
