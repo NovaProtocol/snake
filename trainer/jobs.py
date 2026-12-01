@@ -84,6 +84,24 @@ def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
     return report
 
 
+# A batch is "a decline" when its food a life lands below this fraction of the best so far.
+# Two in a row is the trigger: one is noise, and the open-ended controller already learned that
+# cutting on a single batch is what turned job 98 into a rate yo-yo.
+ROLLBACK_FRACTION = 0.85
+ROLLBACK_BATCHES = 2
+
+
+def rollback_streak(score: float, best: float, streak: int) -> int:
+    """Consecutive batches below `ROLLBACK_FRACTION` of the best score, or zero.
+
+    Fed the same measurement the checkpoint is chosen on - food a life - so a run cannot be
+    rolled back to weights that were worse by the very number that triggered the rollback.
+    """
+    if best <= 0:
+        return 0
+    return streak + 1 if score < ROLLBACK_FRACTION * best else 0
+
+
 async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     """Train one job to completion, writing progress as it goes."""
     graph_row = (
@@ -150,6 +168,12 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     best_score = -1.0
     best_length = 0.0
     best_state: dict | None = None
+    # Steps per batch, measured once on the first completed batch and then fixed. See the
+    # comment where it is used: a rate derived from this batch's ticks made the rate rise when
+    # the policy got worse.
+    frozen_steps: int | None = None
+    # Finite runs had no rollback at all - the restore lived only in the open-ended branch.
+    declines = 0
 
     total_ticks = 0
     job.heartbeat_at = utcnow()
@@ -315,7 +339,17 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # every batch overshot. Recomputing it against the remaining batches keeps the rest of
         # the run inside the same displacement budget, which is a cooling schedule with a
         # measured reason rather than a guessed one.
-        steps_per_batch = max(1, round(stats.ticks / max(1, batch)))
+        measured_steps = max(1, round(stats.ticks / max(1, batch)))
+        # Frozen after the first batch, and the reason is job 105: it planned its rate from the
+        # ticks each batch actually ran, and a batch runs fewer ticks when its snakes die
+        # sooner. So the rate rose exactly as the policy got worse - "6.25e-04 planned from
+        # ~160 steps a batch" early, "1.00e-03 planned from ~68 steps" late, average length
+        # falling 14.6 -> 7.8 over the same twenty batches. The rate is an input to the policy
+        # and must not be a function of the policy's own score. One measurement, then a
+        # schedule that only cools.
+        if frozen_steps is None:
+            frozen_steps = measured_steps
+        steps_per_batch = frozen_steps
         if open_ended:
             # No length to divide a budget by, so the curve decides. The measurement is food a
             # life, which is the one number that means the same thing at every stage and is
@@ -369,6 +403,39 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                     f"({planned:.2e} planned from ~{steps_per_batch} steps a batch, "
                     f"halved by the end)",
                 )
+
+            # A rollback, which a finite run did not have.
+            #
+            # The controller, its rate decision and its restore all lived inside the
+            # open-ended branch, so a run with a planned batch count had no way back at all.
+            # Job 105 was 20 batches from resumed weights: average length 14.65 -> 7.76,
+            # entropy 0.018 -> 0.014, and not one line in its console about a restore because
+            # there was no code path to reach. The rate stays the plan's here; only the way
+            # back is added.
+            if best_state is None:
+                declines = 0
+            else:
+                declines = rollback_streak(food_per_life, best_score, declines)
+                if declines >= ROLLBACK_BATCHES:
+                    # Same shape as the open-ended restore: a population goes back whole,
+                    # because restoring one copy of four trains a mix of the best policy and
+                    # three collapsed ones.
+                    if isinstance(trainer, PopulationTrainer):
+                        trainer.restore(best_state)
+                        module.load_state_dict(best_state)
+                    else:
+                        module.load_state_dict(best_state)
+                    # Halve the rate on the way back. Adam's moments are not part of the
+                    # checkpoint, so the first steps after a restore carry the momentum that
+                    # took the run downhill; a halved rate is what keeps them from repeating it.
+                    trainer.set_rate(chosen_rate * 0.5)
+                    append_console(
+                        job,
+                        f"restored the best weights after {declines} batches below "
+                        f"{ROLLBACK_FRACTION:.0%} of the best ({best_score:.2f} food a life, "
+                        f"length {best_length:.1f}); rate halved to {chosen_rate * 0.5:.2e}",
+                    )
+                    declines = 0
 
         # Two kinds of stop, and the difference is what happens to this batch.
         #
