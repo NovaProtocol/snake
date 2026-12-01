@@ -549,9 +549,10 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 "displacement": round(stats.displacement, 4),
             },
         )
-        current_rate = (
-            trainer.learning_rate if isinstance(trainer, BatchedTrainer) else trainer.step_rate
-        )
+        # Every learner has a `learning_rate`; only a population has a per-generation step, and
+        # only the per-tick trainer reports it as `step_rate`. Reading the attribute blindly is
+        # what failed job 106 with "'PPOTrainer' object has no attribute 'step_rate'".
+        current_rate = getattr(trainer, "learning_rate", None) or getattr(trainer, "step_rate", 0.0)
         # The coefficient actually on the entropy term this batch, which is what the line had
         # no way of showing before: `ent 0.02` says how committed the policy is, `w` says how
         # much the loss is charging it for that.

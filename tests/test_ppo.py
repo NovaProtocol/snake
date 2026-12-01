@@ -244,3 +244,15 @@ def test_the_job_tick_guard_cannot_lengthen_a_rollout(module_and_def):
     short = make(module, batch=2, rollout=32)
     short.reset()
     assert short.train_batch(max_ticks=8).ticks / short.batch <= 8
+
+
+def test_every_line_the_job_writes_works_for_ppo(module_and_def):
+    """The console line reads a rate and an entropy weight; a learner without one must not fail."""
+    module, _ = module_and_def
+    trainer = make(module, batch=2, rollout=8)
+    trainer.reset()
+    stats = trainer.train_batch()
+    # The job's own expression, verbatim: ppo must satisfy it.
+    rate = getattr(trainer, "learning_rate", None) or getattr(trainer, "step_rate", 0.0)
+    assert rate > 0
+    assert stats.entropy_beta >= 0 and stats.entropy_boost >= 1.0
