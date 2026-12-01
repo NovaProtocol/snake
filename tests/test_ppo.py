@@ -199,3 +199,18 @@ def test_the_job_reports_which_learner_ran():
 
     job = TrainingJob(model_id=1, owner_id=1, trainer="ppo")
     assert job.trainer == "ppo"
+
+
+def test_progress_is_reported_inside_a_rollout():
+    """A batch that takes minutes must not be silent: a stall and a slow batch look alike."""
+    module, _inputs, _nodes = build(graph(), 6, 6)
+    seen: list[dict] = []
+    trainer = PPOTrainer(
+        module, program=PROGRAM, width=6, height=6, batch=2, seed=3,
+        rollout_ticks=32, on_progress=seen.append,
+    )
+    trainer.reset()
+    trainer.train_batch()
+    assert seen, "no progress snapshot inside the rollout"
+    assert seen[-1]["rollout"] == 32
+    assert seen[-1]["tick"] % trainer.PROGRESS_EVERY == 0

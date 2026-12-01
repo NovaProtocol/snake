@@ -81,8 +81,6 @@ class ObservationCritic(torch.nn.Module):
 class Rollout:
     """One batch of experience, flattened and ready to be cut into minibatches."""
 
-    planes: torch.Tensor
-    extras: torch.Tensor
     actions: torch.Tensor
     logprobs: torch.Tensor
     values: torch.Tensor
@@ -99,7 +97,12 @@ class Rollout:
 
 
 class PPOTrainer:
-    ROLLOUT_TICKS = 128
+    # Rollout length per arena. 128 measured better per tick on 6x6 in the long run, but a
+    # 512-arena 128-tick batch did not finish in 25 minutes on the training host, and a run that
+    # cannot produce a batch produces no curve. At 64 ticks and 256 arenas a batch is 16,384
+    # samples, four times cheaper, and 6x6 reached 4.75 length at 491k ticks against 3.9 for the
+    # 128-tick version at the same tick count. More batches beats longer rollouts at this budget.
+    ROLLOUT_TICKS = 64
     GAMMA = 0.99
     LAMBDA = 0.95
     # Two passes, not four. The update passes are the dominant cost of a batch - measured at
@@ -132,7 +135,8 @@ class PPOTrainer:
     # that reached entropy 0.49 with alpha at 0.0000 had nothing left to pull with.
     ALPHA_MIN = 5e-4
     ALPHA_STEP = 1.5
-    PROGRESS_EVERY = 200
+    # Inside a 128-tick rollout, so the page sees movement within a batch that takes minutes.
+    PROGRESS_EVERY = 16
 
     def __init__(
         self,
@@ -385,6 +389,20 @@ class PPOTrainer:
                     self.arenas[slot] = self._spawn(slot)
                     self.last_ate[slot] = 0
 
+            if self.on_progress is not None and _step % self.PROGRESS_EVERY == 0:
+                self.on_progress(
+                    {
+                        "tick": _step,
+                        "rollout": ticks,
+                        "finished": stats.episodes,
+                        "alive": sum(1 for arena in self.arenas if arena.snakes[0].alive),
+                        "lengths": [
+                            arena.snakes[0].length
+                            for arena in self.arenas
+                            if arena.snakes[0].alive
+                        ],
+                    }
+                )
             obs_ticks.append(observations)
             heading_ticks.append(headings)
             actions.append([int(value) for value in chosen])
@@ -588,10 +606,10 @@ class PPOTrainer:
                 flat_advantages.append(advantages[t][slot])
                 flat_returns.append(advantages[t][slot] + values[t][slot])
 
-        planes, extras = self._split(flat_obs)
+        # No stacked planes here: the observations stay as arrays and each minibatch stacks only
+        # what it needs. Stacking the whole rollout up front allocated roughly 300 MB a batch at
+        # 512 arenas and then ignored it, because `_optimise` stacks its own rows.
         return Rollout(
-            planes=planes,
-            extras=extras,
             actions=torch.tensor(flat_actions, dtype=torch.long),
             logprobs=torch.tensor(flat_logprobs, dtype=torch.float32),
             values=torch.tensor([value for row in values for value in row], dtype=torch.float32),
