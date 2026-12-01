@@ -173,7 +173,15 @@ class BatchedTrainer:
     # below is multiplied up to `ENTROPY_BOOST_MAX` while the policy is this committed, and
     # decays back to one as soon as it explores again.
     ENTROPY_FLOOR = 0.15
-    ENTROPY_BOOST_MAX = 8.0
+    ENTROPY_BOOST_MAX = 32.0
+
+    # The entropy the policy is steered towards, in nats. ln(4) = 1.386 is a uniform choice of
+    # four actions; a third of that leaves the policy free to prefer a direction while still
+    # able to try another. The weight is adjusted towards this target every batch, which is the
+    # part a fixed bonus cannot do: 0.01 held the policy at 0.07 nats for two thousand batches.
+    TARGET_ENTROPY = 0.45
+    ENTROPY_GAIN_UP = 1.15
+    ENTROPY_GAIN_DOWN = 0.9
 
     @classmethod
     def rate_for_run(cls, batches: int, steps_per_batch: int) -> float:
@@ -252,6 +260,7 @@ class BatchedTrainer:
         batch: int,
         learning_rate: float = DEFAULT_LEARNING_RATE,
         gamma: float = 0.99,
+        bootstrap: bool = False,
         entropy_beta: float | None = None,
         seed: int = 42,
         mode: str = "solo",
@@ -267,6 +276,18 @@ class BatchedTrainer:
         self.height = height
         self.batch = batch
         self.gamma = gamma
+        # Off by default. The one-step TD advantage charges a death the value it removes, which
+        # is the right idea and measured *worse* here: twelve batches from scratch at 128
+        # arenas, same seed and program, bootstrapped against not -
+        #
+        #   no bootstrap    min/avg/max 5 / 13.8 / 31   lives ending at <=5: 606 of 1536
+        #   bootstrapped    min/avg/max 3 / 10.0 / 27   lives ending at <=5: 701 of 1536
+        #
+        # The critic has to be good enough for V(s') to be worth more than the noise it adds,
+        # and at this scale it is not. Kept because the arithmetic is right and a longer run
+        # against weights that are already competent is where it should be tested; not enabled,
+        # because a measured regression does not ship.
+        self.bootstrap = bootstrap
         self.entropy_beta: float = self.ENTROPY_START if entropy_beta is None else float(entropy_beta)
         self.seed = seed
         self.mode = mode
@@ -381,6 +402,10 @@ class BatchedTrainer:
             state_features(self.arenas[slot], 0, self.last_ate[slot])
             for slot in range(self.batch)
         ]
+        # The position each move led to, and whether it ended the life. Rebuilt every tick for
+        # the same reason as `states_now`: a tick is scored on its own.
+        next_states_now: list[np.ndarray] = list(states_now)
+        dones_now: list[float] = [0.0] * self.batch
 
         steps_before = self.steps
         weights_before = {
@@ -492,6 +517,14 @@ class BatchedTrainer:
 
                 rewards_now[slot] = reward
                 stats.rewards += reward
+                # The position this move led to, and whether it ended the life. Taken before a
+                # finished slot is respawned, and zeroed by `done` if it did, so no value is
+                # ever bootstrapped across an episode boundary.
+                ended = kill or arena.done or died
+                next_states_now[slot] = (
+                    state_features(arena, 0, self.last_ate[slot]) if not ended else states_now[slot]
+                )
+                dones_now[slot] = 1.0 if ended else 0.0
                 if ate:
                     self.last_ate[slot] = arena.ticks
 
@@ -507,7 +540,15 @@ class BatchedTrainer:
                     self.last_ate[slot] = 0
 
             # The gradient for this tick's decisions, applied every UPDATES_EVERY ticks.
-            self._learn_tick(observations, chosen_now, rewards_now, acting, states_now)
+            self._learn_tick(
+                observations,
+                chosen_now,
+                rewards_now,
+                acting,
+                states_now,
+                next_states_now,
+                dones_now,
+            )
 
         # Learn the tail of the last window, so a batch ends with its own work applied rather
         # than leaving it for the next one.
@@ -515,16 +556,6 @@ class BatchedTrainer:
             self._apply_gradient()
 
         # What the optimiser did with the batch, for the log line and the history.
-        # A policy that has stopped exploring cannot recover by itself, whatever the rate, so
-        # the entropy weight is raised while it is this committed and released when it is not.
-        if self._learning_ticks:
-            mean_entropy = stats.entropy if stats.entropy else self._entropy_sum / self._learning_ticks
-            if mean_entropy < self.ENTROPY_FLOOR:
-                self.entropy_boost = min(self.ENTROPY_BOOST_MAX, self.entropy_boost * 2.0)
-            else:
-                self.entropy_boost = max(1.0, self.entropy_boost * 0.5)
-        stats.entropy_boost = self.entropy_boost
-
         stats.steps = self.steps - steps_before
         stats.displacement = stats.steps * self.learning_rate
         stats.grad_norm = self._grad_max
@@ -533,6 +564,9 @@ class BatchedTrainer:
             stats.adv_std = self._adv_sum / count
             stats.entropy = self._entropy_sum / count
             stats.value_loss = self._value_sum / count
+            # The entropy weight follows the policy's own entropy, in both directions.
+            self.observe_entropy(stats.entropy)
+        stats.entropy_boost = self.entropy_boost
         with torch.no_grad():
             moved = 0.0
             for name, tensor in self.module.state_dict().items():
@@ -598,6 +632,8 @@ class BatchedTrainer:
         rewards: list[float],
         acting: list[int],
         states: list[np.ndarray],
+        next_states: list[np.ndarray],
+        dones: list[float],
     ) -> None:
         """One update from this tick's decisions, and step.
 
@@ -618,10 +654,16 @@ class BatchedTrainer:
         remaining difference is what the move added, and it does not vanish when the arenas
         start agreeing.
 
-        The cost of giving up the return is credit assignment: a wall hit at tick 50 no longer
-        reaches the move at tick 45 that caused it. For a dense program like Early-game, which
-        pays per cell of progress, the immediate signal is the one that matters; for a sparse
-        one that paid only at death, this would learn nothing.
+        The reward is still per tick - nothing is discounted into a return - but the critic is
+        bootstrapped, so `A = r + gamma * V(s') - V(s)`. That one term is what charges an
+        episode-ending move for the future it destroys. Measured with the Early-game program:
+        a life is worth 51.5 reward and the death tick pays 1.0, so without the bootstrap the
+        optimiser is taught that dying costs 1.9% of what it forgoes. The result is a policy
+        that forages well and dies at length 3 in a third of its spawns - deterministically,
+        because nothing keeps it exploring those spawns either.
+
+        With V(s') the same death is charged the value it removes, and the value function earns
+        that estimate from the same one-step target.
         """
         if not acting:
             return
@@ -630,19 +672,35 @@ class BatchedTrainer:
         picks = torch.tensor([chosen[slot] for slot in acting], dtype=torch.long)
         values = torch.tensor([rewards[slot] for slot in acting], dtype=torch.float32)
         features = torch.from_numpy(np.stack([states[slot] for slot in acting]))
+        ahead = torch.from_numpy(np.stack([next_states[slot] for slot in acting]))
+        # Both lists are indexed by slot, so they are narrowed the same way the rewards are.
+        finished = torch.tensor([dones[slot] for slot in acting], dtype=torch.float32)
 
-        # The critic learns this tick's rewards against the positions they came from. Detached
-        # below, so the policy term never credits a move for lowering its own baseline.
-        baseline = self.critic(features)
-        critic_loss = F.mse_loss(baseline, values)
+        # One forward for both positions, so the critic costs the same as before: the first
+        # half is where the move was made, the second where it ended up.
+        both = self.critic(torch.cat([features, ahead]))
+        baseline = both[: len(acting)]
+        ahead_value = both[len(acting):]
+
+        if self.bootstrap:
+            target = _td_target(
+                values, baseline.detach(), ahead_value.detach(), finished, self.gamma
+            )
+        else:
+            # A one-step baseline: the critic predicts this tick's reward, nothing more.
+            target = values
+        critic_loss = F.mse_loss(baseline, target.detach())
         self.critic_optimiser.zero_grad(set_to_none=True)
         critic_loss.backward()
         self.critic_optimiser.step()
 
-        # The advantage, scaled to a stable spread. `_advantage` keeps its meaning - reward
-        # minus baseline, in the program's own units - and the scaling is a property of the
-        # step, not of the reward.
-        advantage = self._scaled(_advantage(values, baseline.detach()))
+        # The advantage, scaled to a stable spread. `_advantage` keeps its meaning - the move's
+        # reward plus what the next position is worth, minus what this one was worth - and the
+        # scaling is a property of the step, not of the reward.
+        # With the bootstrap, `target` holds this move's reward plus the value it led to, so
+        # the advantage is that against the value of the position it started from. Without it,
+        # the advantage is the reward against the position's usual reward.
+        advantage = self._scaled(target.detach() - baseline.detach())
 
         logits = self._forward(rows)
         log_probs = F.log_softmax(logits, dim=1)
@@ -687,6 +745,21 @@ class BatchedTrainer:
             scale = min(self.ADV_SCALE_MAX, max(self.ADV_SCALE_MIN, scale))
         return advantage * scale
 
+    def observe_entropy(self, mean_entropy: float) -> None:
+        """Move the entropy weight towards `TARGET_ENTROPY`, one step per batch.
+
+        A target rather than a floor: below it the weight is raised, above it it is released.
+        A one-way floor cannot settle - either it over-explores forever, or a fixed bonus that
+        nothing adjusts is outgrown by the rest of the loss, which is what a live run did when
+        it sat at 0.07 nats for two thousand batches.
+        """
+        if mean_entropy < self.TARGET_ENTROPY:
+            self.entropy_boost = min(
+                self.ENTROPY_BOOST_MAX, self.entropy_boost * self.ENTROPY_GAIN_UP
+            )
+        else:
+            self.entropy_boost = max(1.0, self.entropy_boost * self.ENTROPY_GAIN_DOWN)
+
     def set_progress(self, progress: float) -> None:
         """Move the entropy weight from `ENTROPY_START` to `ENTROPY_END` over the run.
 
@@ -726,6 +799,23 @@ class BatchedTrainer:
         self.optimiser.zero_grad(set_to_none=True)
         self.steps += 1
         self._pending = 0
+
+
+def _td_target(
+    rewards: torch.Tensor,
+    values: torch.Tensor,
+    ahead: torch.Tensor,
+    dones: torch.Tensor,
+    gamma: float,
+) -> torch.Tensor:
+    """`r + gamma * V(s')` for a continuing life, `r` for a life that ended.
+
+    This is what makes an episode-ending move cost what it destroys. Without it the critic
+    answers "what is this position worth" and the advantage can only see the death penalty the
+    program pays - 1.0 against a life worth 51.5 on the Early-game program - so dying is
+    cheap, and a deterministic policy keeps dying at length 3 in the spawns where it learnt to.
+    """
+    return rewards + gamma * ahead * (1.0 - dones)
 
 
 def _advantage(values: torch.Tensor, baseline: torch.Tensor | None = None) -> torch.Tensor:

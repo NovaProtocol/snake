@@ -408,3 +408,69 @@ def test_a_committed_policy_gets_more_entropy_pressure():
         observed.append(trainer.entropy_boost)
     assert observed, "no batch ran"
     assert all(1.0 <= boost <= BatchedTrainer.ENTROPY_BOOST_MAX for boost in observed), observed
+
+
+# The credit hole. With a per-tick advantage and no bootstrap, an episode-ending move is
+# charged only the death penalty the program pays. Measured on the Early-game program with a
+# route-following snake: a life is worth 51.5 reward and the death tick pays 1.0, so dying cost
+# 1.9% of what it forgoes. The policy foraged well and died at length 3 in about a third of its
+# spawns - deterministically, because nothing kept it exploring them either.
+
+
+def test_a_death_is_charged_the_value_it_removes():
+    """`r + gamma * V(s')` for a continuing move, `r` for a life-ending one."""
+    torch = pytest.importorskip("torch")
+
+    from trainer.batched import _td_target
+
+    rewards = torch.tensor([0.25, 0.25])
+    values = torch.tensor([1.0, 1.0])
+    ahead = torch.tensor([10.0, 10.0])
+    dones = torch.tensor([0.0, 1.0])
+
+    target = _td_target(rewards, values, ahead, dones, 0.99)
+    assert float(target[0]) == pytest.approx(0.25 + 0.99 * 10.0)
+    assert float(target[1]) == pytest.approx(0.25), (
+        "a finished life must not inherit the value of the fresh one respawned in its slot"
+    )
+
+
+def test_bootstrapping_makes_dying_cost_what_it_forgoes():
+    """The number that matters: the difference between surviving and dying, per move."""
+    torch = pytest.importorskip("torch")
+
+    from trainer.batched import _td_target
+
+    reward, future = 0.25, 10.0
+    target = _td_target(
+        torch.tensor([reward, reward]),
+        torch.tensor([1.0, 1.0]),
+        torch.tensor([future, future]),
+        torch.tensor([0.0, 1.0]),
+        0.99,
+    )
+    baseline = 1.0
+    survives = float(target[0]) - baseline
+    dies = float(target[1]) - baseline
+    assert survives - dies == pytest.approx(0.99 * future)
+    assert survives > dies
+
+
+def test_the_entropy_weight_follows_a_target_in_both_directions():
+    """A one-way floor cannot settle: it over-explores or gets outgrown."""
+    torch = pytest.importorskip("torch")
+
+    from shared.graph import simple_hidden
+    from trainer.batched import BatchedTrainer
+    from trainer.to_torch import build
+
+    module, _ids, _names = build(simple_hidden(10, 10), 10, 10)
+    trainer = BatchedTrainer(
+        module, program={"version": 1, "ops": [], "reward": ""}, width=10, height=10, batch=4
+    )
+    trainer.observe_entropy(0.01)
+    raised = trainer.entropy_boost
+    assert raised > 1.0
+    for _ in range(200):
+        trainer.observe_entropy(1.3)
+    assert trainer.entropy_boost == pytest.approx(1.0), "the weight must come back down"
