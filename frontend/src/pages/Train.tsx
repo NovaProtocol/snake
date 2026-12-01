@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom";
 import { api, type ModelSummary } from "../api";
 import { SeriesChart, useSeries } from "../components/SeriesChart";
 import { Board, laneHue } from "../components/Board";
-import { fetchWeights, resetWeights, uploadWeights } from "../train/weights";
+import { fetchWeights, resetWeights } from "../train/weights";
 import { TrainerPool, workerCount } from "../train/trainerPool";
 import { ServerTraining } from "../components/ServerTraining";
 import { ModelLog } from "../components/ModelLog";
@@ -344,10 +344,12 @@ export function Train() {
       clearInterval(paint);
       setRunning(false);
       series.flush();
-      // Kept alive: the Save button reads the merged state from the pool, and terminating
-      // the workers here made every save after a run report "nothing has been trained".
-      // The page disposes the pool when a new run starts or the component unmounts.
-      setStatus(`stopped after ${finished} episode(s) — upload to save the weights`);
+      // The pool is kept alive until the next run starts or the page unmounts, so the chart
+      // and the session's episode count stay readable after a stop.
+      setStatus(
+        `stopped after ${finished} episode(s) — a browser session is not saved; ` +
+          `the server trainer is what writes this model`,
+      );
     } catch (caught) {
       setRunning(false);
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -391,70 +393,6 @@ export function Train() {
     }
   }, [modelId, refresh]);
 
-  const [uploading, setUploading] = useState(false);
-  const save = useCallback(async () => {
-    const instance = trainer.current;
-    if (!instance) return;
-    setUploading(true);
-    setError(null);
-    try {
-      const state = await instance.state();
-      if (!state) {
-        setError("nothing has been trained in this session yet");
-        return;
-      }
-      await uploadWeights(modelId, {
-        tensors: state.tensors,
-        graph_hash: "",
-        // The absolute total, counting earlier sessions. Saving twice sends the same
-        // number, so the stored count cannot drift.
-        episodes: state.episodes,
-        optimizer: {
-          step: state.step,
-          baseline: state.baseline,
-          adamM: state.adamM,
-          adamV: state.adamV,
-        },
-      });
-      // Saving weights only stores them. Publishing compiles them, benchmarks them and
-      // makes them the public model, which is what "save" means to someone training here.
-      // The work happens in the trainer worker, so this polls rather than waiting on the
-      // request: the whole thing outlasts the proxy timeout otherwise.
-      const wasPromoted = model?.live?.promoted_at ?? null;
-      await api.publish(modelId);
-      setStatus("uploaded. compiling and benchmarking…");
-      const deadline = Date.now() + 180_000;
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        const fresh = await api.model(modelId);
-        if (fresh.training?.status === "error") {
-          setError(fresh.training.error ?? "the compile failed");
-          return;
-        }
-        if (fresh.training?.publish_error) {
-          setError(`publish failed: ${fresh.training.publish_error}`);
-          return;
-        }
-        if (
-          fresh.live?.status === "ready" &&
-          fresh.live.promoted_at &&
-          fresh.live.promoted_at !== wasPromoted
-        ) {
-          setStatus(
-            `published as live version ${fresh.live.version} · ` +
-              `${state.episodes} episode(s) of training`,
-          );
-          void refresh();
-          return;
-        }
-      }
-      setStatus("uploaded, but the trainer did not finish publishing");
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setUploading(false);
-    }
-  }, [modelId, episodesDone, refresh]);
 
   const board = model?.training?.board ?? { width: 20, height: 20 };
   const lifetime = Number(
@@ -621,13 +559,6 @@ export function Train() {
                 write the same weights
               </span>
             )}
-            <button
-              onClick={() => void save()}
-              disabled={uploading || episodesDone === 0}
-              title="Upload these weights, compile them, benchmark them, and make them the public model"
-            >
-              {uploading ? "Publishing…" : "Save and publish"}
-            </button>
             <button
               className="danger"
               onClick={() => void reset()}
