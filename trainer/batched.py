@@ -189,11 +189,18 @@ class BatchedTrainer:
     # part a fixed bonus cannot do: 0.01 held the policy at 0.07 nats for two thousand batches.
     # Doubling per batch below the target rather than 1.15: the cap is reached in five batches
     # instead of twenty-four, and by twenty-four the base weight has annealed further, so the
-    # ceiling used to cost more than it earned. 0.004 x 32 = 0.128 is the coefficient's
-    # ceiling, about 13% of the advantage term.
+    # ceiling used to cost more than it earned. The coefficient's ceiling is 0.128 at full
+    # progress (0.004 x 32) and 0.32 at the start of a run (0.01 x 32), where an open-ended job
+    # holds progress; 0.128 is about 13% of the advantage term, 0.32 about a third of it, and
+    # the term itself is bounded by TARGET_ENTROPY so it cannot run away.
+    #
+    # The fall is symmetric with the rise - halved per batch above the target, so a recovered
+    # policy releases the boost in five batches rather than thirty-three. At 0.9 the rise was
+    # fast and the release slow, which left a policy that had once collapsed over-exploring
+    # long after it no longer was.
     TARGET_ENTROPY = 0.45
     ENTROPY_GAIN_UP = 2.0
-    ENTROPY_GAIN_DOWN = 0.9
+    ENTROPY_GAIN_DOWN = 0.5
 
     @classmethod
     def rate_for_run(cls, batches: int, steps_per_batch: int) -> float:
@@ -571,6 +578,9 @@ class BatchedTrainer:
         stats.steps = self.steps - steps_before
         stats.displacement = stats.steps * self.learning_rate
         stats.grad_norm = self._grad_max
+        # The boost the loss actually used this batch, captured before `observe_entropy`
+        # adjusts it for the next one, so the printed coefficient is the applied one.
+        boost_used = self.entropy_boost
         if self._learning_ticks:
             count = self._learning_ticks
             stats.adv_std = self._adv_sum / count
@@ -578,7 +588,7 @@ class BatchedTrainer:
             stats.value_loss = self._value_sum / count
             # The entropy weight follows the policy's own entropy, in both directions.
             self.observe_entropy(stats.entropy)
-        stats.entropy_boost = self.entropy_boost
+        stats.entropy_boost = boost_used
         stats.entropy_beta = self.entropy_beta
         with torch.no_grad():
             moved = 0.0
@@ -779,8 +789,9 @@ class BatchedTrainer:
         Held fixed it becomes the only term with a gradient once the advantage is small - and
         maximising entropy pushes the policy back towards uniform, which is the opposite of
         learning. Annealed, it does its job early (stay uncommitted long enough to try things)
-        and gets out of the way later - but not out of sight: the anneal is floored at
-        `ENTROPY_MIN_BETA`, so the boost still has something to multiply.
+        and gets out of the way later - but not out of sight: the anneal ends at
+        `ENTROPY_MIN_BETA`, so the boost always has something to multiply. The `max()` below is
+        defensive: `_progress` is clamped, so the interpolated value cannot leave the range.
         """
         self._progress = min(1.0, max(0.0, progress))
         annealed = self.ENTROPY_START + (self.ENTROPY_MIN_BETA - self.ENTROPY_START) * self._progress

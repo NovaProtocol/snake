@@ -121,9 +121,11 @@ halved when a batch falls past that noise, and the best weights are reloaded aft
 a row. Every decision and the number behind it go to the log.
 
 Each batch reports what the optimiser did, not only what the policy scored - `adv` (advantage
-spread), `ent` (entropy), `|dw|` (how far the weights moved), `disp` (steps x rate, the run's
-accumulated displacement). A flat curve with `adv` near zero is a signal problem; a flat curve
-with `disp` near zero is a rate problem; the two look identical on a chart of length alone.
+spread), `ent` (entropy), `w` (the effective entropy coefficient, beta x boost, so the line says
+how hard the loss is charging a committed policy), `|dw|` (how far the weights moved), `disp`
+(steps x rate, the run's accumulated displacement). A flat curve with `adv` near zero is a
+signal problem; a flat curve with `disp` near zero is a rate problem; the two look identical on
+a chart of length alone.
 
 Every batch also appends a line to the **model's permanent log** (`model_logs`), which survives
 jobs and is cleared only when the weights are reset. `GET /api/models/{id}/log?after=<id>`
