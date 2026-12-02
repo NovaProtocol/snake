@@ -224,6 +224,7 @@ async def reset_models(
         Match,
         Model,
         ModelGraph,
+        ModelState,
         ModelVersion,
         RewardConfig,
         Tournament,
@@ -242,6 +243,7 @@ async def reset_models(
     await db.execute(sql_delete(TournamentEntry))
     await db.execute(sql_delete(Tournament))
     await db.execute(sql_delete(ModelVersion))
+    await db.execute(sql_delete(ModelState))
     await db.execute(sql_delete(ModelGraph))
     await db.execute(sql_delete(RewardConfig))
     await db.execute(sql_delete(Model))

@@ -95,11 +95,21 @@ def test_directions_come_from_the_same_snapshot():
     assert state["sameSnapshot"], "the two models saw different pre-tick snapshots"
 
 
-def test_runner_exists_and_has_no_onnx_dependency():
-    """The client runner must not import ONNX Runtime: inference is jax-js only."""
-    source = (FRONTEND / "src" / "game" / "jaxRun.ts").read_text()
-    assert "jaxInference" in source
-    assert "onnxruntime" not in source.lower()
-    assert not (FRONTEND / "src" / "game" / "ort.ts").exists(), (
-        "ort.ts is the removed ONNX path; inference must be jax-js only"
+def test_the_client_plays_the_artifact_the_server_compiled():
+    """The browser loads ONNX and nothing else.
+
+    Inference used to be jax-js in the tab, rebuilding the network from a JSON tensor mirror.
+    That path could not tell a graph from the weights beside it, so a widened layer played as
+    noise; it is gone. What replaces it must therefore load the compiled artifact and must not
+    re-implement the graph - `jaxInference.ts` coming back is the regression to catch.
+    """
+    runner = (FRONTEND / "src" / "game" / "jaxRun.ts").read_text()
+    assert "fetchOnnx" in runner, "play must load the server's compiled model"
+    assert "decideOnnx" in runner
+    assert "jaxInference" not in runner
+    assert not (FRONTEND / "src" / "train" / "jaxInference.ts").exists(), (
+        "the browser must not build a network from tensors of its own"
     )
+    # One artifact, one row: the loader may not fall back to reading weights and assembling a
+    # model, which is how the preview showed a snake that died at length three.
+    assert "weights" not in runner.lower()

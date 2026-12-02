@@ -204,6 +204,27 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
         await db.commit()
         raise
 
+    # The compile's result goes into the model's own state row: the tensors as base64 float32
+    # and the artifact as bytes. The web process serves that row, so this is what the arena
+    # and the editor preview load - one row, one network, written by the process that built
+    # it. A publish then copies it onto the public row, whole.
+    try:
+        from shared.states import write_private
+
+        await write_private(
+            db,
+            model.id,
+            definition=dict(graph.definition or {}),
+            graph_hash=graph.graph_hash or "",
+            board=(graph.board_w, graph.board_h),
+            tensors=module.state_dict(),
+            onnx=target.read_bytes(),
+            params=sum(parameter.numel() for parameter in module.parameters()),
+        )
+        await db.commit()
+    except Exception as caught:  # noqa: BLE001 - the compile still stands without this row
+        log.warning("could not store the compiled state for model %s: %s", model.id, caught)
+
     # A JSON mirror of the compiled weights. The web image serves the model to browsers and
     # has no torch, so it cannot read the `.pt`; writing the tensors here once means the
     # public weights endpoint is a file read rather than a torch import that would 500.

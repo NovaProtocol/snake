@@ -10,6 +10,7 @@ through the single-slot queue because it is the one place the server executes a 
 
 from __future__ import annotations
 
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.artifacts import state_path_for
 from shared.models import Model, ModelGraph, ModelVersion, utcnow
+from shared.states import publish_copy as publish_state
+
+logger = logging.getLogger(__name__)
 
 
 class PromotionError(Exception):
@@ -108,6 +112,16 @@ async def promote_training_state(db: AsyncSession, model: Model) -> dict[str, An
     ).scalars().first()
     if graph is not None:
         graph.public_definition = dict(graph.definition or {})
+
+    # The public state row is written here and nowhere else: both graphs, the weights the run
+    # produced and the ONNX the browser will load, copied whole. `graph.public_definition` is
+    # kept for the older readers that still look at it.
+    try:
+        await publish_state(db, model.id)
+    except ValueError as exc:
+        # Publishing without a private state means the run produced nothing usable; the
+        # version is still marked live, and the state endpoint will say so plainly.
+        logger.warning("model %s promoted without a public state: %s", model.id, exc)
 
     await db.commit()
     return {"ok": True, "version": live.version, "evaluation": report}

@@ -4,9 +4,9 @@
    training page froze for over three minutes: the renderer sat at 0.6% CPU, which is a blocked
    thread rather than a busy one, and no click, scroll or selection was delivered.
 
-   `preview.ts` cannot be imported here - it pulls in jaxInference, whose imports have no file
-   extensions for the browser bundler - so this checks the source and the scheduling primitive
-   it depends on, rather than re-implementing a fake model.
+   `preview.ts` cannot be imported here - it pulls in the ONNX runtime, whose WASM module has no
+   node-friendly entry - so this checks the source and the scheduling primitive it depends on,
+   rather than re-implementing a fake model.
 */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -30,8 +30,11 @@ test("that variant yields after every board, not once at the end", () => {
   assert.match(loop, /onProgress/, "boards must appear as they finish");
 });
 
-test("the sync version is still exported for callers that can afford it", () => {
-  // The trainer's own nine-board preview is the slow path; removing it would be a silent
-  // behaviour change for anything else that calls it.
-  assert.match(source, /export function playEpisodes\(/);
+test("every decision comes from the compiled model, and a versus tick waits for both", () => {
+  // There is one inference path now. A synchronous variant would have to hold its own copy of
+  // the network, which is exactly the arrangement that let a graph and its weights disagree.
+  assert.doesNotMatch(source, /export function playEpisodes\(/);
+  assert.match(source, /decideOnnx/);
+  // Both snakes answer from the same pre-tick snapshot.
+  assert.match(source, /await Promise\.all\(\[decideOnnx/);
 });

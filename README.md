@@ -11,13 +11,13 @@ server under your own reward settings, promote the trained state, and race or fi
 ```
 frontend/  React SPA, served at /app          (built into static/app)
 apps/      FastAPI: auth, models, graphs, training control, matches, admin
-trainer/   torch worker: compiles graphs, runs REINFORCE, writes checkpoints
+trainer/   torch worker: compiles graphs, trains (policy / PPO / DQN), writes ONNX
 shared/    game engine, graph IR, match protocol, rewards, DB models
 ```
 
 Inference happens in two places, from one rulebook:
 
-- **Browser** — `/app/play` runs both modes client-side with ONNX Runtime Web. Both
+- **Browser** — `/app/play` runs both modes client-side on the compiled ONNX. Both
   snakes act on a barrier: a tick resolves only after every model answers.
 - **Server** — ranked matches and tournaments use the same `resolve_tick`, with an
   `asyncio.gather` barrier so a slow model delays the tick for everyone.
@@ -93,11 +93,10 @@ seed, so neither side wins on spawn luck.
 
 ## Training
 
-Two places, sharing one weight format. The browser downloads the model's weights, runs
-REINFORCE on jax-js, and uploads the result; the server trains the same weights in batches of
-arenas behind a queue, so a run can start in the browser, continue on the server, and go back.
-Solo or versus, against its own live model, a chosen live model, or a random one, reading the
-owner's reward settings:
+One place: the server. A run is queued, trains on batches of arenas behind the queue, and
+writes the compiled result back to the model's own state as it goes. The browser does not
+train - it plays. Solo or versus, against its own live model, a chosen live model, or a random
+one, reading the owner's reward settings:
 
 | Setting | Meaning |
 |---|---|
@@ -189,55 +188,80 @@ Two presets ship: **Default** (progress toward food, plus a small per-tick cost)
 **Early game** (pays for closing the distance to the food, measured against the previous
 cell, which teaches approach before survival).
 
-### One runtime: jax-js
+### Two states: private and public
 
-Everything the browser does with a model runs on **jax-js**: training, arena play, matches
-and tournaments. A model is fetched as its graph plus named tensors, so there is no ONNX
-file and no WASM runtime in the client path — ONNX Runtime Web is not a dependency.
+A model owns exactly two networks, and they are stored, served and written separately.
 
-The single exception is the **promotion benchmark**. Publishing a model runs twenty episodes
-on the server so the public metric is measured on fixed hardware and stays comparable
-between models. It is the only place the server executes a model, and it is serialised
-through `apps/bench_queue.py`: two promotions at once queue instead of spiking the box.
+| State | Who writes it | Who plays it |
+|---|---|---|
+| `private` | the trainer, every batch, and the graph editor when it saves | the owner's preview |
+| `public` | only a publish, copying the private state whole | the arena, matches, tournaments |
 
-Matches and tournaments are played by whichever browser starts them, and the result is
-posted back. The server stores the outcome and never runs the arena, which is what keeps
-its load flat as users are added.
+Each row carries its own graph, its own weights (base64 float32) and its own compiled ONNX.
+Nothing compares them, so a widened private graph and a narrower public one coexist without
+any code having to know which is which.
+
+`GET /api/models/{id}/private` and `/public` return the metadata of each side, including
+`fit`: whether the stored tensors have the shapes that graph needs. `fit: false` is a normal
+state - it means someone edited a graph after the last training run - and the endpoints say so
+instead of failing.
+
+This replaced a single row holding both graphs and one weight file on disk. Every reader had
+to guess which pair belonged together, and the browser guessed by copying tensors **by
+length**: a `[128,1200]` weight into a `[512,1200]` slot left the rest at its random init and
+produced a structurally valid network that played as noise, while the trainer reported the
+model was fine.
+
+### One runtime: ONNX
+
+The trainer compiles a finished ONNX graph - the same artifact the promotion benchmark
+scores - and stores it in the state row. The browser loads those bytes through ONNX Runtime
+Web and runs them. It does not know the architecture, cannot assemble a network of its own,
+and cannot be handed weights that do not belong to the graph: the artifact and the tensors
+were produced by one process from one graph and escaped together.
+
+The WASM runtime is served from this deployment (`/static/app/assets/ort-wasm-*`), not from a
+CDN, so playing a model never depends on a third party.
+
+The single other place the server executes a model is the **promotion benchmark**: publishing
+runs twenty episodes so the public metric is measured on fixed hardware and stays comparable
+between models. It is serialised through `apps/bench_queue.py`: two promotions at once queue
+instead of spiking the box.
+
+Matches and tournaments are played by whichever browser starts them, and the result is posted
+back. The server stores the outcome and never runs the arena, which is what keeps its load
+flat as users are added.
 
 ### Watching a run, and the episode curve
 
-"Follow the run" streams one frame per tick and **records the moves, not the board**: each
-tick stores a single direction index per snake, so a 3,800-tick episode is about 30 kB
-instead of roughly 5.7 MB of snapshots. Scrubbing replays from the spawn state, which is
-exact because the engine is deterministic.
+The trainer writes one point per batch - mean, min and max length over the arenas in it -
+plus a line to the model log. Both are read back from the database, so a curve survives a
+reload, a restart and a different browser.
 
-Recordings live in the tab that made them and are never uploaded. Reloading discards them.
-
-Under the run statistics there is a per-episode curve, saved to the server:
 - **solo** plots length, because surviving longer is what is being learned;
 - **versus** plots win rate, because length says nothing about beating an opponent.
 
-Autosave is checked when an episode finishes: if more than 30 seconds have passed since the
-last successful save, the accumulated points are sent. A resend overwrites by episode number
-rather than duplicating, so a failed save is safe to retry.
+`batches: 0` runs open-ended: the job keeps training and the rate controller steers it by the
+curve, so a run has no fixed budget to finish.
 
-Episodes can also run "until stopped", which disables the episode count and lets the run
-end when you press Stop.
+The **inference preview** plays nine episodes from the compiled private state, a different
+food position on each, and can auto-refresh every 20 seconds while the page is visible - a run
+writes a new artifact every batch, so a preview left open goes stale within minutes.
 
-### Training in the browser
+### Why the browser no longer trains
 
-The training page also trains on your own machine. The browser downloads the model's
-current weights, runs REINFORCE there on jax-js, and uploads the result; the server never
-executes the optimization loop. That keeps server load flat as users are added, at the cost
-of trusting the client with the arithmetic.
+It did, on jax-js, writing the same weights the server wrote. It was removed for three
+reasons, in order of how much they cost:
 
-The upload lands in the same `.state.pt` the server-side trainer writes, so there is still
-one artifact, one compile step, and one promotion gate. Uploading is merged into the stored
-state rather than replacing it, and the graph hash is checked, so weights trained against a
-different graph are refused.
+- **Throughput.** A tab ran at a few percent of one server worker, and the server worker runs
+  at 1024 arenas a batch.
+- **A second writer.** Two trainers writing one model meant the last one to finish won, and
+  neither knew about the other. That is the kind of bug that only appears when both are busy.
+- **A second network.** The browser rebuilt the model from a JSON tensor mirror. A mirror can
+  disagree with the tensors next to it, and when it did, nobody could see it.
 
-`jax-js` is loaded on demand — its chunk is fetched only when someone starts training, so
-it costs nothing on any other page.
+`@jax-js/jax` remains for the graph editor's shape and cost arithmetic, which is arithmetic on
+the graph and needs no weights.
 
 ## Account types
 

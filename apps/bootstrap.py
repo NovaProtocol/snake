@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 
 from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -204,7 +206,95 @@ async def seed() -> None:
         admin = await _seed_admin(session, config)
         await _seed_sample_model(session, admin)
         await _seed_reward_programs(session, admin)
+        await _backfill_states(session)
         await session.commit()
+
+
+async def _backfill_states(session) -> None:
+    """Give every existing model the two states the API now serves.
+
+    Models trained before this existed have a graph and a weight file but no state rows, so
+    their endpoints would answer `present: false` and the arena would have nothing to load.
+    The graph is copied from the editor's, the weights and the ONNX from the live slot where
+    there is one - a model that is already public keeps playing exactly what it was playing.
+    """
+    from shared.states import (
+        PRIVATE,
+        PUBLIC,
+        adopt_mirror,
+        decode_tensors,
+        ensure_state,
+        get_state,
+        write_private,
+    )
+
+    models = (await session.execute(select(Model))).scalars().all()
+    for model in models:
+        graph = (
+            await session.execute(
+                select(ModelGraph).where(ModelGraph.model_id == model.id)
+            )
+        ).scalars().first()
+        if graph is None:
+            continue
+        if await get_state(session, model.id, PRIVATE) is None:
+            # Whatever the training slot already holds goes in as the private state: the
+            # tensors and, if a compile left one, the artifact. If those tensors predate a
+            # graph edit, `fit` on the private endpoint says `false` - which is the truth and
+            # the whole reason that flag exists.
+            definition = dict(graph.definition or {})
+            tensors = None
+            artifact = None
+            slot = Path(get_config().data_dir) / "models" / str(model.id) / "training"
+            mirror = slot / "weights.json"
+            if mirror.is_file():
+                try:
+                    # `adopt_mirror` returns the stored shape; `write_private` encodes what
+                    # it is given, so decode back to arrays first rather than encoding twice.
+                    tensors = decode_tensors(adopt_mirror(json.loads(mirror.read_text())))
+                except (OSError, ValueError, KeyError):
+                    tensors = None
+            if (slot / "model.onnx").is_file():
+                artifact = (slot / "model.onnx").read_bytes()
+            await write_private(
+                session,
+                model.id,
+                definition=definition,
+                graph_hash=graph.graph_hash or "",
+                board=(graph.board_w, graph.board_h),
+                tensors=tensors,
+                onnx=artifact,
+            )
+        if await get_state(session, model.id, PUBLIC) is not None:
+            continue
+        if not model.is_public:
+            continue
+        live = (
+            await session.execute(
+                select(ModelVersion).where(
+                    ModelVersion.model_id == model.id, ModelVersion.kind == "live"
+                )
+            )
+        ).scalars().first()
+        if live is None or not live.onnx_path:
+            continue
+        onnx_file = Path(live.onnx_path)
+        if not onnx_file.is_file():
+            continue
+        public = await ensure_state(session, model, PUBLIC)
+        public.definition = dict(graph.public_definition or graph.definition or {})
+        public.graph_hash = live.graph_hash or graph.graph_hash or ""
+        public.board_w = live.board_w or graph.board_w
+        public.board_h = live.board_h or graph.board_h
+        public.onnx = onnx_file.read_bytes()
+        mirror = onnx_file.parent / "weights.json"
+        if mirror.is_file():
+            try:
+                public.weights = adopt_mirror(json.loads(mirror.read_text()))
+            except (OSError, ValueError):
+                public.weights = {}
+        await session.flush()
+        log.info("backfilled the states of model %s", model.id)
 
 
 async def _seed_settings(session) -> None:

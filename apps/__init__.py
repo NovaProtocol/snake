@@ -11,6 +11,7 @@ from apps.routes import (
     admin,
     auth,
     matches,
+    states,
     models,
     public,
     reward_programs,
@@ -47,6 +48,8 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(models.router)
+    app.include_router(states.router)
+    app.include_router(states.public_router)
     app.include_router(weights.router)
     app.include_router(series.router)
     app.include_router(reward_programs.router)

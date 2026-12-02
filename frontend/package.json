@@ -12,6 +12,7 @@
   "dependencies": {
     "@jax-js/jax": "^0.1.28",
     "@xyflow/react": "^12.3.5",
+    "onnxruntime-web": "^1.23.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.18.5"

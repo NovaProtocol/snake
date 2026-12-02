@@ -23,14 +23,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.artifacts import state_path_for
 from shared.config import get_config
-from shared.models import ModelGraph, ModelVersion, TrainingJob, utcnow
+from shared.models import ModelGraph, ModelState, ModelVersion, TrainingJob, utcnow
 from shared.queue import append_console, append_history, append_model_log, finish
 from shared.series import append_point
+from shared.states import write_private
 from trainer.batched import BatchStats, BatchedTrainer
 from trainer.dqn import DQNTrainer
 from trainer.ppo import PPOTrainer
 from trainer.controller import RateController
 from trainer.population import PopulationTrainer
+from trainer.export import export as export_onnx
 from trainer.export import save_state, write_weight_mirror
 from trainer.to_torch import build
 from trainer.worker import model_dir
@@ -146,15 +148,43 @@ def apply_rollback(
 
 async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     """Train one job to completion, writing progress as it goes."""
+    # Training reads the PRIVATE state and nothing else. It used to read
+    # `public_definition or definition`, which meant an edit to the graph changed the editor's
+    # network and not the trainer's: job 110 trained the old architecture for an hour while the
+    # page showed the new one. Private and public are two networks now, and this is the one
+    # training owns.
     graph_row = (
         await db.execute(select(ModelGraph).where(ModelGraph.model_id == job.model_id))
     ).scalars().first()
-    if graph_row is None:
+    private = (
+        await db.execute(
+            select(ModelState).where(
+                ModelState.model_id == job.model_id, ModelState.kind == "private"
+            )
+        )
+    ).scalars().first()
+    if private is None:
+        if graph_row is None:
+            await finish(db, job, status="failed", error="this model has no graph to train")
+            return
+        private = ModelState(
+            model_id=job.model_id,
+            kind="private",
+            definition=dict(graph_row.definition or {}),
+            graph_hash=graph_row.graph_hash,
+            board_w=graph_row.board_w,
+            board_h=graph_row.board_h,
+            weights={},
+        )
+        db.add(private)
+        await db.commit()
+
+    definition = private.definition or (graph_row.definition if graph_row else {})
+    width = private.board_w or (graph_row.board_w if graph_row else 20)
+    height = private.board_h or (graph_row.board_h if graph_row else 20)
+    if not definition:
         await finish(db, job, status="failed", error="this model has no graph to train")
         return
-
-    definition = graph_row.public_definition or graph_row.definition
-    width, height = graph_row.board_w, graph_row.board_h
 
     version = (
         await db.execute(
@@ -619,6 +649,29 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             },
         )
         write_weight_mirror(publish, artifact, "server-training")
+        # The state row is the thing the API serves, so it is written every batch beside the
+        # files: weights as base64 float32 and the compiled ONNX as bytes. The browser loads
+        # the ONNX, so a batch that is not compiled is a batch nobody can play.
+        try:
+            # `_names` is already the ONNX input names in contract order.
+            compiled = export_onnx(publish, list(_names), width, height, artifact)
+            onnx_bytes = compiled.read_bytes()
+        except Exception as caught:  # noqa: BLE001 - a failed export must not end the run
+            onnx_bytes = None
+            append_console(job, f"onnx export failed this batch: {caught}")
+        await write_private(
+            db,
+            job.model_id,
+            definition=definition,
+            graph_hash=private.graph_hash or "",
+            board=(width, height),
+            tensors=publish.state_dict(),
+            onnx=onnx_bytes,
+            params=sum(p.numel() for p in publish.parameters()),
+            episodes=trainer.episode,
+            batches=job.batches_done,
+        )
+        await db.commit()
         if held is not None:
             module.load_state_dict(held)
 

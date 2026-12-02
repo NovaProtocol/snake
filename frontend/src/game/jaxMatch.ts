@@ -10,7 +10,7 @@
 
 import { type ArenaState } from "../game/engine.ts";
 import { createVersus } from "../game/spawn.ts";
-import { decide, type LoadedModel } from "../train/jaxInference.ts";
+import { decideOnnx, type OnnxModel } from "../train/onnx.ts";
 import { resolveTick } from "../game/engine.ts";
 
 export interface RoundResult {
@@ -57,8 +57,8 @@ export interface MatchOptions {
 
 /** Play both rounds. Round 2 swaps the spawns and reuses the seed. */
 export async function playMatch(
-  modelA: LoadedModel,
-  modelB: LoadedModel,
+  modelA: OnnxModel,
+  modelB: OnnxModel,
   options: MatchOptions,
 ): Promise<MatchResult> {
   const rounds: RoundResult[] = [];
@@ -80,7 +80,12 @@ export async function playMatch(
       if (options.shouldStop?.()) break;
       const started = performance.now();
 
-      const directions = [decide(modelA, arena, slotA), decide(modelB, arena, 1 - slotA)];
+      // Both answers from the same pre-tick snapshot, awaited together: the round must not
+      // advance on one model's opinion.
+      const directions = await Promise.all([
+        decideOnnx(modelA, arena, slotA),
+        decideOnnx(modelB, arena, 1 - slotA),
+      ]);
       resolveTick(arena, directions);
       options.onFrame?.(arena, roundNumber, firstIsA);
 

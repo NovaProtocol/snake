@@ -9,10 +9,12 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -62,6 +64,9 @@ class Model(Base):
     versions: Mapped[list["ModelVersion"]] = relationship(
         back_populates="model", cascade="all, delete-orphan"
     )
+    states: Mapped[list["ModelState"]] = relationship(
+        back_populates="model", cascade="all, delete-orphan"
+    )
 
 
 class ModelGraph(Base):
@@ -85,6 +90,53 @@ class ModelGraph(Base):
     )
 
     model: Mapped[Model] = relationship(back_populates="graph")
+
+
+class ModelState(Base):
+    """One network: a graph and the weights that belong to it.
+
+    A model owns exactly two - `private`, which training writes, and `public`, which only a
+    publish writes. They are separate networks on purpose: their graphs may differ, their
+    weights may differ, and no code compares them. Before this, one model had two graphs and a
+    single weight file, and every reader guessed which pair it was looking at; a graph edit left
+    the editor and the trainer disagreeing, and the preview played noise.
+
+    Weights and the ONNX artifact are stored here rather than only on disk so the web process -
+    which deliberately ships no torch - can serve them, and so a state is one row that is
+    written or read whole. Base64 float32 because it is the one encoding both images read
+    cheaply: `atob` plus a Float32Array in the browser, `base64.b64decode` here.
+    """
+
+    __tablename__ = "model_states"
+    __table_args__ = (UniqueConstraint("model_id", "kind", name="uq_state_kind"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("models.id"), nullable=False, index=True
+    )
+    # "private" (training) or "public" (published). This flag is the whole distinction.
+    kind: Mapped[str] = mapped_column(String(16), default="private")
+    definition: Mapped[dict] = mapped_column(JSON, default=dict)
+    graph_hash: Mapped[str] = mapped_column(String(64), default="")
+    board_w: Mapped[int] = mapped_column(Integer, default=20)
+    board_h: Mapped[int] = mapped_column(Integer, default=20)
+    # {"tensors": {name: {"shape": [...], "b64": "..."}}}. Shaped the same as the JSON mirror
+    # the browser used to read, so nothing downstream needs a new decoder.
+    weights: Mapped[dict] = mapped_column(JSON, default=dict)
+    # The compiled artifact for inference, stored as the file bytes. LONGBLOB on MySQL
+    # explicitly: `LargeBinary` maps to BLOB there, which stops at 64 KB, and these artifacts
+    # are 400-700 KB. It would have failed on the first publish, not at import.
+    onnx: Mapped[bytes | None] = mapped_column(
+        LargeBinary().with_variant(LONGBLOB, "mysql"), nullable=True
+    )
+    params: Mapped[int] = mapped_column(Integer, default=0)
+    episodes: Mapped[int] = mapped_column(Integer, default=0)
+    batches: Mapped[int] = mapped_column(Integer, default=0)
+    date_modified: Mapped[dt.datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+    model: Mapped[Model] = relationship(back_populates="states")
 
 
 class RewardConfig(Base):

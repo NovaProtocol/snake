@@ -26,6 +26,7 @@ from shared.models import (
     GlobalSetting,
     Model,
     ModelGraph,
+    ModelState,
     ModelVersion,
     RewardConfig,
     User,
@@ -161,6 +162,19 @@ async def create_model(
         )
     )
     db.add(RewardConfig(model_id=model.id))
+    # The private state is created with the model, carrying the preset graph and no weights
+    # yet: training fills those in, and until it does the state reports `fit:false`.
+    db.add(
+        ModelState(
+            model_id=model.id,
+            kind="private",
+            definition=definition,
+            graph_hash=graph_hash(definition),
+            board_w=width,
+            board_h=height,
+            weights={},
+        )
+    )
     db.add(
         ModelVersion(
             model_id=model.id,
@@ -404,6 +418,20 @@ async def put_graph(
     graph.board_w = width
     graph.board_h = height
     graph.graph_hash = graph_hash(definition)
+
+    # The private state follows the editor, immediately: it is the network training owns. Its
+    # weights are left exactly as they are, so a wider layer here makes the private state
+    # `fit:false` (visible on its endpoint) instead of silently mismatching what plays. The
+    # public state is untouched - it changes only when someone publishes.
+    from shared.states import write_private
+
+    await write_private(
+        db,
+        model.id,
+        definition=definition,
+        graph_hash=graph.graph_hash,
+        board=(width, height),
+    )
 
     await _mark_recompile(db, model.id, graph.graph_hash, width, height)
     await db.commit()
