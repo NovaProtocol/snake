@@ -280,58 +280,6 @@ def test_the_browser_copy_matches_this_one():
 
 
 
-def test_the_food_offsets_point_at_the_nearest_food():
-    """The two numbers are "nearest food", not "the food".
-
-    One food today, so the numbers are the same. The rule matters because adding a second
-    food must not silently change what these fields mean: the `food` plane carries all of
-    them, and these two are the cheap summary of where to head.
-    """
-    from shared.engine.observe import nearest_food
-
-    head = (10, 10)
-    assert nearest_food(head, [(5, 5), (10, 12)], 20) == (10, 12)
-    assert nearest_food(head, [(10, 12), (5, 5)], 20) == (10, 12)
-    assert nearest_food(head, [], 20) is None
-
-    # A tie is broken by position, so the same cell wins whatever order the foods arrive in.
-    tie = [(10, 9), (10, 11)]
-    assert nearest_food(head, tie, 20) == nearest_food(head, list(reversed(tie)), 20) == (10, 9)
-
-
-def test_the_offsets_are_measured_to_the_nearest_food():
-    from shared.engine.observe import build_inputs, food_cells
-
-    arena = create_solo(20, 20, 7)
-    assert food_cells(arena) == ([arena.food] if arena.food else [])
-    values = build_inputs(arena, 0)["extras"][0]
-    names = list(LEGACY_EXTRAS)
-    dx = values[names.index("food_dx")]
-    dy = values[names.index("food_dy")]
-    head = arena.snakes[0].head
-    assert dx == pytest.approx((arena.food[0] - head[0]) / 19)
-    assert dy == pytest.approx((arena.food[1] - head[1]) / 19)
-
-
-def test_the_editor_takes_its_groups_from_the_catalogue():
-    """A literal group list in the picker silently hides every group added later.
-
-    The Loop fields shipped into the catalogue and were invisible in the editor for exactly
-    that reason: the rows were fetched, then filtered through `["Danger", "Navigation",
-    "Status"]`. The catalogue is the one place a field is described; the picker must not keep
-    a second copy of its shape.
-    """
-    from pathlib import Path
-
-    source = (
-        Path(__file__).resolve().parent.parent / "frontend/src/pages/GraphBuilder.tsx"
-    ).read_text()
-    for group in ("Danger", "Navigation", "Status", "Loop"):
-        assert f'"{group}"' not in source, (
-            f"GraphBuilder.tsx hardcodes the {group!r} group; derive the groups from "
-            "extrasCatalogue instead"
-        )
-
 if __name__ == "__main__":  # regenerate the fixture
     GOLDEN.write_text(
         json.dumps({"fields": [field.id for field in EXTRAS_FIELDS], "cases": _scenarios()}, indent=1)

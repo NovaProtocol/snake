@@ -89,7 +89,9 @@ Inputs, in this order:
 
 Every plane is opt-in per graph: whatever the graph wires becomes an input, and a plane it
 does not wire does not exist in that model's ONNX, so wiring a new one changes nothing for
-the models that ignore it.
+the models that ignore it. `GET /api/models/{id}/tensor-spec` reads the list back off the
+graph - it used to be a fourth copy of the contract written out in `tensor_spec()`, which is
+why a graph with `trail` wired compiled and then described itself as three planes.
 
 `trail` is the only input that carries time. The `self` plane says where the snake *is*, so a
 snake that has been circling for ten ticks and one that has just arrived draw the same picture;
@@ -423,4 +425,19 @@ python -m trainer.worker
 pytest                      # backend: auth, engine, graph, matches, training, SPA
 cd frontend && npm test     # TS↔Python engine parity
 cd frontend && npm run build
+```
+
+`pytest` includes `tests/test_features_e2e.py`: one run that goes through the whole path -
+benchmark gate, save, compile, play the artifact in onnxruntime, one real training batch,
+copy with and without weights, rename, votes, seeding. It runs the real trainer, so it costs
+about half a minute; it exists because the smaller tests each passed while the editor was
+hiding a whole group of fields.
+
+Against a deployed instance there is `tests/live_check.py`, which does the same over HTTP and
+deletes what it creates:
+
+```bash
+SNAKE_URL=https://snake.projectnova.download SNAKE_USER=admin SNAKE_PASS=password \
+    python tests/live_check.py            # read-only while a job is running
+    python tests/live_check.py --mutating  # also save, compile, copy, rename
 ```

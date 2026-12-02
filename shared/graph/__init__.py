@@ -49,24 +49,40 @@ def tensor_spec(
 ) -> dict[str, Any]:
     """What the client needs to build input tensors for a graph.
 
+    The list of inputs is read off the graph, not written down here. It used to be self,
+    enemy, food and extras in this function - a third copy of the contract after the schema
+    and the exporter - so a graph that wired `board.trail` compiled fine and then told the
+    client about three planes. Whatever the graph wires is what the artifact takes.
+
     The extras entry carries both halves of the answer: which fields this graph reads
     (`order`, in the order the vector arrives) and the whole catalogue (`catalogue`) so an
     editor can offer the ones it does not read yet. A caller without a graph gets the legacy
-    ten, which is what a pre-selection model compiled to.
+    ten and the three planes every model before this could read.
     """
+    shapes = input_shapes(width, height)
+    wired = [
+        node["input"]
+        for node in (definition or {}).get("nodes", [])
+        if node.get("kind") == "input" and node.get("input") in shapes
+    ]
+    names = list(dict.fromkeys(wired)) or [BOARD_SELF, BOARD_ENEMY, BOARD_FOOD, EXTRAS]
     chosen = order_fields(extras_fields(definition)) if definition else LEGACY_EXTRAS
-    return {
-        "board": {"width": width, "height": height},
-        "inputs": {
-            "self": {"shape": [1, height, width], "kind": "board"},
-            "enemy": {"shape": [1, height, width], "kind": "board"},
-            "food": {"shape": [1, height, width], "kind": "board"},
-            "extras": {
+
+    inputs: dict[str, Any] = {}
+    for name in names:
+        if name == EXTRAS:
+            inputs["extras"] = {
                 "shape": [len(chosen)],
                 "kind": "vector",
                 "order": list(chosen),
                 "catalogue": catalogue(),
-            },
-        },
+            }
+        else:
+            key = name.split(".", 1)[-1]
+            inputs[key] = {"shape": list(shapes[name].dims), "kind": "board"}
+
+    return {
+        "board": {"width": width, "height": height},
+        "inputs": inputs,
         "output": {"shape": [4], "order": list(DIRECTION_ORDER)},
     }
