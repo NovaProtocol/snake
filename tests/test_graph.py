@@ -186,8 +186,10 @@ def test_every_preset_shapes_and_the_flattening_one_is_batched():
     module, _, _ = build(sprint_preset(), 20, 20)
     # `module.order` is the node ids in contract order, which is not the order the nodes
     # appear in the definition - so the tensors have to be built from it, not from the list.
+    # The extras width is the graph's own business now: it is one number per ticked field, so
+    # a literal 10 here would only prove the test agrees with a constant.
     inputs = [
-        torch.randn(8, 10) if module.input_nodes[node_id] == "extras"
+        torch.randn(8, module.extras_width) if module.input_nodes[node_id] == "extras"
         else torch.randn(8, 1, 20, 20)  # one plane per input, batch axis leading
         for node_id in module.order
     ]

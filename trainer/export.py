@@ -18,7 +18,8 @@ from typing import Any
 import torch
 
 from shared.artifacts import state_path_for
-from shared.graph.shapes import input_shapes
+from shared.graph.schema import EXTRAS
+from shared.graph.shapes import Shape, input_shapes
 from trainer.to_torch import GraphModule, build
 
 ONNX_INPUT_NAMES: dict[str, str] = {
@@ -43,6 +44,9 @@ def export(
     target.parent.mkdir(parents=True, exist_ok=True)
 
     seeds = input_shapes(width, height)
+    # The extras seed is a default ten; this graph may read a different set, and the artifact's
+    # declared input width has to be the one the observation really produces.
+    seeds = {**seeds, EXTRAS: Shape((module.extras_width,))}
     args = tuple(
         torch.zeros(*(int(dim) for dim in seeds[name].dims if dim is not None))
         for name in ordered_names
@@ -63,7 +67,28 @@ def export(
             dynamo=False,
         )
     temporary.replace(target)
+    _stamp_fields(target, module.extras_fields)
     return target
+
+
+def _stamp_fields(target: Path, fields: tuple[str, ...]) -> None:
+    """Record which extras the artifact reads, in the artifact.
+
+    Whoever loads the ONNX - the benchmark, the promotion gate, a future tool - gets the
+    field list without being handed the graph, so it cannot build a vector in a different
+    order or width. The browser reads the same list from the model's state instead; both are
+    written from this one export.
+    """
+    try:
+        import onnx
+    except ImportError:  # the web image has no onnx; it never exports either
+        return
+    model = onnx.load(str(target))
+    for key, value in (("extras_fields", ",".join(fields)), ("extras_width", str(len(fields)))):
+        entry = model.metadata_props.add()
+        entry.key = key
+        entry.value = value
+    onnx.save(model, str(target))
 
 
 def save_state(module: GraphModule, artifact: Path, metadata: dict[str, Any] | None = None) -> Path:

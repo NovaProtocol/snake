@@ -27,6 +27,9 @@ export interface OnnxModel {
   inputs: string[];
   width: number;
   height: number;
+  /** The extras fields this model reads, in the order the vector must arrive. Undefined means
+   *  the legacy ten: a graph that names no fields compiled to exactly those. */
+  fields?: readonly string[];
   /** The state row this came from, so a page can say what it is playing. */
   source: { side: "private" | "public"; graphHash: string; episodes: number; batches: number };
 }
@@ -35,7 +38,20 @@ export interface OnnxModelSpec {
   bytes: ArrayBuffer;
   width: number;
   height: number;
+  fields?: readonly string[];
   source: OnnxModel["source"];
+}
+
+/** The extras fields a state's graph names, if any. */
+export function extrasFieldsOf(graph: unknown): string[] | undefined {
+  const nodes = (graph as { nodes?: Array<Record<string, unknown>> } | null)?.nodes ?? [];
+  for (const node of nodes) {
+    if (node.kind === "input" && node.input === "extras") {
+      const fields = (node.config as { fields?: unknown } | undefined)?.fields;
+      return Array.isArray(fields) && fields.length ? fields.map(String) : undefined;
+    }
+  }
+  return undefined;
 }
 
 /** ONNX input name -> the arena plane it expects. The names are the server's contract. */
@@ -63,6 +79,7 @@ export async function loadOnnx(spec: OnnxModelSpec): Promise<OnnxModel> {
     inputs: session.inputNames.slice(),
     width: spec.width,
     height: spec.height,
+    fields: spec.fields,
     source: spec.source,
   };
 }
@@ -88,6 +105,7 @@ export async function fetchOnnx(
   }
   const body = (await meta.json()) as {
     board?: { width: number; height: number };
+    graph?: unknown;
     graph_hash?: string;
     episodes?: number;
     batches?: number;
@@ -111,6 +129,7 @@ export async function fetchOnnx(
     bytes: await artifact.arrayBuffer(),
     width: body.board?.width ?? 20,
     height: body.board?.height ?? 20,
+    fields: extrasFieldsOf(body.graph),
     source: {
       side,
       graphHash: body.graph_hash ?? "",
@@ -126,7 +145,10 @@ export async function scoresOnnx(
   arena: ArenaState,
   index: number,
 ): Promise<Float32Array> {
-  const built = buildInputs(arena, index, { width: model.width, height: model.height });
+  // The field list comes from the model's own graph, so the vector is built in the order the
+  // dense layer was trained on. Guessing the legacy ten here is what would feed a
+  // fourteen-wide model thirteen right numbers and a wrong one.
+  const built = buildInputs(arena, index, { width: model.width, height: model.height }, model.fields);
   const feeds: Record<string, ort.Tensor> = {};
   for (const name of model.inputs) {
     const plane = PLANES[name];

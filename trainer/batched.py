@@ -623,7 +623,9 @@ class BatchedTrainer:
         module serves a single sample and a batch without a second copy of the ops.
         """
         arena = self.arenas[slot]
-        built = build_inputs(arena, 0, self.width, self.height)
+        built = build_inputs(
+            arena, 0, self.width, self.height, fields=self.module.extras_fields
+        )
         order = self.module.order or list(self.module.input_nodes)
         # input_nodes maps node id -> input name, which is the direction needed here.
         by_name = dict(self.module.input_nodes)

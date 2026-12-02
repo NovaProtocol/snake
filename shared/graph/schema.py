@@ -13,6 +13,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from shared.extras import DEFAULT_EXTRAS, EXTRAS_FIELDS, LEGACY_EXTRAS, order_fields
+
 # ---------------------------------------------------------------- tensor contract
 
 BOARD_SELF = "board.self"
@@ -42,18 +44,22 @@ BOARD_INPUTS: tuple[str, ...] = (
 )
 
 DIRECTION_ORDER: tuple[str, ...] = ("up", "down", "left", "right")
-EXTRAS_ORDER: tuple[str, ...] = (
-    "facing_up",
-    "facing_right",
-    "facing_down",
-    "facing_left",
-    "self_length_ratio",
-    "enemy_length_ratio",
-    "food_dx",
-    "food_dy",
-    "tick_ratio",
-    "score_ratio",
-)
+# Every field the extras input can carry, in canonical order. The catalogue itself lives in
+# `shared/extras.py`; this name stays because callers have used it since before the input was
+# selectable.
+EXTRAS_ORDER: tuple[str, ...] = tuple(field.id for field in EXTRAS_FIELDS)
+
+
+def extras_fields(definition: dict[str, Any]) -> tuple[str, ...]:
+    """Which extras this graph's input carries, in canonical order.
+
+    A graph that names none means the legacy ten: that is what every model built before
+    fields were selectable compiled to, and it must keep compiling to the same width.
+    """
+    for node in definition.get("nodes", []):
+        if node.get("kind") == "input" and node.get("input") == EXTRAS:
+            return order_fields((node.get("config") or {}).get("fields"))
+    return LEGACY_EXTRAS
 
 # ---------------------------------------------------------------- node catalogue
 
@@ -106,7 +112,7 @@ def default_graph(width: int = 20, height: int = 20) -> dict[str, Any]:
             {"id": "self", "kind": "input", "input": BOARD_SELF},
             {"id": "enemy", "kind": "input", "input": BOARD_ENEMY},
             {"id": "food", "kind": "input", "input": BOARD_FOOD},
-            {"id": "extras", "kind": "input", "input": EXTRAS},
+            {"id": "extras", "kind": "input", "input": EXTRAS, "config": {"fields": list(DEFAULT_EXTRAS)}},
             {"id": "stack", "kind": "concat", "config": {"axis": 0}},
             {"id": "conv", "kind": "conv2d", "config": {"filters": 16, "kernel": 3, "padding": 1, "stride": 1}},
             {"id": "act", "kind": "relu", "config": {}},
@@ -154,7 +160,7 @@ def training_preset(width: int = 20, height: int = 20) -> dict[str, Any]:
             {"id": "self", "kind": "input", "input": BOARD_SELF},
             {"id": "enemy", "kind": "input", "input": BOARD_ENEMY},
             {"id": "food", "kind": "input", "input": BOARD_FOOD},
-            {"id": "extras", "kind": "input", "input": EXTRAS},
+            {"id": "extras", "kind": "input", "input": EXTRAS, "config": {"fields": list(DEFAULT_EXTRAS)}},
             {"id": "stack", "kind": "concat", "config": {"axis": 0}},
             {"id": "conv1", "kind": "conv2d", "config": {"filters": 32, "kernel": 3, "padding": 1, "stride": 1}},
             {"id": "act1", "kind": "gelu", "config": {}},
@@ -204,7 +210,7 @@ def simple_hidden(width: int = 20, height: int = 20) -> dict[str, Any]:
             {"id": "self", "kind": "input", "input": BOARD_SELF},
             {"id": "enemy", "kind": "input", "input": BOARD_ENEMY},
             {"id": "food", "kind": "input", "input": BOARD_FOOD},
-            {"id": "extras", "kind": "input", "input": EXTRAS},
+            {"id": "extras", "kind": "input", "input": EXTRAS, "config": {"fields": list(DEFAULT_EXTRAS)}},
             {"id": "stack", "kind": "concat", "config": {"axis": 0}},
             {"id": "flat", "kind": "flatten", "config": {}},
             {"id": "merge", "kind": "concat", "config": {"axis": -1}},
@@ -259,7 +265,7 @@ def sprint_preset(width: int = 20, height: int = 20) -> dict[str, Any]:
             {"id": "flat", "kind": "flatten"},
             {"id": "board", "kind": "linear", "config": {"units": 128}},
             {"id": "board_act", "kind": "relu"},
-            {"id": "extras", "kind": "input", "input": "extras"},
+            {"id": "extras", "kind": "input", "input": "extras", "config": {"fields": list(DEFAULT_EXTRAS)}},
             {"id": "extras_dense", "kind": "linear", "config": {"units": 32}},
             {"id": "extras_act", "kind": "relu"},
             {"id": "merge", "kind": "concat", "config": {"axis": -1}},

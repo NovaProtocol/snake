@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.db import get_db
+from shared.extras import catalogue
 from shared.graph import tensor_spec
 from shared.models import GlobalSetting, Model, ModelVersion
 
@@ -24,6 +25,10 @@ async def spec(db: AsyncSession = Depends(get_db)):
     values = await _settings(db)
     board = values.get("board") or {"width": 20, "height": 20}
     payload = tensor_spec(int(board["width"]), int(board["height"]))
+    # The catalogue for the editor's extras checkboxes. Served rather than copied into the
+    # frontend: the ids are part of the tensor contract, and a second copy is how the width of
+    # 10 ended up written down in six places.
+    payload["extras_catalogue"] = catalogue()
     payload["decay_every"] = int(values.get("decay_every", 50))
     payload["match_step_cap"] = int(values.get("match_step_cap", 4000))
     return payload

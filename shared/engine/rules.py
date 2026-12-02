@@ -90,6 +90,10 @@ def resolve_tick(arena: Arena, directions: list[tuple[int, int]]) -> dict:
         if will_eat:
             snake.food_eaten += 1
             eaten_any = True
+            # The tick the food was eaten on: `arena.ticks` is still pre-increment here.
+            while len(arena.last_ate) <= index:
+                arena.last_ate.append(0)
+            arena.last_ate[index] = arena.ticks + 1
             events.append({"snake": index, "type": "eat", "cell": list(target)})
         else:
             snake.cells.pop()

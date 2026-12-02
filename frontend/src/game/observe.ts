@@ -23,6 +23,122 @@ export interface Inputs {
   };
 }
 
+/** The ten every model read before fields were selectable.
+
+ *  A graph that names no fields compiled to exactly these, in this order, so a model built
+ *  before the catalogue existed still plays the numbers it was trained on.
+ */
+export const LEGACY_EXTRAS: readonly string[] = [
+  "facing_up",
+  "facing_right",
+  "facing_down",
+  "facing_left",
+  "self_length_ratio",
+  "enemy_length_ratio",
+  "food_dx",
+  "food_dy",
+  "tick_ratio",
+  "score_ratio",
+];
+
+const DIRECTIONS: ReadonlyArray<readonly [number, number]> = [
+  [0, -1],
+  [0, 1],
+  [-1, 0],
+  [1, 0],
+];
+const DIRECTION_NAMES = ["up", "down", "left", "right"] as const;
+
+/** Which of the four moves would end the episode, judged from the pre-tick snapshot.
+
+ *  Mirror of `shared/engine/observe.fatal_moves`. The engine's rule, minus the two cases no
+ *  observer can know - a head-on collision and a swap both depend on the other snake's choice
+ *  this tick. A reverse is always reported fatal even though the move is never offered; my
+ *  own tail is never fatal because it goes away on the same tick; the enemy's tail is fatal,
+ *  because the engine only lets it go if they survive and that is not knowable here.
+ */
+export function fatalMoves(
+  arena: ArenaState,
+  index: number,
+): Record<string, number> {
+  const { width, height } = arena;
+  const me = arena.snakes[index];
+  const enemy = arena.snakes.length > 1 ? arena.snakes[1 - index] : null;
+  const mine = new Set(
+    (me.cells.length > 1 ? me.cells.slice(0, -1) : me.cells).map(([x, y]) => y * width + x),
+  );
+  const other = new Set(
+    enemy && enemy.alive ? enemy.cells.map(([x, y]) => y * width + x) : [],
+  );
+  const reverse: readonly [number, number] = [-me.direction[0], -me.direction[1]];
+  const head = me.cells[0];
+
+  const out: Record<string, number> = {};
+  DIRECTIONS.forEach((direction, at) => {
+    const name = DIRECTION_NAMES[at];
+    if (direction[0] === reverse[0] && direction[1] === reverse[1]) {
+      out[`fatal_${name}`] = 1;
+      return;
+    }
+    const x = head[0] + direction[0];
+    const y = head[1] + direction[1];
+    const inside = x >= 0 && x < width && y >= 0 && y < height;
+    const cell = y * width + x;
+    out[`fatal_${name}`] = !inside || mine.has(cell) || other.has(cell) ? 1 : 0;
+  });
+  return out;
+}
+
+/** Every catalogue field's value by id. Mirror of `_extras_values` in the Python observer. */
+export function extrasValues(
+  arena: ArenaState,
+  index: number,
+  me = arena.snakes[index],
+  enemy = arena.snakes.length > 1 ? arena.snakes[1 - index] : null,
+): Record<string, number> {
+  const { width, height } = arena;
+  const total = cells(arena);
+  const spanX = Math.max(1, width - 1);
+  const spanY = Math.max(1, height - 1);
+  const fatal = fatalMoves(arena, index);
+  const free = DIRECTION_NAMES.filter((name) => !fatal[`fatal_${name}`]).length;
+
+  const [headX, headY] = me.cells[0];
+  const [tailX, tailY] = me.cells[me.cells.length - 1];
+  const hasEnemy = Boolean(enemy && enemy.alive);
+  const enemyHead = hasEnemy && enemy ? enemy.cells[0] : null;
+  const facingAt = DIRECTIONS.findIndex(
+    (direction) => direction[0] === me.direction[0] && direction[1] === me.direction[1],
+  );
+
+  let foodDx = 0;
+  let foodDy = 0;
+  if (arena.food) {
+    foodDx = (arena.food[0] - headX) / spanX;
+    foodDy = (arena.food[1] - headY) / spanY;
+  }
+
+  return {
+    ...fatal,
+    free_neighbours: free / 3,
+    tail_dx: (tailX - headX) / spanX,
+    tail_dy: (tailY - headY) / spanY,
+    enemy_dx: enemyHead ? (enemyHead[0] - headX) / spanX : 0,
+    enemy_dy: enemyHead ? (enemyHead[1] - headY) / spanY : 0,
+    ticks_since_food: Math.max(0, arena.ticks - (arena.lastAte?.[index] ?? 0)) / Math.max(1, arena.stepCap),
+    facing_up: facingAt === 0 ? 1 : 0,
+    facing_right: facingAt === 3 ? 1 : 0,
+    facing_down: facingAt === 1 ? 1 : 0,
+    facing_left: facingAt === 2 ? 1 : 0,
+    self_length_ratio: me.cells.length / total,
+    enemy_length_ratio: hasEnemy && enemy ? enemy.cells.length / total : 0,
+    food_dx: foodDx,
+    food_dy: foodDy,
+    tick_ratio: arena.ticks / Math.max(1, arena.stepCap),
+    score_ratio: Math.max(0, me.score) / Math.max(1, total),
+  };
+}
+
 /** Mirror of shared/engine/frame.py: uncovered cells in a larger frame read as walls. */
 export const WALL = 1.5;
 
@@ -50,6 +166,7 @@ export function buildInputs(
   arena: ArenaState,
   index: number,
   frame?: { width: number; height: number },
+  fields?: readonly string[],
 ): Inputs {
   const { width, height } = arena;
   const total = cells(arena);
@@ -100,31 +217,9 @@ export function buildInputs(
     walls[y * width + width - 1] = 1;
   }
 
-  const facing = [
-    me.direction[0] === 0 && me.direction[1] === -1 ? 1 : 0,
-    me.direction[0] === 1 && me.direction[1] === 0 ? 1 : 0,
-    me.direction[0] === 0 && me.direction[1] === 1 ? 1 : 0,
-    me.direction[0] === -1 && me.direction[1] === 0 ? 1 : 0,
-  ];
-
-  const enemyRatio = enemy && enemy.alive ? enemy.cells.length / total : 0;
-  const head = me.cells[0];
-  let dx = 0;
-  let dy = 0;
-  if (arena.food) {
-    dx = (arena.food[0] - head[0]) / Math.max(1, width - 1);
-    dy = (arena.food[1] - head[1]) / Math.max(1, height - 1);
-  }
-
-  const extras = new Float32Array([
-    ...facing,
-    me.cells.length / total,
-    enemyRatio,
-    dx,
-    dy,
-    arena.ticks / Math.max(1, arena.stepCap),
-    Math.max(0, me.score) / Math.max(1, total),
-  ]);
+  const values = extrasValues(arena, index, me, enemy);
+  const chosen = fields ?? LEGACY_EXTRAS;
+  const extras = new Float32Array(chosen.map((name) => values[name] ?? 0));
 
   const frameWidth = frame?.width ?? width;
   const frameHeight = frame?.height ?? height;
@@ -144,7 +239,7 @@ export function buildInputs(
       food: [1, frameHeight, frameWidth],
       head: [1, frameHeight, frameWidth],
       walls: [1, frameHeight, frameWidth],
-      extras: [10],
+      extras: [extras.length],
     },
   };
 }

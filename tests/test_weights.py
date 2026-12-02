@@ -17,18 +17,25 @@ from shared.graph import default_graph, simple_hidden
 from trainer.export import export, load_state, save_state, state_path_for
 from trainer.to_torch import build
 
-PROBE = {
-    "board.self": torch.zeros(1, 20, 20),
-    "board.enemy": torch.zeros(1, 20, 20),
-    "board.food": torch.zeros(1, 20, 20),
-    "extras": torch.zeros(10),
-}
-ONNX_PROBE = {
-    "self": np.zeros((1, 20, 20), np.float32),
-    "enemy": np.zeros((1, 20, 20), np.float32),
-    "food": np.zeros((1, 20, 20), np.float32),
-    "extras": np.zeros((10,), np.float32),
-}
+def probe(width: int = 20, height: int = 20, extras: int = 10):
+    """Inputs for one graph, at the widths that graph declares.
+
+    The extras width is a property of the graph - one number per ticked field - so a literal
+    ten here would test the test rather than the export.
+    """
+    torch_probe = {
+        "board.self": torch.zeros(1, height, width),
+        "board.enemy": torch.zeros(1, height, width),
+        "board.food": torch.zeros(1, height, width),
+        "extras": torch.zeros(extras),
+    }
+    onnx_probe = {
+        "self": np.zeros((1, height, width), np.float32),
+        "enemy": np.zeros((1, height, width), np.float32),
+        "food": np.zeros((1, height, width), np.float32),
+        "extras": np.zeros((extras,), np.float32),
+    }
+    return torch_probe, onnx_probe
 
 
 def _trained(width: int = 20, height: int = 20):
@@ -44,9 +51,10 @@ def test_export_ships_the_module_it_is_given(tmp_path: Path):
     target = tmp_path / "model.onnx"
     export(module, names, 20, 20, target)
 
+    torch_probe, onnx_probe = probe(extras=module.extras_width)
     with torch.no_grad():
-        expected = module(*[PROBE[name] for name in names]).numpy().ravel()
-    actual = ort.InferenceSession(str(target)).run(None, ONNX_PROBE)[0].ravel()
+        expected = module(*[torch_probe[name] for name in names]).numpy().ravel()
+    actual = ort.InferenceSession(str(target)).run(None, onnx_probe)[0].ravel()
 
     # Relative, not absolute: two runtimes pick different accumulation orders and ONNX Runtime
     # may fold constants per session, so the last float32 digits differ. `atol=1e-6` alone
@@ -64,8 +72,9 @@ def test_state_round_trip_restores_behaviour(tmp_path: Path):
     save_state(module, target)
     assert state_path_for(target).is_file()
 
+    torch_probe, _ = probe(extras=module.extras_width)
     with torch.no_grad():
-        expected = module(*[PROBE[name] for name in names]).numpy().ravel()
+        expected = module(*[torch_probe[name] for name in names]).numpy().ravel()
 
     fresh, _, fresh_names = build(default_graph(), 20, 20)
     report = load_state(fresh, target)
@@ -73,7 +82,7 @@ def test_state_round_trip_restores_behaviour(tmp_path: Path):
     assert report["resized"] == 0
 
     with torch.no_grad():
-        restored = fresh(*[PROBE[name] for name in fresh_names]).numpy().ravel()
+        restored = fresh(*[torch_probe[name] for name in fresh_names]).numpy().ravel()
     assert np.allclose(expected, restored, atol=1e-6)
 
 
@@ -138,12 +147,13 @@ def test_compile_restores_rather_than_reinitialising(tmp_path: Path):
     module, names = _trained()
     target = tmp_path / "training" / "model.onnx"
     save_state(module, target)
+    torch_probe, onnx_probe = probe(extras=module.extras_width)
     with torch.no_grad():
-        expected = module(*[PROBE[name] for name in names]).numpy().ravel()
+        expected = module(*[torch_probe[name] for name in names]).numpy().ravel()
 
     rebuilt, _, rebuilt_names = build(default_graph(), 20, 20)
     load_state(rebuilt, target)
     export(rebuilt, rebuilt_names, 20, 20, target)
 
-    actual = ort.InferenceSession(str(target)).run(None, ONNX_PROBE)[0].ravel()
+    actual = ort.InferenceSession(str(target)).run(None, onnx_probe)[0].ravel()
     assert np.allclose(expected, actual, atol=1e-6)

@@ -40,6 +40,9 @@ export interface ArenaState {
   /** The last few boards, oldest first. Optional: a fresh state has none, and a program
    *  asking for one falls back to the live board. The trainer keeps the same sixteen. */
   history?: BoardFrame[];
+  /** The tick each snake last ate on, 0 for "not yet". Mirrors `Arena.last_ate`; the
+   *  `ticks_since_food` observation reads it. */
+  lastAte?: number[];
 }
 
 export interface BoardFrame {
@@ -300,6 +303,9 @@ export function resolveTick(
     snake.direction = move.direction;
     if (move.willEat) {
       snake.foodEaten += 1;
+      // The tick the food was eaten on: `arena.ticks` increments just below.
+      arena.lastAte = arena.lastAte ?? arena.snakes.map(() => 0);
+      arena.lastAte[move.index] = arena.ticks + 1;
       eatenAny = true;
       events.push({ snake: move.index, type: "eat", cell: move.target });
     } else {

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
-from shared.engine.arena import Arena, Snake
+from shared.engine.arena import DOWN, LEFT, RIGHT, UP, Arena, Snake
+from shared.extras import LEGACY_EXTRAS, order_fields
 
 FOOD = "food"
+DIRECTIONS = (UP, DOWN, LEFT, RIGHT)
 
 
 def build_inputs(
@@ -12,6 +14,7 @@ def build_inputs(
     index: int,
     frame_width: int | None = None,
     frame_height: int | None = None,
+    fields: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Tensors for one participant, built only from the pre-tick snapshot.
 
@@ -76,15 +79,9 @@ def build_inputs(
     else:
         dx = dy = 0.0
 
-    extras = [
-        *facing,
-        me.length / cells,
-        enemy_ratio,
-        dx,
-        dy,
-        arena.ticks / max(1, arena.step_cap),
-        max(0.0, me.score) / max(1, cells),
-    ]
+    values = _extras_values(arena, index, me, enemy, dx, dy, facing, enemy_ratio)
+    selected = order_fields(fields)
+    extras = [values.get(name, 0.0) for name in selected]
 
     if frame_width is None or frame_height is None:
         return {
@@ -93,7 +90,7 @@ def build_inputs(
             "board.food": (food, [1, height, width]),
             "board.head": (head_plane, [1, height, width]),
             "board.walls": (walls, [1, height, width]),
-            "extras": (extras, [10]),
+            "extras": (extras, [len(extras)]),
         }
 
     frame: Frame = fit(arena, frame_width, frame_height)
@@ -103,8 +100,91 @@ def build_inputs(
         "board.food": (pad_plane(food, arena, frame), [1, frame.height, frame.width]),
         "board.head": (pad_plane(head_plane, arena, frame), [1, frame.height, frame.width]),
         "board.walls": (pad_plane(walls, arena, frame), [1, frame.height, frame.width]),
-        "extras": (extras, [10]),
+        "extras": (extras, [len(extras)]),
     }
+
+
+def fatal_moves(arena: Arena, index: int) -> dict[str, bool]:
+    """Which of the four moves would end the episode, judged from the pre-tick snapshot.
+
+    Keys are `fatal_up`, `fatal_down`, `fatal_left`, `fatal_right`, matching the field ids.
+
+    The rule is the engine's own, minus the two cases no observer can know: a head-on
+    collision and a swap both depend on the *other* snake's choice this tick. What is left:
+
+    - a reverse is always fatal, even though `choosable_directions` never offers it, because
+      the policy is being taught the rule rather than the menu;
+    - a cell outside the board is fatal;
+    - my own body is fatal, except my own tail, which moves away on the same tick;
+    - the enemy's body is fatal, tail included: the engine only lets their tail go if they
+      survive the tick, and that is not knowable from here. Pessimistic on purpose - a
+      feature that says "safe" where the engine kills is worse than one that says "fatal"
+      where it would have lived.
+    """
+    me = arena.snakes[index]
+    enemy = next(
+        (snake for at, snake in enumerate(arena.snakes) if at != index and snake.alive), None
+    )
+    mine = set(me.cells[:-1]) if len(me.cells) > 1 else set(me.cells)
+    other = set(enemy.cells) if enemy is not None else set()
+    reverse = (-me.direction[0], -me.direction[1])
+
+    out: dict[str, bool] = {}
+    for name, direction in zip(("up", "down", "left", "right"), DIRECTIONS, strict=True):
+        if direction == reverse:
+            out[f"fatal_{name}"] = True
+            continue
+        target = (me.head[0] + direction[0], me.head[1] + direction[1])
+        out[f"fatal_{name}"] = (
+            not arena.in_bounds(target) or target in mine or target in other
+        )
+    return out
+
+
+def _extras_values(
+    arena: Arena,
+    index: int,
+    me: Snake,
+    enemy: Snake | None,
+    food_dx: float,
+    food_dy: float,
+    facing: tuple[float, float, float, float],
+    enemy_ratio: float,
+) -> dict[str, float]:
+    """Every catalogue field's value, by id. Order is `order_fields`' business, not this one."""
+    cells = arena.width * arena.height
+    span_x = max(1, arena.width - 1)
+    span_y = max(1, arena.height - 1)
+    fatal = fatal_moves(arena, index)
+    # Three moves are offered; a reverse is reported fatal and is never one of them, so the
+    # count of non-fatal directions is already a count out of three.
+    free = len([name for name in ("up", "down", "left", "right") if not fatal[f"fatal_{name}"]])
+
+    tail_x, tail_y = me.tail
+    head_x, head_y = me.head
+    enemy_head = enemy.head if enemy is not None and enemy.alive else None
+    since_food = max(0, arena.ticks - arena.last_ate_at(index))
+
+    values = {
+        **fatal,
+        "free_neighbours": free / 3.0,
+        "tail_dx": (tail_x - head_x) / span_x,
+        "tail_dy": (tail_y - head_y) / span_y,
+        "enemy_dx": ((enemy_head[0] - head_x) / span_x if enemy_head else 0.0),
+        "enemy_dy": ((enemy_head[1] - head_y) / span_y if enemy_head else 0.0),
+        "ticks_since_food": since_food / max(1, arena.step_cap),
+        "facing_up": facing[0],
+        "facing_right": facing[1],
+        "facing_down": facing[2],
+        "facing_left": facing[3],
+        "self_length_ratio": me.length / cells,
+        "enemy_length_ratio": enemy_ratio,
+        "food_dx": food_dx,
+        "food_dy": food_dy,
+        "tick_ratio": arena.ticks / max(1, arena.step_cap),
+        "score_ratio": max(0.0, me.score) / max(1, cells),
+    }
+    return values
 
 
 def score_direction(values: list[float]) -> tuple[float, tuple[int, int]]:

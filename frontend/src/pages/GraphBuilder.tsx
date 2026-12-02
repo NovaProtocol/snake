@@ -34,10 +34,13 @@ import { encodeGraph, decodeGraph, copyText, readText, nodesToExport, GraphStrin
 import { ContextMenu } from "../components/ContextMenu";
 import { layoutGraph } from "../graphLayout";
 
+/** A config value: a number, a string, or the extras field ids the input reads. */
+export type ConfigValue = number | string | string[];
+
 interface NodeData extends Record<string, unknown> {
   kind: string;
   input?: string;
-  config: Record<string, number | string>;
+  config: Record<string, ConfigValue>;
   shape?: string;
   error?: string;
 }
@@ -76,7 +79,7 @@ const INPUT_LABELS: Record<string, string> = {
   "board.food": "Food",
   "board.head": "Your head",
   "board.walls": "Walls",
-  extras: "Extras (10)",
+  extras: "Extras",
 };
 
 /* The visible body of a layer node, with no React Flow in it.
@@ -117,7 +120,9 @@ function GraphNodeBody({
       </div>
       <div className="graph-node__title">
         {isInput
-          ? INPUT_LABELS[node.input ?? ""] ?? node.input
+          ? node.input === "extras"
+            ? `Extras (${(node.config.fields as string[] | undefined)?.length ?? 10})`
+            : INPUT_LABELS[node.input ?? ""] ?? node.input
           : isOutput
             ? "Direction scores"
             : describe(node)}
@@ -155,11 +160,16 @@ function describe(node: NodeData): string {
 
 const nodeTypes = { snake: GraphNode };
 
-function asConfig(value: unknown): Record<string, number | string> {
+function asConfig(value: unknown): Record<string, ConfigValue> {
   if (!value || typeof value !== "object") return {};
-  const out: Record<string, number | string> = {};
+  const out: Record<string, ConfigValue> = {};
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
     if (typeof item === "number" || typeof item === "string") out[key] = item;
+    // The extras input stores its chosen field ids as a list. Losing it here would make every
+    // save quietly reset the selection to the legacy ten.
+    else if (Array.isArray(item) && item.every((entry) => typeof entry === "string")) {
+      out[key] = item.map(String);
+    }
   }
   return out;
 }
@@ -356,6 +366,9 @@ function Builder() {
     onStatus: (message) => setSaved(message),
   });
   const { selectedIds, setSelectedIds, selectedEdgeId, setSelectedEdgeId } = canvas;
+  const [extrasCatalogue, setExtrasCatalogue] = useState<
+    Array<{ id: string; label: string; group: string; kind: string; help: string }>
+  >([]);
 
   async function importString() {
     const text = await readText();
@@ -460,7 +473,7 @@ function Builder() {
     setSelected(null);
   }
 
-  function patchConfig(key: string, value: number | string) {
+  function patchConfig(key: string, value: ConfigValue) {
     if (!selected) return;
     setNodes((current) =>
       current.map((node) =>
@@ -481,6 +494,28 @@ function Builder() {
   }
 
   const board = model?.training?.board ?? { width: 20, height: 20 };
+
+  /* The extras catalogue, from the server. Fetched once: the ids are part of the tensor
+     contract, and a copy in this file is how the old width of 10 ended up in six places. */
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      try {
+        const response = await fetch("/api/public/spec", {
+          headers: { accept: "application/json" },
+        });
+        if (!response.ok) return;
+        const body = await response.json();
+        if (live && Array.isArray(body.extras_catalogue)) setExtrasCatalogue(body.extras_catalogue);
+      } catch {
+        // No catalogue means no checkboxes, and the graph keeps whatever fields it had. The
+        // server refuses a graph naming a field it does not know, so nothing is lost silently.
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, []);
 
   /* Saving opens the dialog. The dialog measures the graph and only then lets it be stored -
      see `SaveGraphDialog` for why the measurement, not an arithmetic cap, is the gate. */
@@ -871,23 +906,106 @@ function Builder() {
                 </div>
               )}
 
-              {Object.entries(selectedData.config ?? {}).map(([key, value]) => (
-                <label className="field" key={key} style={{ marginBottom: "0.5rem" }}>
-                  {key}
-                  <input
-                    type={typeof value === "number" ? "number" : "text"}
-                    value={String(value)}
-                    onChange={(event) =>
+              {Object.entries(selectedData.config ?? {})
+                .filter(([, value]) => !Array.isArray(value))
+                .map(([key, value]) => (
+                  <label className="field" key={key} style={{ marginBottom: "0.5rem" }}>
+                    {key}
+                    <input
+                      type={typeof value === "number" ? "number" : "text"}
+                      value={String(value)}
+                      onChange={(event) =>
+                        patchConfig(
+                          key,
+                          typeof value === "number"
+                            ? Number(event.target.value)
+                            : event.target.value,
+                        )
+                      }
+                    />
+                  </label>
+                ))}
+              {/* The extras input: one checkbox per field, and the output order written out.
+
+                  The list is stored in CATALOGUE order, never in the order boxes were ticked.
+                  A graph is hashed over its config, so click order would otherwise produce two
+                  different hashes - and two different networks - for the same set of ticks. */}
+              {selectedData.kind === "input" && selectedData.input === "extras" && (
+                <div style={{ marginTop: "0.35rem" }}>
+                  {(() => {
+                    const chosen = (selectedData.config.fields as string[] | undefined) ?? [];
+                    const ordered = extrasCatalogue.filter((field) => chosen.includes(field.id));
+                    const toggle = (id: string, on: boolean) => {
+                      const next = new Set(chosen);
+                      if (on) next.add(id);
+                      else next.delete(id);
                       patchConfig(
-                        key,
-                        typeof value === "number"
-                          ? Number(event.target.value)
-                          : event.target.value,
-                      )
-                    }
-                  />
-                </label>
-              ))}
+                        "fields",
+                        extrasCatalogue.filter((field) => next.has(field.id)).map((f) => f.id),
+                      );
+                    };
+                    return (
+                      <>
+                        <div className="row row--between" style={{ marginBottom: "0.25rem" }}>
+                          <strong style={{ fontSize: "0.7rem" }}>Fields</strong>
+                          <span className="muted" style={{ fontSize: "0.65rem" }}>
+                            {ordered.length} number{ordered.length === 1 ? "" : "s"}
+                          </span>
+                        </div>
+                        {extrasCatalogue.length === 0 ? (
+                          <p className="muted" style={{ fontSize: "0.7rem", margin: 0 }}>
+                            The catalogue did not load, so this graph keeps the fields it
+                            already names.
+                          </p>
+                        ) : null}
+                        {["Danger", "Navigation", "Status"].map((group) => {
+                          const fields = extrasCatalogue.filter((item) => item.group === group);
+                          if (!fields.length) return null;
+                          return (
+                            <div key={group} style={{ marginBottom: "0.35rem" }}>
+                              <div className="muted" style={{ fontSize: "0.62rem" }}>
+                                {group}
+                              </div>
+                              {fields.map((field) => (
+                                <label
+                                  key={field.id}
+                                  className="row"
+                                  style={{ gap: "0.4rem", fontSize: "0.72rem" }}
+                                  title={field.help}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    style={{ width: "auto" }}
+                                    checked={chosen.includes(field.id)}
+                                    onChange={(event) => toggle(field.id, event.target.checked)}
+                                  />
+                                  {field.label}
+                                </label>
+                              ))}
+                            </div>
+                          );
+                        })}
+                        {ordered.length ? (
+                          <div
+                            className="muted"
+                            style={{ fontSize: "0.62rem", marginTop: "0.35rem", lineHeight: 1.4 }}
+                            title="The order the numbers arrive in, whatever order you ticked them"
+                          >
+                            {ordered
+                              .map((field, at) => `${at}: ${field.id}`)
+                              .join(" · ")}
+                          </div>
+                        ) : (
+                          <p className="error" style={{ fontSize: "0.7rem", margin: 0 }}>
+                            Tick at least one field: an empty extras input has no shape.
+                          </p>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+
               {selectedData.kind === "linear" && !("units" in (selectedData.config ?? {})) && (
                 <button className="small" onClick={() => patchConfig("units", 64)}>
                   Add units

@@ -1,0 +1,205 @@
+{
+ "fields": [
+  "fatal_up",
+  "fatal_down",
+  "fatal_left",
+  "fatal_right",
+  "free_neighbours",
+  "tail_dx",
+  "tail_dy",
+  "enemy_dx",
+  "enemy_dy",
+  "ticks_since_food",
+  "facing_up",
+  "facing_right",
+  "facing_down",
+  "facing_left",
+  "self_length_ratio",
+  "enemy_length_ratio",
+  "food_dx",
+  "food_dy",
+  "tick_ratio",
+  "score_ratio"
+ ],
+ "cases": [
+  {
+   "name": "spawn",
+   "width": 20,
+   "height": 20,
+   "ticks": 0,
+   "step_cap": 100,
+   "food": [
+    15,
+    5
+   ],
+   "last_ate": [
+    0
+   ],
+   "snakes": [
+    {
+     "cells": [
+      [
+       5,
+       10
+      ],
+      [
+       4,
+       10
+      ],
+      [
+       3,
+       10
+      ]
+     ],
+     "direction": [
+      0,
+      -1
+     ]
+    }
+   ],
+   "values": {
+    "fatal_up": false,
+    "fatal_down": true,
+    "fatal_left": true,
+    "fatal_right": false,
+    "free_neighbours": 0.6666666666666666,
+    "tail_dx": -0.10526315789473684,
+    "tail_dy": 0.0,
+    "enemy_dx": 0.0,
+    "enemy_dy": 0.0,
+    "ticks_since_food": 0.0,
+    "facing_up": 1.0,
+    "facing_right": 0.0,
+    "facing_down": 0.0,
+    "facing_left": 0.0,
+    "self_length_ratio": 0.0075,
+    "enemy_length_ratio": 0.0,
+    "food_dx": 0.5263157894736842,
+    "food_dy": -0.2631578947368421,
+    "tick_ratio": 0.0,
+    "score_ratio": 0.0075
+   }
+  },
+  {
+   "name": "beside-body",
+   "width": 20,
+   "height": 20,
+   "ticks": 4,
+   "step_cap": 100,
+   "food": null,
+   "last_ate": [
+    0
+   ],
+   "snakes": [
+    {
+     "cells": [
+      [
+       10,
+       10
+      ],
+      [
+       10,
+       11
+      ],
+      [
+       11,
+       11
+      ],
+      [
+       12,
+       11
+      ]
+     ],
+     "direction": [
+      1,
+      0
+     ]
+    }
+   ],
+   "values": {
+    "fatal_up": false,
+    "fatal_down": true,
+    "fatal_left": true,
+    "fatal_right": false,
+    "free_neighbours": 0.6666666666666666,
+    "tail_dx": 0.10526315789473684,
+    "tail_dy": 0.05263157894736842,
+    "enemy_dx": 0.0,
+    "enemy_dy": 0.0,
+    "ticks_since_food": 0.04,
+    "facing_up": 0.0,
+    "facing_right": 1.0,
+    "facing_down": 0.0,
+    "facing_left": 0.0,
+    "self_length_ratio": 0.01,
+    "enemy_length_ratio": 0.0,
+    "food_dx": 0.0,
+    "food_dy": 0.0,
+    "tick_ratio": 0.04,
+    "score_ratio": 0.0075
+   }
+  },
+  {
+   "name": "wrapped",
+   "width": 20,
+   "height": 20,
+   "ticks": 40,
+   "step_cap": 100,
+   "food": [
+    1,
+    18
+   ],
+   "last_ate": [
+    20
+   ],
+   "snakes": [
+    {
+     "cells": [
+      [
+       18,
+       2
+      ],
+      [
+       19,
+       2
+      ],
+      [
+       19,
+       3
+      ],
+      [
+       18,
+       3
+      ]
+     ],
+     "direction": [
+      -1,
+      0
+     ]
+    }
+   ],
+   "values": {
+    "fatal_up": false,
+    "fatal_down": false,
+    "fatal_left": false,
+    "fatal_right": true,
+    "free_neighbours": 1.0,
+    "tail_dx": 0.0,
+    "tail_dy": 0.05263157894736842,
+    "enemy_dx": 0.0,
+    "enemy_dy": 0.0,
+    "ticks_since_food": 0.2,
+    "facing_up": 0.0,
+    "facing_right": 0.0,
+    "facing_down": 0.0,
+    "facing_left": 1.0,
+    "self_length_ratio": 0.01,
+    "enemy_length_ratio": 0.0,
+    "food_dx": -0.8947368421052632,
+    "food_dy": 0.8421052631578947,
+    "tick_ratio": 0.4,
+    "score_ratio": 0.0075
+   }
+  }
+ ]
+}

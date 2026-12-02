@@ -97,12 +97,17 @@ class Arena:
     done: bool = False
     result: str | None = None
     history: list[Frame] = field(default_factory=list)
+    # The tick each snake last ate on, 0 for "not yet". Kept here rather than in the trainer
+    # because three separate things want it - the critic, a reward program's `lastAteTick`,
+    # and the `ticks_since_food` observation - and two of them are not the trainer.
+    last_ate: list[int] = field(default_factory=list)
     _rng: Mulberry32 = field(default=None, repr=False)  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         self._rng = Mulberry32(self.seed)
         if not self.step_cap:
             self.step_cap = 50 * self.width * self.height
+        self.last_ate = [0] * len(self.snakes)
 
     def record_history(self) -> None:
         """Snapshot the board. Called before the tick commits, so `[-1]` is the last move's
@@ -121,6 +126,16 @@ class Arena:
     @property
     def cells(self) -> int:
         return self.width * self.height
+
+    def last_ate_at(self, index: int) -> int:
+        """The tick this snake last ate on, or 0.
+
+        A method rather than a field read because snakes are appended after construction, so
+        the list is resized by whoever adds them; an arena missing an entry must answer 0
+        rather than raise."""
+        if index < len(self.last_ate):
+            return self.last_ate[index]
+        return 0
 
     def in_bounds(self, cell: tuple[int, int]) -> bool:
         x, y = cell

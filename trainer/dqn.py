@@ -174,7 +174,11 @@ class DQNTrainer:
         return arrays
 
     def _observe_arena(self, arena: Arena) -> list[np.ndarray]:
-        return self._arrays(build_inputs(arena, 0, self.width, self.height))
+        return self._arrays(
+            build_inputs(
+                arena, 0, self.width, self.height, fields=self.module.extras_fields
+            )
+        )
 
     def _observe_board(self, board: Board) -> list[np.ndarray]:
         return self._observe_arena(board.rebuild(self.width, self.height))

@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from shared.extras import UnknownField, order_fields
 from shared.graph.schema import (
     BOARD_ENEMY,
     BOARD_FOOD,
@@ -89,6 +90,18 @@ def shape_graph(definition: dict[str, Any], width: int, height: int) -> dict[str
             name = node.get("input")
             if name not in seeds:
                 raise GraphShapeError(node_id, f"unknown input {name!r}")
+            if name == EXTRAS:
+                # One dimension per ticked field, decided by this node's own settings. The
+                # seed's width is only the default for a graph that names no fields.
+                config = node.get("config") or {}
+                try:
+                    chosen = order_fields(config.get("fields"))
+                except UnknownField as exc:
+                    raise GraphShapeError(node_id, str(exc)) from exc
+                if not chosen:
+                    raise GraphShapeError(node_id, "the extras input has no fields ticked")
+                shapes[node_id] = Shape((len(chosen),))
+                return shapes[node_id]
             shapes[node_id] = seeds[name]
             return shapes[node_id]
 
@@ -352,6 +365,18 @@ def _shape_local(
             name = node.get("input")
             if name not in seeds:
                 raise GraphShapeError(node_id, f"unknown input {name!r}")
+            if name == EXTRAS:
+                # One dimension per ticked field, decided by this node's own settings. The
+                # seed's width is only the default for a graph that names no fields.
+                config = node.get("config") or {}
+                try:
+                    chosen = order_fields(config.get("fields"))
+                except UnknownField as exc:
+                    raise GraphShapeError(node_id, str(exc)) from exc
+                if not chosen:
+                    raise GraphShapeError(node_id, "the extras input has no fields ticked")
+                shapes[node_id] = Shape((len(chosen),))
+                return shapes[node_id]
             shapes[node_id] = seeds[name]
             return shapes[node_id]
         parents = sorted(incoming[node_id], key=lambda item: item[1])

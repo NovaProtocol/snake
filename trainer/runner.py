@@ -97,7 +97,13 @@ class Trainer:
         built. Requiring all four made a graph that reads only `extras` impossible to
         train even though it compiles and runs.
         """
-        built = build_inputs(arena, index, self.config.width, self.config.height)
+        built = build_inputs(
+            arena,
+            index,
+            self.config.width,
+            self.config.height,
+            fields=self.module.extras_fields,
+        )
         wired = {name: node_id for node_id, name in self.module.input_nodes.items()}
         return {
             node_id: np.asarray(built[name][0], dtype=np.float32).reshape(

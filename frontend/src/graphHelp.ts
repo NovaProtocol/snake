@@ -38,11 +38,12 @@ export const INPUT_HELP: Record<string, NodeHelp> = {
   extras: {
     title: "Extras",
     wants: "nothing — this is an input",
-    produces: "a flat list of 10 numbers describing the situation in words a network understands.",
+    produces: "a flat list of numbers, one per ticked field, in the order shown in the inspector.",
     notes: [
-      "In order: facing up, facing right, facing down, facing left (one of these is 1).",
-      "Then your length ÷ board area, opponent length ÷ board area.",
-      "Then food offset x and y (−1 to 1), ticks ÷ step limit, and your score ÷ board area.",
+      "Tick the fields you want. The order is the catalogue's, not the order you clicked, so the same set always builds the same input.",
+      "Danger fields say which moves would end the episode this tick. A reverse always reads fatal; your own tail never does, because it moves away.",
+      "Navigation fields say where the food, your tail and the enemy are, from −1 to 1.",
+      "Status fields are summaries: length, facing, ticks, score.",
       "This is a summary, not a grid — it cannot show where anything is on the board.",
     ],
   },

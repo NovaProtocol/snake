@@ -293,7 +293,11 @@ class PPOTrainer:
         return arrays
 
     def _observe_arena(self, arena: Arena) -> list[np.ndarray]:
-        return self._arrays(build_inputs(arena, 0, self.width, self.height))
+        return self._arrays(
+            build_inputs(
+                arena, 0, self.width, self.height, fields=self.module.extras_fields
+            )
+        )
 
     def _split(self, observations: list[list[np.ndarray]]) -> tuple[torch.Tensor, torch.Tensor]:
         """Stack a batch of observations into (planes, extras) for the critic."""

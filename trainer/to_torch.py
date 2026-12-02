@@ -13,6 +13,7 @@ from typing import Any
 import torch
 from torch import nn
 
+from shared.graph.schema import extras_fields
 from shared.graph.shapes import Shape, input_shapes, shape_graph
 
 
@@ -139,6 +140,11 @@ class GraphModule(nn.Module):
         self.width = width
         self.height = height
         self.shapes: dict[str, Shape] = shape_graph(definition, width, height)
+        # Which extras this graph reads, in the order the vector arrives. Kept on the module so
+        # the trainers and the exporter read the graph's own settings instead of assuming the
+        # legacy ten - the assumption that would have silently fed the wrong numbers.
+        self.extras_fields: tuple[str, ...] = extras_fields(definition)
+        self.extras_width: int = len(self.extras_fields)
 
         nodes = {node["id"]: node for node in definition.get("nodes", [])}
         incoming: dict[str, list[tuple[str, int]]] = {node_id: [] for node_id in nodes}

@@ -66,10 +66,40 @@ Inputs, in this order:
 | `self` | `[1, H, W]` | your snake, head = `len`, tail = `1`, divided by length |
 | `enemy` | `[1, H, W]` | opponent, same numbering (zeros in solo) |
 | `food` | `[1, H, W]` | `1.0` at the food |
-| `extras` | `[10]` | facing one-hot, own/enemy length ratio, food Δx/Δy, tick, score |
+| `extras` | `[N]` | one number per ticked field, in catalogue order (see below) |
 
 Output: `scores[4]` in `[up, down, left, right]` order. Illegal directions are masked
 before the argmax.
+
+### The extras input
+
+`extras` is not a fixed ten any more: the input node names the fields it reads, and `N` is how
+many it names. A graph that names none means the legacy ten, which is what every model built
+before this compiled to, so nothing older changed shape.
+
+The catalogue (`shared/extras.py`) is one list of ids, labels and help text, served to the
+editor by `GET /api/public/spec` and sized into the graph by `shape_graph`. Fields ship in
+groups:
+
+| Group | Fields |
+|---|---|
+| Danger | `fatal_up`, `fatal_down`, `fatal_left`, `fatal_right`, `free_neighbours` |
+| Navigation | `tail_dx`, `tail_dy`, `enemy_dx`, `enemy_dy`, `food_dx`, `food_dy` |
+| Status | `facing_*`, `self_length_ratio`, `enemy_length_ratio`, `ticks_since_food`, `tick_ratio`, `score_ratio` |
+
+`fatal_*` is the engine's own rule, judged from the pre-tick snapshot: off the board, my body,
+or the enemy is fatal; **my own tail is not**, because it moves away on the same tick; a reverse
+always reads fatal even though it is never offered. Two cases cannot be known from one snapshot
+- a head-on collision and a swap, both of which depend on the other snake's choice - so they
+are not encoded.
+
+The order of the numbers is the **catalogue's**, never the order boxes were ticked: a graph is
+hashed over its config, so click order would otherwise produce two different networks for the
+same set of ticks. New models start with the ten plus the four danger bits.
+
+`frontend/tests/extras-golden.json` pins the browser's copy of these numbers to the server's;
+`tests/test_extras.py` regenerates it and `frontend/tests/extras.test.ts` checks the browser
+agrees, so neither side can drift alone.
 
 ## Graph builder
 

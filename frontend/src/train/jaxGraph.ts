@@ -53,8 +53,22 @@ export const OUTPUT_ORDER = [
   [-1, 0],
 ];
 
-export function inputShape(name: string, width: number, height: number): number[] {
-  return name === "extras" ? [10] : [1, height, width];
+/** Extras width for one input node: one number per ticked field.
+
+ *  The graph names the fields, so the width is the count it names. A node that names none
+ *  means the legacy ten, which is what a model built before the catalogue compiled to. */
+export function extrasWidth(node: { config?: Record<string, unknown> }): number {
+  const fields = node.config?.fields;
+  return Array.isArray(fields) && fields.length ? fields.length : 10;
+}
+
+export function inputShape(
+  name: string,
+  width: number,
+  height: number,
+  node: { config?: Record<string, unknown> } = {},
+): number[] {
+  return name === "extras" ? [extrasWidth(node)] : [1, height, width];
 }
 
 /* ---------------- static shape inference ---------------- */
@@ -91,7 +105,7 @@ export function shapeGraph(graph: GraphDef, width: number, height: number): Map<
       if (!(INPUT_NAMES as readonly string[]).includes(name)) {
         throw new Error(`${id}: unknown input ${name}`);
       }
-      result = inputShape(name, width, height);
+      result = inputShape(name, width, height, node);
     } else {
       const parents = (incoming.get(id) ?? []).slice().sort((a, b) => a.slot - b.slot);
       if (!parents.length) throw new Error(`${id}: ${node.kind} has no input connected`);

@@ -80,6 +80,12 @@ export interface GraphCost {
  * the run is the thing being estimated. Two blocks wired to each other but not to the output
  * are equally dead and equally excluded.
  */
+/** One number per ticked field; no fields named means the legacy ten. */
+export function extrasWidth(node: { config?: Record<string, unknown> }): number {
+  const fields = node.config?.fields;
+  return Array.isArray(fields) && fields.length ? fields.length : 10;
+}
+
 export function liveNodes(graph: GraphDef): Set<string> {
   const output = graph.nodes.find((node) => node.kind === "output");
   if (!output) return new Set();
@@ -131,7 +137,7 @@ function partialShapes(
       if (node.kind === "input") {
         const name = node.input ?? "";
         const extras = name === "extras";
-        shapes.set(node.id, extras ? [10] : [1, height, width]);
+        shapes.set(node.id, extras ? [extrasWidth(node)] : [1, height, width]);
         changed = true;
         continue;
       }

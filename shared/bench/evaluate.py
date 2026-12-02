@@ -32,9 +32,16 @@ class Artifact:
     def __init__(self, path: str) -> None:
         self.session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
         self.declared = {item.name for item in self.session.get_inputs()}
+        # The artifact carries the extras it was compiled to read, in order. A caller that
+        # guessed the legacy ten would hand a 14-wide model the wrong vector - or, with the
+        # widths checked by the session, one that fails loudly. Reading it here means every
+        # benchmark of a model reads what the model reads.
+        meta = self.session.get_modelmeta().custom_metadata_map
+        declared = (meta.get("extras_fields") or "").split(",")
+        self.fields = tuple(name for name in declared if name) or None
 
     def decide(self, arena, index: int, width: int, height: int) -> tuple[int, int]:
-        built = build_inputs(arena, index, width, height)
+        built = build_inputs(arena, index, width, height, fields=self.fields)
         feeds = {}
         for name, (values, shape) in built.items():
             key = _onnx_name(name)
@@ -72,7 +79,7 @@ def measure_tick(path: str, width: int, height: int) -> dict[str, Any]:
     arena = create_solo(width, height, EVAL_SEED, step_cap=60)
     samples: list[dict[str, np.ndarray]] = []
     while not arena.done and len(samples) < 8:
-        built = build_inputs(arena, 0, width, height)
+        built = build_inputs(arena, 0, width, height, fields=policy.fields)
         samples.append(
             {
                 _onnx_name(name): np.asarray(values, dtype=np.float32).reshape(shape)

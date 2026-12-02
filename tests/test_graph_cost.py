@@ -122,7 +122,9 @@ def test_a_saved_graph_reports_its_cost(client, admin):
     response = client.put(f"/api/models/{model_id}/graph", json={"definition": graph["definition"]})
     assert response.status_code == 200, response.text
     cost = response.json()["cost"]
-    assert cost["params"] == 175_204
+    # The sprint preset reads 14 extras now (the ten plus the four danger bits), so the first
+    # dense in the extras branch is 14 wide instead of 10: +4 x 32 = +128.
+    assert cost["params"] == 175_332
     assert cost["memory_mb"] < TRAINING_MEMORY_LIMIT_MB
 
 
@@ -165,7 +167,7 @@ def test_an_unwired_block_does_not_block_the_save(client):
     graph["nodes"].append({"id": "loose", "kind": "relu", "config": {}})
 
     cost = check_graph(graph, 20, 20)
-    assert cost.params == 175_204, "an unwired block must not change the cost"
+    assert cost.params == 175_332, "an unwired block must not change the cost"
 
 
 def test_the_gate_leaves_room_for_measurement_noise():

@@ -563,9 +563,12 @@ async def get_tensor_spec(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await load_owned(db, model_id, user)
+    model = await load_owned(db, model_id, user)
     width, height = await _board(db)
-    return tensor_spec(width, height)
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == model.id))
+    ).scalars().first()
+    return tensor_spec(width, height, graph.definition if graph is not None else None)
 
 
 @router.get("/{model_id}/rewards")
