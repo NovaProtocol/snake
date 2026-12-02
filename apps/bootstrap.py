@@ -365,13 +365,28 @@ async def _system_user(session) -> User:
     return user
 
 
+SEEDED_PROGRAMS_KEY = "starter_programs_seeded"
+
+
 async def _seed_reward_programs(session, admin: User) -> None:
-    """Install the starter programs, once.
+    """Install the starter program, once - and only once, ever.
 
     There is no separate "built-in" reward any more: the numeric terms the trainer used to
     hard-code are now rows here like any other program, owned by the system account and
     public, so every reward that exists can be inspected, copied and voted on.
+
+    The marker in `global_settings` is what makes "once" true. Seeding by name alone could
+    not keep that promise: every start re-created a starter whose row was gone, so a
+    deliberate delete came back with a new id on the next deploy. The marker is written by
+    the first start that seeds, and every start after it leaves the library alone.
+
+    Only `Default` is shipped. The other programs a database may hold - Early game, Route,
+    Route-endgame - are ordinary entries now, owned by whoever kept them; this function no
+    longer knows their names.
     """
+    if await session.get(GlobalSetting, SEEDED_PROGRAMS_KEY) is not None:
+        return
+
     system = await _system_user(session)
 
     by_name = {
@@ -379,11 +394,11 @@ async def _seed_reward_programs(session, admin: User) -> None:
         for row in (await session.execute(select(RewardProgramRow))).scalars().all()
     }
 
-    # Which account owns each starter program. The system account makes a program a
-    # read-only reference; the admin account makes it an ordinary editable one.
+    # The shipped program belongs to the system account, which makes it a reference rather
+    # than somebody's working copy. An admin may still edit it - see `can_edit` in the
+    # reward-program routes.
     owners = {
         "Default": system.id,
-        "Early game": admin.id,
     }
 
     added = 0
@@ -391,25 +406,13 @@ async def _seed_reward_programs(session, admin: User) -> None:
         owner_id = owners.get(name, admin.id)
         existing = by_name.get(name)
         if existing is not None:
-            # Only the system's own copy is refreshed. If a shipped program turns out to be
-            # wrong (one did: it paid cumulative food instead of the per-tick event), the
-            # fix has to reach databases that already have the old row.
-            # Repair ownership if a previous deploy installed the wrong owner. Without
-            # this a shipped reference stays editable, or an admin's program stays
-            # read-only, and the difference is invisible until someone tries to save.
+            # Ownership only. The blocks are never rewritten: an admin may edit the shipped
+            # program, and a deploy must not undo that. The old code refreshed the system's
+            # copy on every start to repair one wrong shipped version; that job is done, and
+            # doing it here would turn the marker into a second way to lose an edit.
             if existing.owner_id != owner_id and existing.name in owners:
                 existing.owner_id = owner_id
                 log.info("moved %s to its intended owner", name)
-
-            # Only the system's own copy refreshes automatically. An admin's program is
-            # his to change, so a redeploy must not overwrite it.
-            if existing.owner_id == system.id and (
-                existing.blocks != blocks or existing.edges != edges
-            ):
-                existing.blocks = blocks
-                existing.edges = edges
-                existing.description = description
-                log.info("updated the %s starter program", name)
             continue
         # A starter program has no model of its own; it is a library entry. Zero is not a
         # valid foreign key, so it attaches to the seeded sample model but is owned by the
@@ -436,6 +439,11 @@ async def _seed_reward_programs(session, admin: User) -> None:
             log.warning("could not install the %s reward program", name)
     if added:
         log.info("installed %d starter reward programs", added)
+
+    # Written even when nothing was added: the fact that matters is that seeding has
+    # happened, not that it changed a row. A database seeded before this marker existed is
+    # seeded too, which is why an existing `Default` must not stop the marker being set.
+    session.add(GlobalSetting(key=SEEDED_PROGRAMS_KEY, value={"done": True}))
 
 
 async def _seed_sample_model(session, admin: User) -> None:

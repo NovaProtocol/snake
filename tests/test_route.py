@@ -167,28 +167,6 @@ def test_the_route_program_pays_for_following_and_charges_for_leaving():
     assert values["routeTerm"] < 0
 
 
-def test_the_route_charge_is_smaller_than_the_enclosure_charge():
-    """The ordering the owner asked for, read off the shipped program rather than restated."""
-    from apps.starter_programs import STARTER_PROGRAMS
-
-    route = next(entry for entry in STARTER_PROGRAMS if entry[0] == "Route")
-    blocks = {block["id"]: block for block in route[2]}
-    route_charge = blocks["routeFine"]["config"]["value"]
-    enclosure_charge = blocks["cutWeight"]["config"]["value"]
-    food_pay = blocks["ateVal"]["config"]["value"]
-    assert abs(route_charge) < abs(enclosure_charge), (
-        f"leaving the route ({route_charge}) must cost less than sealing space ({enclosure_charge})"
-    )
-    assert abs(route_charge) < food_pay, (
-        f"a detour ({route_charge}) must not outbid food ({food_pay})"
-    )
-
-    # The endgame variant keeps the same ordering while making food worth more late.
-    endgame = next(entry for entry in STARTER_PROGRAMS if entry[0] == "Route-endgame")
-    end = {block["id"]: block for block in endgame[2]}
-    assert abs(end["routeFine"]["config"]["value"]) < abs(end["cutWeight"]["config"]["value"])
-
-
 def _reads(ops, arena, runner=None):
     runner = runner or _runner(ops, "sum")
     return _eval(runner, arena)
@@ -259,15 +237,15 @@ def test_an_unwired_board_input_means_the_live_board():
     assert values["withRubbish"] == values["withNone"]
 
 
-def test_the_route_programs_use_the_setting_not_the_old_subject():
+def test_only_the_default_program_ships_and_it_avoids_the_old_subject():
     from apps.starter_programs import STARTER_PROGRAMS
+
+    # Only `Default` ships. The route programs are ordinary library entries owned by whoever
+    # keeps them, so their numbers are the owner's data and nothing here restates them.
+    assert [entry[0] for entry in STARTER_PROGRAMS] == ["Default"]
 
     for name, _desc, blocks, _edges in STARTER_PROGRAMS:
         for block in blocks:
             config = block.get("config") or {}
             assert config.get("subject") != "history", f"{name}: the history subject is gone"
             assert "frame" not in config, f"{name}: path no longer chooses a board by setting"
-        if name in ("Route", "Route-endgame"):
-            aged = [b for b in blocks if (b.get("config") or {}).get("nthTick") == 1]
-            assert aged, f"{name} reads the board one tick back"
-            assert any(b["kind"] == "path" and len(b.get("config") or {}) >= 0 for b in blocks)

@@ -214,9 +214,16 @@ The editor shows the range your program actually produces on a live arena, and s
 reward is normally between -1 and 1. Nothing is capped: a program that returns 1000 still
 trains, it just drowns out every other term.
 
-Two presets ship: **Default** (progress toward food, plus a small per-tick cost) and
-**Early game** (pays for closing the distance to the food, measured against the previous
-cell, which teaches approach before survival).
+One preset ships: **Default**, owned by the `system` account and public. The system account
+is what makes it a reference rather than somebody's working copy; an admin may still edit
+it, because a starter nobody can fix is worse than no starter. It is installed **once**, by
+a marker in `global_settings` — the earlier seeder matched by name on every start, so a
+program you deleted came back with a new id on the next deploy. Programs that were once
+shipped here (Early game, Route, Route-endgame) are ordinary library entries now: keep them
+or delete them, the server no longer installs them.
+
+Votes and favourites are per user, one mark per program and per person; a vote of 0
+withdraws it.
 
 ### Two states: private and public
 

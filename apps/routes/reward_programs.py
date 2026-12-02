@@ -20,7 +20,7 @@ from sqlalchemy import String, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.auth import require_user
-from apps.access import require_owner, require_view
+from apps.access import is_admin, require_owner, require_view
 from shared.db import get_db
 from shared.models import (
     Model,
@@ -62,6 +62,22 @@ class ProgramBody(BaseModel):
 
 class ProgramPut(BaseModel):
     program: ProgramBody
+
+
+class VoteIn(BaseModel):
+    """A vote on a program: 1 up, -1 down, 0 withdrawn.
+
+    These two models were referenced by the routes below but never defined, so FastAPI took
+    the annotation for a plain parameter and looked for it in the query string while the
+    client posted JSON - every vote and favourite answered 422. The models are the contract
+    the client already sends.
+    """
+
+    vote: int = Field(default=0, ge=-1, le=1)
+
+
+class FavouriteIn(BaseModel):
+    favourite: bool = False
 
 
 def _check(program: ProgramBody) -> None:
@@ -342,7 +358,9 @@ async def browse_programs(
         merged = totals.get(row.id, {"up": 0, "down": 0, "favourites": 0, "score": 0})
         item = _summary(row, row.owner_id == user.id, marks.get(row.id), owner_name)
         item.update(merged)
-        item["can_edit"] = row.owner_id == user.id
+        # An admin edits anything; the rule the PUT below enforces (require_owner, which is
+        # ownership *or* admin), so the button and the endpoint cannot disagree.
+        item["can_edit"] = row.owner_id == user.id or is_admin(user)
         item["blocks"] = len(row.blocks or [])
         item["edges"] = len(row.edges or [])
         items.append(item)
@@ -441,9 +459,11 @@ async def get_program_by_id(
 
     item = _summary(row, row.owner_id == user.id, mark, owner.username if owner else None)
     item.update(totals)
-    # Ownership decides editing. A system-owned program is a shipped reference and stays
-    # read-only, which is the point of shipping it under the system account.
-    item["can_edit"] = row.owner_id == user.id
+    # Ownership decides editing, plus the admin role. The shipped `Default` belongs to the
+    # system account so it stays a reference nobody owns by accident, but an admin may still
+    # rewrite it: it is the only program the seeder installs, and a starter nobody can fix is
+    # worse than no starter.
+    item["can_edit"] = row.owner_id == user.id or is_admin(user)
     return item
 
 
