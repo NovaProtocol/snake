@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from shared.engine.arena import HISTORY
+from shared.engine.arena import DOWN, HISTORY, LEFT, RIGHT, UP
 from shared.engine.observe import build_inputs
 from shared.engine.rules import resolve_tick
 from shared.engine.spawn import create_solo
@@ -136,6 +136,63 @@ def test_the_plane_is_wired_into_the_graph_contract():
         assert name in shapes, f"{name} has no shape"
         assert ONNX_INPUT_NAMES.get(name), f"{name} has no ONNX name"
         assert _onnx_name(name), f"{name} is not readable back from an artifact"
+
+
+REVISIT = ("revisit_up", "revisit_down", "revisit_left", "revisit_right")
+
+
+def _bits(arena, index: int = 0) -> dict[str, float]:
+    """The four Loop fields for one snake, built the way a graph asks for them."""
+    values = build_inputs(arena, index, fields=REVISIT)["extras"][0]
+    return dict(zip(REVISIT, values, strict=True))
+
+
+def test_the_four_bits_are_the_plane_read_at_the_four_cells_ahead():
+    """The extras and the plane are the same fact at two resolutions, and must not disagree.
+
+    If they did, a graph could be told "the cell ahead is fresh" by one input and "it is my
+    own trail" by the other, and no amount of training resolves that.
+    """
+    arena = create_solo(20, 20, 7)
+    _walk(arena, 5)
+    plane = _plane(arena)
+    bits = _bits(arena)
+    head = arena.snakes[0].head
+    for name, (dx, dy) in zip(
+        ("up", "down", "left", "right"), ((0, -1), (0, 1), (-1, 0), (1, 0)), strict=True
+    ):
+        target = (head[0] + dx, head[1] + dy)
+        inside = 0 <= target[0] < 20 and 0 <= target[1] < 20
+        expected = plane[target[1] * 20 + target[0]] if inside else 0.0
+        assert bits[f"revisit_{name}"] == pytest.approx(expected)
+
+
+def test_a_loop_makes_the_cell_behind_me_read_as_visited():
+    """Walk a square and the direction that closes it is marked; a straight run is not."""
+    arena = create_solo(20, 20, 7)
+    marks: list[dict[str, float]] = []
+    for direction in (UP, RIGHT, DOWN, LEFT):
+        if direction not in arena.legal_directions(0):
+            pytest.skip("the scripted square is not legal from this spawn")
+        resolve_tick(arena, [direction])
+        marks.append(_bits(arena))
+    assert any(value > 0 for value in marks[-1].values()), (
+        f"after closing a square, one of the four cells ahead is one the body just left: {marks[-1]}"
+    )
+
+
+def test_a_straight_run_marks_nothing_ahead():
+    arena = create_solo(20, 20, 7)
+    # Walk straight: the preference order in `_walk` turns at the wall, so keep to the arena
+    # centre by using a wide board with the snake's own heading.
+    forward = arena.snakes[0].direction
+    for _ in range(4):
+        legal = arena.legal_directions(0)
+        straight = [move for move in legal if move == forward]
+        resolve_tick(arena, [straight[0] if straight else legal[0]])
+    bits = _bits(arena)
+    # The cell behind the head is the neck, i.e. occupied now, so it reads 0 as well.
+    assert all(value == 0 for value in bits.values()), f"a straight run has nothing to revisit: {bits}"
 
 
 def _scenarios() -> list[dict]:

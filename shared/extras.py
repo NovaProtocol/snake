@@ -37,6 +37,7 @@ class ExtrasField:
 
 DANGER = "Danger"
 NAVIGATION = "Navigation"
+LOOP = "Loop"
 STATUS = "Status"
 
 # Canonical order. New fields go at the end of their group; never between two shipped ones,
@@ -202,10 +203,49 @@ EXTRAS_FIELDS: tuple[ExtrasField, ...] = (
         kind="number",
         help="My score divided by the board's cells.",
     ),
+    # The four cells ahead, as "how recently was this my own body". The same fact `board.trail`
+    # draws across the whole board, sampled at the only four cells a move can enter: four
+    # numbers instead of four hundred, for a graph that wants the cheap version. Appended at
+    # the end so no shipped field moves position - the position is the answer to "which weight
+    # belongs to this value".
+    ExtrasField(
+        id="revisit_up",
+        label="Visited: up",
+        group=LOOP,
+        kind="number",
+        help=(
+            "How recently my own body was on the cell above my head: 1 is the tail cell that "
+            "just moved off it, fading with age, and 0 when it was never mine, is occupied "
+            "now, or is off the board. Where `Fatal: up` says the move ends the episode, this "
+            "says it would be circling. The `trail` plane carries the same numbers."
+        ),
+    ),
+    ExtrasField(
+        id="revisit_down",
+        label="Visited: down",
+        group=LOOP,
+        kind="number",
+        help="As `Visited: up`, for the cell below my head.",
+    ),
+    ExtrasField(
+        id="revisit_left",
+        label="Visited: left",
+        group=LOOP,
+        kind="number",
+        help="As `Visited: up`, for the cell left of my head.",
+    ),
+    ExtrasField(
+        id="revisit_right",
+        label="Visited: right",
+        group=LOOP,
+        kind="number",
+        help="As `Visited: up`, for the cell right of my head.",
+    ),
 )
 
 EXTRAS_INDEX: dict[str, int] = {field.id: at for at, field in enumerate(EXTRAS_FIELDS)}
-EXTRAS_GROUPS: tuple[str, ...] = (DANGER, NAVIGATION, STATUS)
+# Group order for display, matching the catalogue order the fields live in.
+EXTRAS_GROUPS: tuple[str, ...] = (DANGER, NAVIGATION, STATUS, LOOP)
 
 # The ten every model had before fields were selectable. A stored graph that names no fields
 # means exactly these, in this relative order, so an old model compiles to the same width and

@@ -117,6 +117,13 @@ groups:
 | Danger | `fatal_up`, `fatal_down`, `fatal_left`, `fatal_right`, `free_neighbours` |
 | Navigation | `tail_dx`, `tail_dy`, `enemy_dx`, `enemy_dy`, `food_dx`, `food_dy` |
 | Status | `facing_*`, `self_length_ratio`, `enemy_length_ratio`, `ticks_since_food`, `tick_ratio`, `score_ratio` |
+| Loop | `revisit_up`, `revisit_down`, `revisit_left`, `revisit_right` |
+
+`revisit_*` is the `trail` plane read at the four cells a move can enter: how recently my own
+body was there, 1 for the tail cell that just moved off it, 0 when it was never mine, is
+occupied now, or is off the board. Where `fatal_*` says a move ends the episode, this says it
+would be circling. Four numbers instead of four hundred, for a graph that wants the cheap
+version — the plane sees the shape of the loop, these see only the next step.
 
 `food_dx`/`food_dy` are the **nearest** food, by Manhattan distance, with ties broken by
 position so both engines choose the same cell. There is one food today; the rule is written

@@ -118,7 +118,7 @@ def build_inputs(
     else:
         dx = dy = 0.0
 
-    values = _extras_values(arena, index, me, enemy, dx, dy, facing, enemy_ratio)
+    values = _extras_values(arena, index, me, enemy, dx, dy, facing, enemy_ratio, trail)
     selected = order_fields(fields)
     extras = [values.get(name, 0.0) for name in selected]
 
@@ -220,6 +220,7 @@ def _extras_values(
     food_dy: float,
     facing: tuple[float, float, float, float],
     enemy_ratio: float,
+    trail: list[float],
 ) -> dict[str, float]:
     """Every catalogue field's value, by id. Order is `order_fields`' business, not this one."""
     cells = arena.width * arena.height
@@ -235,8 +236,18 @@ def _extras_values(
     enemy_head = enemy.head if enemy is not None and enemy.alive else None
     since_food = max(0, arena.ticks - arena.last_ate_at(index))
 
+    # The four cells a move can enter, read off the trail plane: the same numbers the plane
+    # draws, at the only four positions a policy can act on. Off the board reads 0 - that is
+    # `fatal_*`'s business, and a cell outside the arena was never "visited".
+    revisit = {}
+    for name, direction in zip(("up", "down", "left", "right"), DIRECTIONS, strict=True):
+        target = (head_x + direction[0], head_y + direction[1])
+        inside = 0 <= target[0] < arena.width and 0 <= target[1] < arena.height
+        revisit[f"revisit_{name}"] = trail[target[1] * arena.width + target[0]] if inside else 0.0
+
     values = {
         **fatal,
+        **revisit,
         "free_neighbours": free / 3.0,
         "tail_dx": (tail_x - head_x) / span_x,
         "tail_dy": (tail_y - head_y) / span_y,

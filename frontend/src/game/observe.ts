@@ -155,6 +155,9 @@ export function extrasValues(
   index: number,
   me = arena.snakes[index],
   enemy = arena.snakes.length > 1 ? arena.snakes[1 - index] : null,
+  /** The trail plane, when the caller already built it: `buildInputs` does, and passing it
+   *  keeps the two consistent by construction instead of by re-running the same loop. */
+  trail?: Float32Array,
 ): Record<string, number> {
   const { width, height } = arena;
   const total = cells(arena);
@@ -179,8 +182,22 @@ export function extrasValues(
     foodDy = (target[1] - headY) / spanY;
   }
 
+  // The four cells a move can enter, read off the trail plane: the same numbers the plane
+  // draws, at the only four positions a policy can act on. Off the board reads 0 - that is
+  // `fatal_*`'s business, and a cell outside the arena was never "visited".
+  const plane = trail ?? trailPlane(arena, index);
+  const revisit: Record<string, number> = {};
+  DIRECTION_NAMES.forEach((name, at) => {
+    const [dx, dy] = DIRECTIONS[at];
+    const x = headX + dx;
+    const y = headY + dy;
+    const inside = x >= 0 && y >= 0 && x < width && y < height;
+    revisit[`revisit_${name}`] = inside ? plane[y * width + x] : 0;
+  });
+
   return {
     ...fatal,
+    ...revisit,
     free_neighbours: free / 3,
     tail_dx: (tailX - headX) / spanX,
     tail_dy: (tailY - headY) / spanY,
@@ -278,8 +295,8 @@ export function buildInputs(
     walls[y * width + width - 1] = 1;
   }
 
-  const values = extrasValues(arena, index, me, enemy);
   const trail = trailPlane(arena, index);
+  const values = extrasValues(arena, index, me, enemy, trail);
   const chosen = fields ?? LEGACY_EXTRAS;
   const extras = new Float32Array(chosen.map((name) => values[name] ?? 0));
 
