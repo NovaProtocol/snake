@@ -317,3 +317,19 @@ def test_the_reward_scale_is_measured_once(module_and_def):
     for _ in range(3):
         trainer.train_batch()
         assert trainer.reward_scale == first
+
+
+def test_a_graph_still_benchmarks_after_the_critic_arguments_changed():
+    """A save runs the real loop once. That path broke when `_learn_tick` grew three arguments.
+
+    Reported from the editor as "the graph does not run: BatchedTrainer._learn_tick() missing 3
+    required positional arguments: 'states', 'next_states', and 'dones'", which blocked saving.
+    """
+    from trainer.bench import benchmark
+
+    module_definition = graph()
+    neutral = benchmark(module_definition, {}, 6, 6, batch=8, ticks=4)
+    assert neutral.ok is True, neutral.reason
+    # And with the user's own program, which is the case that was failing.
+    with_program = benchmark(module_definition, PROGRAM, 6, 6, batch=8, ticks=4)
+    assert with_program.ok is True, with_program.reason

@@ -22,6 +22,7 @@ import torch
 from trainer.batched import BatchedTrainer
 from trainer.program import ProgramRunner
 from trainer.to_torch import build
+from trainer.value import state_features
 
 # Ticks to measure. Enough for the numbers to settle, few enough to finish in seconds.
 BENCH_TICKS = 20
@@ -146,12 +147,19 @@ def benchmark(
         observations = [trainer._observe(slot) for slot in range(batch)]
         trainer._forward(observations)
         trainer.program.reward(trainer.arenas[0], 0, last_ate_tick=0)
+        # The critic needs the position before the move and after it, per slot, plus whether
+        # the life ended. Bench keeps one arena, so all four slots share its features - the
+        # point here is to prove the graph and the critic take a backward pass, not to train.
+        features = state_features(trainer.arenas[0], 0, 0)
         trainer.optimiser.zero_grad(set_to_none=True)
         trainer._learn_tick(
             [observations[0]] * 4,
             [1, 1, 1, 1],
             [0.1, 0.1, 0.1, 0.1],
             [0, 1, 2, 3],
+            [features] * 4,
+            [features] * 4,
+            [0.0] * 4,
         )
     except Exception as caught:  # noqa: BLE001
         result.reason = f"the graph does not run: {caught}"
@@ -226,14 +234,17 @@ def benchmark(
     chosen = [1] * batch
     rewards = [0.1] * batch
     acting = list(range(batch))
+    # One feature row per slot: the critic cannot be warmed with fewer arguments than it takes.
+    features = [state_features(trainer.arenas[slot], 0, 0) for slot in range(batch)]
+    dones = [0.0] * batch
     trainer.optimiser.zero_grad(set_to_none=True)
-    trainer._learn_tick(observations, chosen, rewards, acting)
+    trainer._learn_tick(observations, chosen, rewards, acting, features, features, dones)
     if trainer._pending:
         trainer._apply_gradient()
 
     start = time.perf_counter()
     trainer.optimiser.zero_grad(set_to_none=True)
-    trainer._learn_tick(observations, chosen, rewards, acting)
+    trainer._learn_tick(observations, chosen, rewards, acting, features, features, dones)
     if trainer._pending:
         trainer._apply_gradient()
     learn_elapsed = time.perf_counter() - start
