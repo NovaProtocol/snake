@@ -44,6 +44,7 @@ export const INPUT_NAMES = [
   "board.food",
   "board.head",
   "board.walls",
+  "board.trail",
   "extras",
 ] as const;
 export const OUTPUT_ORDER = [

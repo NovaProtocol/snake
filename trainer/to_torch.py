@@ -294,6 +294,7 @@ def build(
             "board.food",
             "board.head",
             "board.walls",
+            "board.trail",
             "extras",
         )
         if name in by_input

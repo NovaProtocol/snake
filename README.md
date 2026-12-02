@@ -66,7 +66,22 @@ Inputs, in this order:
 | `self` | `[1, H, W]` | your snake, head = `len`, tail = `1`, divided by length |
 | `enemy` | `[1, H, W]` | opponent, same numbering (zeros in solo) |
 | `food` | `[1, H, W]` | `1.0` at the food |
+| `head` | `[1, H, W]` | `1.0` on the head cell only |
+| `walls` | `[1, H, W]` | `1.0` on the border a move cannot enter |
+| `trail` | `[1, H, W]` | where my own body recently was, fading with age |
 | `extras` | `[N]` | one number per ticked field, in catalogue order (see below) |
+
+Every plane is opt-in per graph: whatever the graph wires becomes an input, and a plane it
+does not wire does not exist in that model's ONNX, so wiring a new one changes nothing for
+the models that ignore it.
+
+`trail` is the only input that carries time. The `self` plane says where the snake *is*, so a
+snake that has been circling for ten ticks and one that has just arrived draw the same picture;
+`trail` reads `1.0` for a cell the body gave up one tick ago and fades towards `0` for older
+visits, over the `HISTORY` frames the arena keeps (16). A cell the body occupies right now
+reads `0` - it is already in `self`. That window is the whole point: a revisit inside sixteen
+ticks is visible, a slow orbit is not. It is information only; a model that ignores it circles
+exactly as before.
 
 Output: `scores[4]` in `[up, down, left, right]` order. Illegal directions are masked
 before the argmax.
@@ -86,6 +101,12 @@ groups:
 | Danger | `fatal_up`, `fatal_down`, `fatal_left`, `fatal_right`, `free_neighbours` |
 | Navigation | `tail_dx`, `tail_dy`, `enemy_dx`, `enemy_dy`, `food_dx`, `food_dy` |
 | Status | `facing_*`, `self_length_ratio`, `enemy_length_ratio`, `ticks_since_food`, `tick_ratio`, `score_ratio` |
+
+`food_dx`/`food_dy` are the **nearest** food, by Manhattan distance, with ties broken by
+position so both engines choose the same cell. There is one food today; the rule is written
+that way so a second one does not change what the numbers mean. The `food` plane still carries
+every food cell, so a model that needs to weigh a target the enemy can reach first reads the
+plane, and the two numbers stay the cheap summary.
 
 `fatal_*` is the engine's own rule, judged from the pre-tick snapshot: off the board, my body,
 or the enemy is fatal; **my own tail is not**, because it moves away on the same tick; a reverse

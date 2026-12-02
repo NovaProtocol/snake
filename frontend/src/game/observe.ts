@@ -1,4 +1,12 @@
-import { type ArenaState, type Direction, OUTPUT_ORDER, cells, choosableDirections } from "./engine.ts";
+import {
+  type ArenaState,
+  type Cell,
+  type Direction,
+  HISTORY_DEPTH,
+  OUTPUT_ORDER,
+  cells,
+  choosableDirections,
+} from "./engine.ts";
 
 export interface Inputs {
   self: Float32Array;
@@ -12,6 +20,10 @@ export interface Inputs {
    *  border is simply where the `self` plane stops, which is indistinguishable from an
    *  empty cell it has not visited. */
   walls: Float32Array;
+  /** Where my own body recently was, fading with age: newest frame 1.0, oldest ~0. Cells the
+   *  body occupies now are zero (they are in `self`). The body plane says where the snake is;
+   *  only this says where it has been, which is what distinguishes circling from arriving. */
+  trail: Float32Array;
   extras: Float32Array;
   shapes: {
     self: number[];
@@ -19,6 +31,7 @@ export interface Inputs {
     food: number[];
     head: number[];
     walls: number[];
+    trail: number[];
     extras: number[];
   };
 }
@@ -90,6 +103,53 @@ export function fatalMoves(
 }
 
 /** Every catalogue field's value by id. Mirror of `_extras_values` in the Python observer. */
+/** Every food cell, in a stable order. One today; a list so the offsets can be defined
+ *  against "the nearest" rather than "the food". */
+export function foodCells(arena: ArenaState): Cell[] {
+  return arena.food ? [arena.food] : [];
+}
+
+/** The food closest to `head` in Manhattan steps. Ties break by position, not by list order,
+ *  so the same cell wins in both engines. Mirror of `shared/engine/observe.nearest_food`. */
+export function nearestFood(head: Cell, foods: Cell[], width: number): Cell | null {
+  let best: Cell | null = null;
+  let bestKey: [number, number] | null = null;
+  for (const [fx, fy] of foods) {
+    const key: [number, number] = [Math.abs(fx - head[0]) + Math.abs(fy - head[1]), fy * width + fx];
+    if (bestKey === null || key[0] < bestKey[0] || (key[0] === bestKey[0] && key[1] < bestKey[1])) {
+      bestKey = key;
+      best = [fx, fy];
+    }
+  }
+  return best;
+}
+
+/** Where my own body recently was, fading with age.
+ *
+ *  Mirror of `shared/engine/observe._trail_plane`. Newest frame reads 1.0, older frames fade
+ *  towards 0, and cells the body occupies now stay 0 - they are already in the `self` plane.
+ *  Only the frames the arena keeps are read, so this is the last `HISTORY_DEPTH` ticks. */
+export function trailPlane(arena: ArenaState, index: number): Float32Array {
+  const { width } = arena;
+  const plane = new Float32Array(cells(arena));
+  const occupied = new Set(
+    arena.snakes[index].cells.map(([x, y]) => y * width + x),
+  );
+
+  const frames = arena.history ?? [];
+  for (let offset = 0; offset < frames.length; offset += 1) {
+    const weight = 1 - offset / Math.max(1, HISTORY_DEPTH);
+    if (weight <= 0) break;
+    const cellsAt = frames[frames.length - 1 - offset].cells[index] ?? [];
+    for (const [x, y] of cellsAt) {
+      const at = y * width + x;
+      if (occupied.has(at) || plane[at] >= weight) continue;
+      plane[at] = weight;
+    }
+  }
+  return plane;
+}
+
 export function extrasValues(
   arena: ArenaState,
   index: number,
@@ -113,9 +173,10 @@ export function extrasValues(
 
   let foodDx = 0;
   let foodDy = 0;
-  if (arena.food) {
-    foodDx = (arena.food[0] - headX) / spanX;
-    foodDy = (arena.food[1] - headY) / spanY;
+  const target = nearestFood([headX, headY], foodCells(arena), width);
+  if (target) {
+    foodDx = (target[0] - headX) / spanX;
+    foodDy = (target[1] - headY) / spanY;
   }
 
   return {
@@ -218,6 +279,7 @@ export function buildInputs(
   }
 
   const values = extrasValues(arena, index, me, enemy);
+  const trail = trailPlane(arena, index);
   const chosen = fields ?? LEGACY_EXTRAS;
   const extras = new Float32Array(chosen.map((name) => values[name] ?? 0));
 
@@ -232,6 +294,7 @@ export function buildInputs(
     // Padded with WALL rather than zero: outside the arena is wall, so a larger frame must
     // read as wall there too.
     walls: padPlane(walls, width, height, frameWidth, frameHeight),
+    trail: padPlane(trail, width, height, frameWidth, frameHeight),
     extras,
     shapes: {
       self: [1, frameHeight, frameWidth],
@@ -239,6 +302,7 @@ export function buildInputs(
       food: [1, frameHeight, frameWidth],
       head: [1, frameHeight, frameWidth],
       walls: [1, frameHeight, frameWidth],
+      trail: [1, frameHeight, frameWidth],
       extras: [extras.length],
     },
   };

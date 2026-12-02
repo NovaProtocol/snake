@@ -24,6 +24,11 @@ BOARD_FOOD = "board.food"
 # They carry no instruction: a model is free to ignore them and die.
 BOARD_HEAD = "board.head"
 BOARD_WALLS = "board.walls"
+# Where my own body has been, fading with age. The body plane shows where the snake is, so a
+# snake that has been circling for ten ticks and one that has just arrived look the same;
+# this is the only input that carries time. Information only, like the walls: a model that
+# ignores it circles exactly as before.
+BOARD_TRAIL = "board.trail"
 EXTRAS = "extras"
 OUTPUT = "output"
 
@@ -33,6 +38,7 @@ INPUT_NODES: tuple[str, ...] = (
     BOARD_FOOD,
     BOARD_HEAD,
     BOARD_WALLS,
+    BOARD_TRAIL,
     EXTRAS,
 )
 BOARD_INPUTS: tuple[str, ...] = (
@@ -41,6 +47,7 @@ BOARD_INPUTS: tuple[str, ...] = (
     BOARD_FOOD,
     BOARD_HEAD,
     BOARD_WALLS,
+    BOARD_TRAIL,
 )
 
 DIRECTION_ORDER: tuple[str, ...] = ("up", "down", "left", "right")

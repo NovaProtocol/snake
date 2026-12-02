@@ -61,6 +61,7 @@ const PLANES: Record<string, (built: ReturnType<typeof buildInputs>) => Float32A
   food: (built) => built.food,
   head: (built) => built.head,
   walls: (built) => built.walls,
+  trail: (built) => built.trail,
   extras: (built) => built.extras,
 };
 

@@ -9,6 +9,34 @@ FOOD = "food"
 DIRECTIONS = (UP, DOWN, LEFT, RIGHT)
 
 
+def food_cells(arena: Arena) -> list[tuple[int, int]]:
+    """Every food cell on the board, in a stable order.
+
+    One today. It is a list so that the offset fields can be defined against "the nearest"
+    rather than against "the food", and adding a second food later does not change what the
+    numbers mean - only which cell wins.
+    """
+    return [arena.food] if arena.food is not None else []
+
+
+def nearest_food(
+    head: tuple[int, int], foods: Sequence[tuple[int, int]], width: int
+) -> tuple[int, int] | None:
+    """The food closest to `head` in Manhattan steps.
+
+    Ties break by position, not by list order: with two foods the same distance away the same
+    cell is chosen every tick and in every engine, so a model cannot be trained on one tie
+    rule and play with the other.
+    """
+    best: tuple[int, int] | None = None
+    best_key: tuple[int, int] | None = None
+    for fx, fy in foods:
+        key = (abs(fx - head[0]) + abs(fy - head[1]), fy * width + fx)
+        if best_key is None or key < best_key:
+            best_key, best = key, (fx, fy)
+    return best
+
+
 def build_inputs(
     arena: Arena,
     index: int,
@@ -63,6 +91,13 @@ def build_inputs(
         walls[y * width] = 1.0
         walls[y * width + width - 1] = 1.0
 
+    # Where my own body has been, fading with age, for the frames the arena still remembers.
+    # The body plane says where the snake is now; this says where it recently was, which is
+    # the only way the input can distinguish a snake that is circling from one that has just
+    # arrived. Cells the body occupies now are left at zero - they are already in `own`, and
+    # keeping the two planes disjoint makes them additive instead of duplicated.
+    trail = _trail_plane(arena, index, width, height)
+
     facing = (
         1.0 if me.direction == (0, -1) else 0.0,
         1.0 if me.direction == (1, 0) else 0.0,
@@ -72,10 +107,14 @@ def build_inputs(
     enemy_ratio = (
         enemy.length / cells if enemy is not None and enemy.alive else 0.0
     )
-    if arena.food is not None and me.cells:
+    if me.cells:
         head_x, head_y = me.head
-        dx = (arena.food[0] - head_x) / max(1, width - 1)
-        dy = (arena.food[1] - head_y) / max(1, height - 1)
+        target = nearest_food(me.head, food_cells(arena), width)
+        if target is not None:
+            dx = (target[0] - head_x) / max(1, width - 1)
+            dy = (target[1] - head_y) / max(1, height - 1)
+        else:
+            dx = dy = 0.0
     else:
         dx = dy = 0.0
 
@@ -90,6 +129,7 @@ def build_inputs(
             "board.food": (food, [1, height, width]),
             "board.head": (head_plane, [1, height, width]),
             "board.walls": (walls, [1, height, width]),
+            "board.trail": (trail, [1, height, width]),
             "extras": (extras, [len(extras)]),
         }
 
@@ -100,8 +140,38 @@ def build_inputs(
         "board.food": (pad_plane(food, arena, frame), [1, frame.height, frame.width]),
         "board.head": (pad_plane(head_plane, arena, frame), [1, frame.height, frame.width]),
         "board.walls": (pad_plane(walls, arena, frame), [1, frame.height, frame.width]),
+        "board.trail": (pad_plane(trail, arena, frame), [1, frame.height, frame.width]),
         "extras": (extras, [len(extras)]),
     }
+
+
+def _trail_plane(arena: Arena, index: int, width: int, height: int) -> list[float]:
+    """How recently my own body was on each cell: newest frame 1.0, oldest near 0.0.
+
+    Only the frames the arena keeps (`HISTORY`) are read, so this is a window of the last
+    sixteen ticks, not the whole game. Cells my body occupies right now are zero: they are
+    in `board.self`, and a plane that repeated them would only be a second copy.
+
+    A frame holds every snake, so the trail is read from the same snapshot the rest of the
+    input is built from - nothing here looks at the tick being decided.
+    """
+    from shared.engine.arena import HISTORY
+
+    plane = [0.0] * (width * height)
+    occupied = {y * width + x for x, y in arena.snakes[index].cells}
+
+    depth = len(arena.history)
+    for offset, frame in enumerate(reversed(arena.history)):
+        # The newest frame is the board before the last move, so age = offset + 1.
+        weight = 1.0 - offset / max(1, HISTORY)
+        if weight <= 0.0:
+            break
+        for x, y in frame.cells[index]:
+            at = y * width + x
+            if at in occupied or plane[at] >= weight:
+                continue
+            plane[at] = weight
+    return plane
 
 
 def fatal_moves(arena: Arena, index: int) -> dict[str, bool]:

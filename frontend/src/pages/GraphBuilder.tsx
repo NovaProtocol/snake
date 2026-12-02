@@ -79,6 +79,7 @@ const INPUT_LABELS: Record<string, string> = {
   "board.food": "Food",
   "board.head": "Your head",
   "board.walls": "Walls",
+  "board.trail": "Your trail",
   extras: "Extras",
 };
 

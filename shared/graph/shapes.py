@@ -18,6 +18,7 @@ from shared.graph.schema import (
     BOARD_FOOD,
     BOARD_HEAD,
     BOARD_SELF,
+    BOARD_TRAIL,
     BOARD_WALLS,
     EXTRAS,
     NODE_SPECS,
@@ -56,6 +57,7 @@ def input_shapes(width: int, height: int) -> dict[str, Shape]:
         BOARD_FOOD: Shape((1, height, width)),
         BOARD_HEAD: Shape((1, height, width)),
         BOARD_WALLS: Shape((1, height, width)),
+        BOARD_TRAIL: Shape((1, height, width)),
         EXTRAS: Shape((10,)),
     }
 
@@ -296,7 +298,7 @@ def graph_warnings(definition: dict[str, Any]) -> list[dict[str, str]]:
     """
     nodes = {node["id"]: node for node in definition.get("nodes", [])}
     warnings: list[dict[str, str]] = []
-    board_inputs = {"board.self", "board.enemy", "board.food"}
+    board_inputs = {"board.self", "board.enemy", "board.food", "board.trail"}
 
     for node_id, node in nodes.items():
         if node.get("kind") != "concat":

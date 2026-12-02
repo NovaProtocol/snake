@@ -168,17 +168,25 @@ EXTRAS_FIELDS: tuple[ExtrasField, ...] = (
     ),
     ExtrasField(
         id="food_dx",
-        label="Food offset x",
+        label="Nearest food offset x",
         group=NAVIGATION,
         kind="number",
-        help="From my head to the food, -1..1 across the board.",
+        help=(
+            "From my head to the nearest food, -1..1 across the board. Nearest is Manhattan "
+            "distance, ties broken by position, so every engine picks the same cell. The "
+            "`food` plane carries every food; these two numbers are the cheap summary."
+        ),
     ),
     ExtrasField(
         id="food_dy",
-        label="Food offset y",
+        label="Nearest food offset y",
         group=NAVIGATION,
         kind="number",
-        help="From my head to the food, -1..1 down the board.",
+        help=(
+            "From my head to the nearest food, -1..1 down the board. A food that is nearer "
+            "to the enemy is still in the `food` plane, so a model that needs a reachable "
+            "target reads that instead."
+        ),
     ),
     ExtrasField(
         id="tick_ratio",

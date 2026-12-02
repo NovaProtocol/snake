@@ -63,6 +63,7 @@ def _onnx_name(name: str) -> str:
         "board.food": "food",
         "board.head": "head",
         "board.walls": "walls",
+        "board.trail": "trail",
         "extras": "extras",
     }[name]
 

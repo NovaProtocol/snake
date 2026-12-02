@@ -8,8 +8,10 @@ replay is only worth having because each experience is sampled many times.
 
 So a transition stores the board itself, compactly: the ordered cells (two bytes a cell, and
 the order matters because the `board.self` plane fades from head to tail), the heading, the
-food, the tick count and the score. Roughly 400 bytes at a median-seated snake, so 100,000
-transitions is about 80 MB including the next state.
+food, the tick count, the score, and the frames the trail plane reads. A frame is the same
+packing, so the sixteen of them cost sixteen times a short snake: roughly 700 bytes for a
+median-seated snake against 400 before the trail existed, and about 140 MB for 100,000
+transitions including the next state.
 
 Expansion goes back through `shared.engine.observe.build_inputs` - the same function the live
 trainer and the arena use. A second encoder here would let a model be trained on one encoding
@@ -40,22 +42,41 @@ class Board:
     step_cap: int
     score: float
     food_eaten: int
+    # The frames the arena remembers, oldest first, each one this snake's cells packed exactly
+    # like `cells`. Without them a rebuilt board has no trail, so the `board.trail` plane reads
+    # zero in training and non-zero at play - the mismatch this file exists to prevent. Only
+    # the cells are kept: no observation reads a frame's scores or food, and a reward program
+    # is evaluated on the live arena, never on a rebuilt board.
+    history: tuple[bytes, ...] = ()
+
+    @staticmethod
+    def _pack(cells) -> bytes:
+        packed = bytearray()
+        for x, y in cells:
+            packed.append(x)
+            packed.append(y)
+        return bytes(packed)
+
+    @staticmethod
+    def _unpack(packed: bytes) -> tuple[tuple[int, int], ...]:
+        return tuple((packed[i], packed[i + 1]) for i in range(0, len(packed), 2))
 
     @classmethod
     def capture(cls, arena: Arena, index: int = 0) -> "Board":
         snake = arena.snakes[index]
-        packed = bytearray(2 * len(snake.cells))
-        for position, (x, y) in enumerate(snake.cells):
-            packed[2 * position] = x
-            packed[2 * position + 1] = y
         return cls(
-            cells=bytes(packed),
+            cells=cls._pack(snake.cells),
             heading=_ORDER_INDEX.get(snake.direction, 1),
             food=arena.food,
             ticks=arena.ticks,
             step_cap=arena.step_cap,
             score=float(snake.score),
             food_eaten=int(snake.food_eaten),
+            history=tuple(
+                cls._pack(frame.cells[index])
+                for frame in arena.history
+                if index < len(frame.cells)
+            ),
         )
 
     def cells_of(self) -> list[tuple[int, int]]:
@@ -67,9 +88,11 @@ class Board:
         """An arena carrying exactly the fields `build_inputs` reads, and nothing else.
 
         Not a `create_solo`: that reseeds a board, spawns food and appends to history. What is
-        needed here is the observation inputs - cells in order, heading, food, tick, cap and
-        score - and those are all of them.
+        needed here is the observation inputs - cells in order, heading, food, tick, cap,
+        score, and the frames the trail plane reads - and those are all of them.
         """
+        from shared.engine.arena import Frame
+
         snake = Snake(
             cells=self.cells_of(),
             direction=OUTPUT_ORDER[self.heading],
@@ -77,6 +100,15 @@ class Board:
             score=self.score,
             alive=True,
         )
+        frames = [
+            Frame(
+                cells=(self._unpack(frame),),
+                scores=(self.score,),
+                tick=self.ticks,
+                food=self.food,
+            )
+            for frame in self.history
+        ]
         return Arena(
             width=width,
             height=height,
@@ -85,6 +117,7 @@ class Board:
             food=self.food,
             ticks=self.ticks,
             step_cap=self.step_cap,
+            history=frames,
         )
 
 
