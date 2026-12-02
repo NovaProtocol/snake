@@ -71,6 +71,32 @@ def test_a_graph_whose_weights_do_not_fit_is_reported_not_played():
     assert fits(wide, stored, (20, 20)) is False
 
 
+def test_extra_stored_tensors_do_not_make_a_model_unfit():
+    """A legacy blob carries alias names beside the real ones, and the loader ignores them.
+
+    Model 22 was reported `fit:false` for exactly this: `weights.json` held both
+    `ops.conv.weight` and `ops.conv.conv.weight` for one tensor, from a wrapper that assigned
+    the parameter twice. The model played correctly, so the flag was the thing that was wrong.
+    """
+    from trainer.to_torch import build
+
+    module, _ids, _names = build(GRAPH, 20, 20)
+    stored = encode_tensors(module.state_dict())
+    with_alias = {"tensors": dict(stored["tensors"])}
+    with_alias["tensors"]["ops.hidden.legacy_alias"] = {"shape": [1], "b64": "AAAAAA=="}
+    assert fits(GRAPH, with_alias, (20, 20)) is True
+
+
+def test_a_missing_parameter_is_not_a_fit():
+    from trainer.to_torch import build
+
+    module, _ids, _names = build(GRAPH, 20, 20)
+    stored = encode_tensors(module.state_dict())
+    first = next(iter(stored["tensors"]))
+    del stored["tensors"][first]
+    assert fits(GRAPH, stored, (20, 20)) is False
+
+
 def test_the_summary_never_carries_weights():
     """A state endpoint is metadata: the tensors are available but not by accident."""
     from shared.models import ModelState

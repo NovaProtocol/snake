@@ -104,18 +104,20 @@ def parameter_shapes(definition: dict[str, Any], width: int, height: int) -> dic
         config = node.get("config") or {}
         source = (parents.get(node_id) or [None])[0]
         parent = dims_of(source) if source else ()
-        if kind in ("conv2d", "linear"):
-            out[f"ops.{node_id}.bias"] = (int(config.get("filters" if kind == "conv2d" else "units",
-                                                          16 if kind == "conv2d" else 64)),)
         if kind == "linear":
             units = int(config.get("units", 64))
             fan_in = parent[-1] if parent else 1
             out[f"ops.{node_id}.weight"] = (units, fan_in)
+            out[f"ops.{node_id}.bias"] = (units,)
         elif kind == "conv2d":
+            # Convolution lives one level down, under `ops.<id>.conv`, because the module wraps
+            # `nn.Conv2d` to accept a plane or a batch. The names must match `GraphModule`'s
+            # state dict exactly or this answers a different question than the trainer does.
             filters = int(config.get("filters", 16))
             kernel = int(config.get("kernel", 3))
             channels = parent[0] if parent else 1
-            out[f"ops.{node_id}.weight"] = (filters, channels, kernel, kernel)
+            out[f"ops.{node_id}.conv.weight"] = (filters, channels, kernel, kernel)
+            out[f"ops.{node_id}.conv.bias"] = (filters,)
     return out
 
 
@@ -134,13 +136,17 @@ def fits(definition: dict[str, Any], stored: dict[str, Any] | None,
         wanted = parameter_shapes(definition, board[0], board[1])
     except Exception:  # noqa: BLE001 - an unbuildable graph does not fit anything
         return False
-    have = {}
+    have: dict[str, tuple[int, ...]] = {}
     for name, item in (stored or {}).get("tensors", {}).items():
         try:
             have[name] = tuple(int(value) for value in item["shape"])
         except (KeyError, TypeError, ValueError):
             return False
-    return wanted == have
+    # Every parameter the graph needs must be there, at the right shape. Extra stored tensors
+    # are ignored on purpose: legacy blobs carry aliases (`ops.x.weight` beside
+    # `ops.x.conv.weight`) that are the same tensor, and the loader ignores what it does not
+    # know. Refusing them would report a model that plays correctly as unfit.
+    return all(have.get(name) == shape for name, shape in wanted.items())
 
 
 async def get_state(db: AsyncSession, model_id: int, kind: str) -> ModelState | None:

@@ -87,9 +87,18 @@ class Conv2D(nn.Module):
     def __init__(self, conv: nn.Conv2d) -> None:
         super().__init__()
         self.conv = conv
-        # Keep the attributes the exporter and loader look for.
-        self.weight = conv.weight
-        self.bias = conv.bias
+
+    # Read-only views, not assignments. Assigning `self.weight = conv.weight` registered the
+    # same parameter under two names, so `state_dict()` carried every conv tensor twice - the
+    # stored weights were double size, and a shape check against one name set disagreed with
+    # the other. Attributes stay available; the state dict has one name per tensor.
+    @property
+    def weight(self) -> torch.Tensor:
+        return self.conv.weight
+
+    @property
+    def bias(self) -> torch.Tensor | None:
+        return self.conv.bias
 
     def forward(self, tensor: torch.Tensor) -> torch.Tensor:
         if tensor.dim() == 4:

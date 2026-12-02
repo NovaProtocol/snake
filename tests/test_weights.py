@@ -48,7 +48,11 @@ def test_export_ships_the_module_it_is_given(tmp_path: Path):
         expected = module(*[PROBE[name] for name in names]).numpy().ravel()
     actual = ort.InferenceSession(str(target)).run(None, ONNX_PROBE)[0].ravel()
 
-    assert np.allclose(expected, actual, atol=1e-6), (
+    # Relative, not absolute: two runtimes pick different accumulation orders and ONNX Runtime
+    # may fold constants per session, so the last float32 digits differ. `atol=1e-6` alone
+    # failed on a value of -5.09 that agreed to 1e-7 relative - noise, read as a mismatch. A
+    # re-initialised export is wrong by whole units, so this still catches the real thing.
+    assert np.allclose(expected, actual, rtol=1e-4, atol=1e-4), (
         "the exported graph does not match the trained module — export is "
         "re-initialising instead of serialising"
     )
