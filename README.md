@@ -197,9 +197,11 @@ A model owns exactly two networks, and they are stored, served and written separ
 | `private` | the trainer, every batch, and the graph editor when it saves | the owner's preview |
 | `public` | only a publish, copying the private state whole | the arena, matches, tournaments |
 
-Each row carries its own graph, its own weights (base64 float32) and its own compiled ONNX.
-Nothing compares them, so a widened private graph and a narrower public one coexist without
-any code having to know which is which.
+Each row carries its own graph, its own weights (base64 float32) and its own compiled ONNX
+(base64 text, because `aiomysql` 0.3 cannot bind a `bytes` parameter: it still calls
+`pymysql`'s `escape_bytes_prefixed`, which that library replaced with a placeholder string).
+Nothing compares the two rows, so a widened private graph and a narrower public one coexist
+without any code having to know which is which.
 
 `GET /api/models/{id}/private` and `/public` return the metadata of each side, including
 `fit`: whether the stored tensors have the shapes that graph needs. `fit: false` is a normal
