@@ -27,26 +27,25 @@ Inference happens in two places, from one rulebook:
 
 ## Models
 
-Every model owns two states:
+Every model owns two states, and they are separate rows with their own graph, weights,
+ONNX artifact and hash:
 
-| State | Used by |
-|---|---|
-| `live_model` | public inference, opponents, ranked matches |
-| `live_training_state` | mutated by training |
+| State | Written by | Used by |
+|---|---|---|
+| `private` | training, every batch | the graph editor, the next run, the preview |
+| `public` | only `publish_copy` | public inference, opponents, ranked matches |
 
-**Promote to Live** copies the training artifact into the live slot and bumps the
-version. Training never touches the live slot.
+Nothing else writes the public row, so a training run cannot change what a published model
+plays. `private` reports `fit: false` when its tensors were trained on a different graph than
+the editor now holds — that is a reported state, not an error, and the next run re-syncs it.
 
-Weights are persisted next to each artifact as `model.state.pt`. Export serialises the
-module that was trained, and a new training run resumes from the saved state instead of
-restarting — so episodes accumulate. Editing a graph keeps every tensor that still fits:
-inserting an activation costs nothing, and resizing a layer copies the overlapping block
-and initialises only the new rows or columns. The outcome is reported on the version as
-`metrics.weights`.
+Weights and the compiled artifact live in the state row itself (tensors base64-encoded), so a
+graph and its weights always travel together. Editing a graph keeps every tensor that still
+fits: inserting an activation costs nothing, and resizing a layer copies the overlapping
+block and initialises only the new rows or columns.
 
-Training history is cumulative too: `total_episodes`, `total_runs` and `total_seconds` add
-up across runs, and the `history` log appends rather than resetting, so you can always see
-how long a model has actually been trained.
+Training history is cumulative: `total_episodes`, `total_runs` and `total_seconds` add up
+across runs, and the `history` log appends rather than resetting.
 
 Compiled artifacts are keyed by `(graph_hash, board_w, board_h)`, because `Flatten →
 Dense` bakes the board area into the weight matrix. Changing the board through the admin
@@ -56,6 +55,23 @@ A model compiled for a **larger** board can play a smaller arena: the arena is p
 the top-left of the model's own frame and the uncovered cells are padded as walls (`1.5`),
 so it sees the layout it was trained for. A model compiled for a **smaller** board cannot
 see a larger arena, and that pairing is refused with the sizes named.
+
+### Copy and settings
+
+**Settings** on a model row renames it, publishes or unpublishes it, and deletes it. Delete
+lives in that dialog rather than on the row so it is never one stray click away.
+
+**Copy** makes a new model of yours from the network you are looking at: the graph always,
+the trained weights only if you tick the box (off by default, because the usual copy is "same
+architecture, fresh start" for an A/B). Nothing else comes along — no versions, logs, reward
+config or jobs.
+
+Any model you may *see* can be copied: your own, or somebody's public one. The weights you
+may copy follow the same rule the state endpoints enforce — your own private state, or a
+public model's published state. A private model's weights are unreachable this way, and
+neither is a public model's unpublished training run. A copy always starts **private**, so
+copying someone's model never republishes it under your name as a side effect.
+
 
 ## Tensor contract
 
@@ -340,6 +356,8 @@ Everything JSON lives under `/api`. Highlights:
 |---|---|---|
 | POST | `/api/auth/register` · `/api/auth/login` · `/api/auth/logout` | session cookie |
 | GET/POST | `/api/models` | list / create |
+| PATCH | `/api/models/{id}` | rename, publish or unpublish |
+| POST | `/api/models/{id}/copy` | copy the network into a new model of yours |
 | GET/PUT | `/api/models/{id}/graph` | graph definition |
 | POST | `/api/models/{id}/graph/validate` | shape check, returns the failing node |
 | POST | `/api/models/{id}/compile` | queue a compile |

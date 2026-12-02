@@ -26,6 +26,215 @@ function statusBadge(status: string | undefined) {
   return <span className={variant}>{status.replace(/_/g, " ")}</span>;
 }
 
+
+/** The overlay both dialogs share. Same shape as `SaveDialog`, so the app has one modal look. */
+function Overlay({
+  title,
+  children,
+  onClose,
+  busy,
+}: {
+  title: string;
+  children: React.ReactNode;
+  onClose: () => void;
+  busy: boolean;
+}) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(0,0,0,0.72)",
+        display: "grid",
+        placeItems: "center",
+        zIndex: 50,
+        padding: "1rem",
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+    >
+      <div
+        className="panel"
+        style={{ width: "min(26rem, 100%)", padding: "1rem", background: "#0d0d0d" }}
+      >
+        <div className="row row--between" style={{ marginBottom: "0.6rem" }}>
+          <strong style={{ fontSize: "0.8rem", letterSpacing: "0.08em" }}>{title}</strong>
+          <button className="small" onClick={onClose} disabled={busy}>
+            Close
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Rename, publish, delete. Delete lives here so it is never one stray click on a row. */
+function ModelSettingsDialog({
+  model,
+  busy,
+  error,
+  onCancel,
+  onSave,
+  onDelete,
+}: {
+  model: ModelSummary;
+  busy: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onSave: (patch: { name: string; is_public: boolean }) => void;
+  onDelete: () => void;
+}) {
+  const [name, setName] = useState(model.name);
+  const [isPublic, setIsPublic] = useState(model.is_public);
+  const [confirming, setConfirming] = useState(false);
+
+  return (
+    <Overlay title="MODEL SETTINGS" onClose={onCancel} busy={busy}>
+      <label className="field" style={{ marginBottom: "0.5rem" }}>
+        Name
+        <input
+          autoFocus
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && name.trim() && !busy) {
+              onSave({ name: name.trim(), is_public: isPublic });
+            }
+            if (event.key === "Escape") onCancel();
+          }}
+        />
+      </label>
+
+      <label
+        className="row"
+        style={{ gap: "0.4rem", fontSize: "0.72rem", marginBottom: "0.5rem" }}
+      >
+        <input
+          type="checkbox"
+          style={{ width: "auto" }}
+          checked={isPublic}
+          onChange={(event) => setIsPublic(event.target.checked)}
+        />
+        Public — anyone may see this model and copy its published state
+      </label>
+
+      {error ? (
+        <p style={{ color: "#ff8b8b", fontSize: "0.72rem", margin: "0 0 0.5rem" }}>{error}</p>
+      ) : null}
+
+      <div className="row row--between" style={{ marginTop: "0.6rem" }}>
+        {confirming ? (
+          <span className="row" style={{ gap: "0.3rem" }}>
+            <button className="small danger" onClick={onDelete} disabled={busy}>
+              Really delete
+            </button>
+            <button className="small" onClick={() => setConfirming(false)} disabled={busy}>
+              Keep
+            </button>
+          </span>
+        ) : (
+          <button
+            className="small danger"
+            onClick={() => setConfirming(true)}
+            disabled={busy}
+            title="Delete the model, its graph, versions and stored artifacts"
+          >
+            Delete
+          </button>
+        )}
+        <span className="row" style={{ gap: "0.3rem" }}>
+          <button onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+          <button
+            className="primary"
+            disabled={!name.trim() || busy}
+            onClick={() => onSave({ name: name.trim(), is_public: isPublic })}
+          >
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </span>
+      </div>
+    </Overlay>
+  );
+}
+
+/** A copy is a new model: same network, its weights only if asked for. */
+function ModelCopyDialog({
+  model,
+  mine,
+  busy,
+  error,
+  onCancel,
+  onCopy,
+}: {
+  model: ModelSummary;
+  mine: boolean;
+  busy: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onCopy: (name: string, withWeights: boolean) => void;
+}) {
+  const [name, setName] = useState(`${model.name} copy`);
+  const [withWeights, setWithWeights] = useState(false);
+
+  return (
+    <Overlay title="COPY MODEL" onClose={onCancel} busy={busy}>
+      <label className="field" style={{ marginBottom: "0.5rem" }}>
+        Name for the copy
+        <input
+          autoFocus
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && name.trim() && !busy) onCopy(name.trim(), withWeights);
+            if (event.key === "Escape") onCancel();
+          }}
+        />
+      </label>
+
+      <label
+        className="row"
+        style={{ gap: "0.4rem", fontSize: "0.72rem", marginBottom: "0.3rem" }}
+      >
+        <input
+          type="checkbox"
+          style={{ width: "auto" }}
+          checked={withWeights}
+          onChange={(event) => setWithWeights(event.target.checked)}
+        />
+        Copy the trained weights too
+      </label>
+      <p className="muted" style={{ fontSize: "0.7rem", margin: "0 0 0.5rem" }}>
+        {mine
+          ? "Off: the copy starts untrained on the same graph, which is what an A/B wants. On: it continues from where this model is."
+          : "This model belongs to another account, so only its published state can be copied."}
+      </p>
+
+      {error ? (
+        <p style={{ color: "#ff8b8b", fontSize: "0.72rem", margin: "0 0 0.5rem" }}>{error}</p>
+      ) : null}
+
+      <div className="row" style={{ justifyContent: "flex-end" }}>
+        <button onClick={onCancel} disabled={busy}>
+          Cancel
+        </button>
+        <button
+          className="primary"
+          disabled={!name.trim() || busy}
+          onClick={() => onCopy(name.trim(), withWeights)}
+        >
+          {busy ? "Copying…" : "Copy"}
+        </button>
+      </div>
+    </Overlay>
+  );
+}
+
 export function Models() {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
@@ -34,6 +243,12 @@ export function Models() {
   const [preset, setPreset] = useState(PRESETS[0].id);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Which row has a dialog open, and what it is doing. One dialog at a time, like every other
+  // screen in the app.
+  const [dialog, setDialog] = useState<{ kind: "settings" | "copy"; model: ModelSummary } | null>(
+    null,
+  );
+  const [dialogError, setDialogError] = useState<string | null>(null);
 
   async function refresh() {
     try {
@@ -76,13 +291,51 @@ export function Models() {
     }
   }
 
-  async function remove(id: number) {
-    if (!confirm("Delete this model and its versions?")) return;
+  function openDialog(kind: "settings" | "copy", model: ModelSummary) {
+    setDialogError(null);
+    setDialog({ kind, model });
+  }
+
+  async function saveSettings(model: ModelSummary, patch: { name: string; is_public: boolean }) {
+    setBusy(true);
+    setDialogError(null);
     try {
-      await api.deleteModel(id);
+      await api.updateModel(model.id, patch);
+      setDialog(null);
       await refresh();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setDialogError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(model: ModelSummary) {
+    setBusy(true);
+    setDialogError(null);
+    try {
+      await api.deleteModel(model.id);
+      setDialog(null);
+      await refresh();
+    } catch (caught) {
+      setDialogError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy(model: ModelSummary, name: string, withWeights: boolean) {
+    setBusy(true);
+    setDialogError(null);
+    try {
+      const created = await api.copyModel(model.id, name, withWeights);
+      setDialog(null);
+      await refresh();
+      navigate(`/models/${created.id}`);
+    } catch (caught) {
+      setDialogError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -174,9 +427,14 @@ export function Models() {
                       >
                         Train
                       </button>
-                      <button className="small danger" onClick={() => void remove(model.id)}>
-                        Delete
+                      <button className="small" onClick={() => openDialog("copy", model)}>
+                        Copy
                       </button>
+                      {model.owner_id === user?.id || user?.role === "admin" ? (
+                        <button className="small" onClick={() => openDialog("settings", model)}>
+                          Settings
+                        </button>
+                      ) : null}
                     </div>
                   </td>
                 </tr>
@@ -185,6 +443,30 @@ export function Models() {
           </table>
         </div>
       )}
+
+      {dialog?.kind === "settings" ? (
+        <ModelSettingsDialog
+          key={`settings-${dialog.model.id}`}
+          model={dialog.model}
+          busy={busy}
+          error={dialogError}
+          onCancel={() => setDialog(null)}
+          onSave={(patch) => void saveSettings(dialog.model, patch)}
+          onDelete={() => void remove(dialog.model)}
+        />
+      ) : null}
+
+      {dialog?.kind === "copy" ? (
+        <ModelCopyDialog
+          key={`copy-${dialog.model.id}`}
+          model={dialog.model}
+          mine={dialog.model.owner_id === user?.id}
+          busy={busy}
+          error={dialogError}
+          onCancel={() => setDialog(null)}
+          onCopy={(name, withWeights) => void copy(dialog.model, name, withWeights)}
+        />
+      ) : null}
     </div>
   );
 }

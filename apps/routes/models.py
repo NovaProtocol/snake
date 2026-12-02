@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -43,6 +44,15 @@ class ModelCreate(BaseModel):
 class ModelPatch(BaseModel):
     name: str | None = Field(default=None, max_length=96)
     is_public: bool | None = None
+
+
+class ModelCopy(BaseModel):
+    """A copy is a new model: same network, its own weights or none, its own history."""
+
+    name: str = Field(default="", max_length=96)
+    # Off by default: the common copy is "same architecture, fresh start", which is what an
+    # A/B of two graphs or two programs wants. Ticked, the trained network comes along.
+    with_weights: bool = False
 
 
 class GraphPut(BaseModel):
@@ -221,6 +231,160 @@ async def patch_model(
         model.is_public = payload.is_public
     await db.commit()
     return {"ok": True}
+
+
+@router.post("/{model_id}/copy", status_code=201)
+async def copy_model(
+    model_id: int,
+    payload: ModelCopy,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Copy a model's network into a new model of your own.
+
+    Any model you may *see* can be copied - your own, or someone's public one. What comes
+    along is the graph, and with `with_weights` the state you are entitled to: your own
+    private state, or a public model's published state. A private model's weights are never
+    reachable this way, and neither is a public model's unpublished training run.
+
+    No versions, logs, reward config or jobs are carried over. A copy is a new model at the
+    start of its life; duplicating every artifact would make "copy" a second delete-story.
+    """
+    import base64
+    import copy as copy_module
+
+    from apps.access import require_view
+
+    source = await db.get(Model, model_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+    require_view(source.owner_id, user, public=source.is_public, what="model")
+
+    graph = (
+        await db.execute(select(ModelGraph).where(ModelGraph.model_id == source.id))
+    ).scalars().first()
+    if graph is None:
+        raise HTTPException(
+            status_code=409, detail="That model has no graph yet, so there is nothing to copy"
+        )
+
+    name = (payload.name or "").strip() or f"{source.name} copy"
+    slug = _slug(name)
+    counter = 2
+    while (
+        await db.execute(select(Model).where(Model.slug == slug))
+    ).scalars().first() is not None:
+        slug = f"{_slug(name)}-{counter}"
+        counter += 1
+
+    definition = copy_module.deepcopy(graph.definition or {})
+    digest = graph_hash(definition)
+
+    weights = await _copyable_state(db, source, user, digest) if payload.with_weights else None
+
+    # A copy starts private: copying someone's public model must not republish it under your
+    # name as a side effect. The settings dialog is where it becomes public.
+    model = Model(owner_id=user.id, name=name, slug=slug, is_public=False)
+    db.add(model)
+    await db.flush()
+
+    db.add(
+        ModelGraph(
+            model_id=model.id,
+            definition=definition,
+            graph_hash=digest,
+            board_w=graph.board_w,
+            board_h=graph.board_h,
+        )
+    )
+    db.add(RewardConfig(model_id=model.id))
+    db.add(
+        ModelState(
+            model_id=model.id,
+            kind="private",
+            definition=definition,
+            graph_hash=digest,
+            board_w=graph.board_w,
+            board_h=graph.board_h,
+            weights=(weights.tensors if weights else {}),
+            onnx=(
+                base64.b64encode(weights.onnx).decode("ascii")
+                if weights and weights.onnx
+                else None
+            ),
+            params=weights.params if weights else 0,
+            episodes=weights.episodes if weights else 0,
+            batches=weights.batches if weights else 0,
+        )
+    )
+    db.add(
+        ModelVersion(
+            model_id=model.id,
+            kind="training",
+            version=1,
+            graph_hash=digest,
+            board_w=graph.board_w,
+            board_h=graph.board_h,
+            status="pending",
+        )
+    )
+    await db.commit()
+
+    versions = (
+        await db.execute(select(ModelVersion).where(ModelVersion.model_id == model.id))
+    ).scalars().all()
+    return model_view(model, list(versions))
+
+
+@dataclass
+class _CopyableState:
+    """The weights a copy may take, already decided and read."""
+
+    tensors: dict[str, Any]
+    onnx: bytes | None
+    params: int
+    episodes: int
+    batches: int
+
+
+async def _copyable_state(
+    db: AsyncSession, source: Model, user: User, digest: str
+) -> _CopyableState:
+    """Which state row a copy may read, and its contents.
+
+    The rule is the one the state endpoints enforce: mine is mine, anyone else's is public
+    only. A private model's weights are unreachable this way, and so is a public model's
+    unpublished training run.
+    """
+    from apps.access import is_admin
+    from shared.states import PRIVATE, PUBLIC, get_state, onnx_bytes
+
+    own = source.owner_id == user.id or is_admin(user)
+    state = await get_state(db, source.id, PRIVATE if own else PUBLIC)
+    if state is None or not (state.weights or {}).get("tensors"):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "That model has no trained weights to copy"
+                if own
+                else "This model has no published weights to copy"
+            ),
+        )
+    if state.graph_hash != digest:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Those weights were trained on a different graph. Copy the graph alone, or "
+                "train the source model again."
+            ),
+        )
+    return _CopyableState(
+        tensors=dict(state.weights or {}),
+        onnx=onnx_bytes(state),
+        params=state.params,
+        episodes=state.episodes,
+        batches=state.batches,
+    )
 
 
 @router.delete("/{model_id}", status_code=204)
@@ -674,6 +838,8 @@ async def evaluate_model(
 
     runs = EVAL_RUNS
     width, height = version.board_w, version.board_h
+    # Bound once: the guard above proves it is a path, and the comparison functions take one.
+    artifact: str = version.onnx_path
 
     opponent_path = None
     if opponent_model_id:
@@ -684,13 +850,13 @@ async def evaluate_model(
     def _run() -> dict:
         if opponent_path:
             return evaluate_versus(
-                version.onnx_path,
+                artifact,
                 opponent_path,
                 width,
                 height,
                 runs=runs,
             )
-        return evaluate_solo(version.onnx_path, width, height, runs=runs)
+        return evaluate_solo(artifact, width, height, runs=runs)
 
     # Same single-slot queue as promotion: a manual re-measure must not overlap one.
     import asyncio

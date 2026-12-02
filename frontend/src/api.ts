@@ -171,6 +171,18 @@ export const api = {
     ),
   deleteModel: (id: number) =>
     request<void>(`/api/models/${id}`, { method: "DELETE" }),
+  /** Rename, publish or unpublish. The call the settings dialog makes. */
+  updateModel: (id: number, patch: { name?: string; is_public?: boolean }) =>
+    request<{ ok: boolean }>(`/api/models/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  /** A new model of your own: the same network, its weights only if asked. */
+  copyModel: (id: number, name: string, withWeights: boolean) =>
+    request<ModelSummary>(`/api/models/${id}/copy`, {
+      method: "POST",
+      body: JSON.stringify({ name, with_weights: withWeights }),
+    }),
   graph: (id: number) =>
     request<{ definition: GraphDefinition; board: { width: number; height: number }; graph_hash: string }>(
       `/api/models/${id}/graph`,
