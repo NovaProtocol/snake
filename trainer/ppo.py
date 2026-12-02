@@ -217,6 +217,11 @@ class PPOTrainer:
         # cancels out of the policy gradient (advantages are normalised anyway) and only fixes
         # the critic's conditioning, which is what -100 deaths wreck.
         self.reward_scale = 1.0
+        # Set once, from the first batch, then held. An EMA that keeps tracking makes the
+        # critic chase a target whose units change as the policy improves: at 6x6 the scale
+        # drifted 1.00 -> 0.83 in twenty batches, and every step of it rescales a value the
+        # critic has already fitted. One measurement, then a constant.
+        self.reward_scale_fixed = False
         self.alpha = self.ALPHA_START
         self._progress = 0.0
         self.arenas: list[Arena] = []
@@ -444,8 +449,9 @@ class PPOTrainer:
         clip = self.VALUE_CLIP
         if flat_rewards.numel() > 1:
             spread = float(flat_rewards.std())
-            if math.isfinite(spread) and spread > 0:
-                self.reward_scale = 0.98 * self.reward_scale + 0.02 * max(spread, 0.05)
+            if math.isfinite(spread) and spread > 0 and not self.reward_scale_fixed:
+                self.reward_scale = max(spread, 0.05)
+                self.reward_scale_fixed = True
         rewards = [[value / self.reward_scale for value in row] for row in rewards]
         tail_value = [value / self.reward_scale for value in tail_value]
         values = [

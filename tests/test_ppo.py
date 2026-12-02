@@ -304,3 +304,16 @@ def test_the_value_target_is_clipped(module_and_def):
     )
     trainer._optimise(rollout)
     assert trainer.last_value_loss < 1e6, trainer.last_value_loss
+
+
+def test_the_reward_scale_is_measured_once(module_and_def):
+    """A drifting scale is a moving target: the critic has already fitted the old units."""
+    module, _ = module_and_def
+    trainer = make(module, batch=4, rollout=16)
+    trainer.reset()
+    trainer.train_batch()
+    first = trainer.reward_scale
+    assert trainer.reward_scale_fixed is True
+    for _ in range(3):
+        trainer.train_batch()
+        assert trainer.reward_scale == first
