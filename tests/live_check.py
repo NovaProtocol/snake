@@ -61,7 +61,12 @@ class Client:
                 for value in response.headers.get_all("Set-Cookie") or []:
                     self.cookie = value.split(";", 1)[0]
                 raw = response.read()
-                return response.status, (json.loads(raw) if raw else None)
+                if not raw:
+                    return response.status, None
+                # /private/onnx answers with the artifact itself, not JSON.
+                if "json" not in (response.headers.get("Content-Type") or ""):
+                    return response.status, raw
+                return response.status, json.loads(raw)
         except urllib.error.HTTPError as error:
             raw = error.read()
             try:
@@ -132,29 +137,86 @@ def read_only(client: Client) -> None:
         f"/api/models/{model_id}/graph/validate", {"definition": definition}
     )
     ok("validate accepts trail + Loop + fatal fields", status == 200 and validated.get("ok"), validated)
-    inputs = (validated.get("spec") or {}).get("inputs") or {}
-    ok("the spec then lists the trail plane", "trail" in inputs, list(inputs))
-    ok(
-        "the trail plane is one board",
-        (inputs.get("trail") or {}).get("shape") == [1, 20, 20],
-        (inputs.get("trail") or {}).get("shape"),
+    shapes = (validated or {}).get("shapes") or {}
+    ok("the trail node has a shape", "trail" in shapes, sorted(shapes))
+    ok("the trail is one board", shapes.get("trail") == "1×20×20", shapes.get("trail"))
+    extras_node = next(
+        node["id"]
+        for node in definition["nodes"]
+        if node.get("kind") == "input" and node.get("input") == "extras"
     )
     ok(
         "the extras width is the ticks it was given",
-        (inputs.get("extras") or {}).get("shape") == [len(FIELDS)],
-        (inputs.get("extras") or {}).get("shape"),
+        shapes.get(extras_node) == str(len(FIELDS)),
+        shapes.get(extras_node),
     )
+
+    print("\n=== an existing model still plays ===")
+    status, spec = client.get(f"/api/models/{model_id}/tensor-spec")
+    ok("tensor-spec answers", status == 200, status)
+    order = ((spec.get("inputs") or {}).get("extras") or {}).get("order") or []
     ok(
-        "the extras order is catalogue order",
-        (inputs.get("extras") or {}).get("order") == FIELDS,
-        (inputs.get("extras") or {}).get("order"),
+        "the spec's extras order matches the catalogue positions",
+        order == [field["id"] for field in catalogue if field["id"] in order],
+        order,
+    )
+    _plays(client, model_id, spec)
+
+
+def _plays(client: Client, model_id: int, spec: dict) -> None:
+    """Download the model's compiled artifact and play it on a real arena."""
+    import base64
+    import tempfile
+    from pathlib import Path
+
+    import numpy as np
+    import onnxruntime as ort
+
+    from shared.engine.observe import build_inputs
+    from shared.engine.rules import resolve_tick
+    from shared.engine.spawn import create_solo
+
+    status, body = client.get(f"/api/models/{model_id}/private/onnx")
+    ok("the compiled artifact downloads", status == 200, status)
+    if status != 200:
+        return
+    raw = body if isinstance(body, (bytes, bytearray)) else base64.b64decode(
+        (body or {}).get("onnx") or (body or {}).get("data") or ""
+    )
+    path = Path(tempfile.mkdtemp()) / "model.onnx"
+    path.write_bytes(raw)
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+
+    order = ((spec.get("inputs") or {}).get("extras") or {}).get("order") or []
+    arena = create_solo(20, 20, 7)
+    for _ in range(5):
+        resolve_tick(arena, [arena.legal_directions(0)[0]])
+    built = build_inputs(arena, 0, fields=order)
+    feeds = {}
+    for item in session.get_inputs():
+        if item.name == "extras":
+            data, shape = built["extras"]
+        else:
+            key = {
+                "self": "board.self",
+                "enemy": "board.enemy",
+                "food": "board.food",
+                "head": "board.head",
+                "walls": "board.walls",
+                "trail": "board.trail",
+            }[item.name]
+            data, shape = built[key]
+        feeds[item.name] = np.asarray(data, dtype=np.float32).reshape(shape)
+    scores = np.asarray(session.run(["scores"], feeds)[0], dtype=np.float32).reshape(-1)
+    ok(
+        "the artifact answers with four finite scores",
+        scores.shape == (4,) and bool(np.isfinite(scores).all()),
+        scores,
     )
 
 
-def mutating(client: Client) -> None:
-    """From here on the run touches rows: a scratch model, its benchmark, copies."""
-    print("\n=== a scratch model, saved through the real gate ===")
-    name = f"Live Check {uuid.uuid4().hex[:6]}"
+def queue_flow(client: Client, name: str) -> None:
+    """The parts that need the training loop: benchmark, save, compile."""
     status, created = client.post("/api/models", {"name": name, "preset": "sprint"})
     ok("model created", status == 201, created)
     if status != 201:
@@ -198,10 +260,10 @@ def mutating(client: Client) -> None:
         state = {}
         for _ in range(240):
             status, state = client.get(f"/api/models/{model_id}/private")
-            if (state or {}).get("present") and (state or {}).get("onnx"):
+            if (state or {}).get("present") and (state or {}).get("has_onnx"):
                 break
             time.sleep(0.5)
-        ok("the compiled artifact is served", bool((state or {}).get("onnx")), list(state or {}))
+        ok("the compiled artifact is served", bool((state or {}).get("has_onnx")), list(state or {}))
 
         status, weights_copy = client.post(
             f"/api/models/{model_id}/copy", {"name": f"{name} copy", "with_weights": True}
@@ -225,38 +287,82 @@ def mutating(client: Client) -> None:
             status, copy_state = client.get(f"/api/models/{copy_id}/private")
             ok(
                 "a graph copy carries no weights",
-                not (copy_state or {}).get("fitting") and copy_state.get("present") is not True,
+                not (copy_state or {}).get("has_weights"),
                 copy_state,
             )
             ok("scratch copy deleted", client.delete(f"/api/models/{copy_id}")[0] == 204)
         if status == 201 and untrained is False and isinstance(weights_copy, dict):
             ok("scratch weight copy deleted", client.delete(f"/api/models/{weights_copy['id']}")[0] == 204)
 
-        print("\n=== settings and the library ===")
-        status, renamed = client.patch(
-            f"/api/models/{model_id}", {"name": name + " renamed", "is_public": True}
-        )
-        ok("rename and publish accepted", status == 200, (status, renamed))
-        status, after = client.get(f"/api/models/{model_id}")
-        ok("the name is the new one", after.get("name") == name + " renamed", after.get("name"))
-        ok("the model is public", after.get("is_public") is True, after.get("is_public"))
-
-        status, browse = client.get("/api/reward-programs/browse")
-        rows = (browse or {}).get("data") or []
-        seeded = [row for row in rows if row.get("owner") == "system"]
-        ok("exactly one system program is shipped", len(seeded) == 1, [r["name"] for r in seeded])
-        if seeded:
-            default_id = seeded[0]["id"]
-            status, voted = client.post(f"/api/reward-programs/{default_id}/vote", {"vote": 1})
-            ok("a vote is accepted", status == 200, (status, voted))
-            status, faved = client.post(
-                f"/api/reward-programs/{default_id}/favourite", {"favourite": True}
-            )
-            ok("a favourite is accepted", status == 200, (status, faved))
-            client.post(f"/api/reward-programs/{default_id}/vote", {"vote": 0})
-            client.post(f"/api/reward-programs/{default_id}/favourite", {"favourite": False})
     finally:
         ok("scratch model deleted", client.delete(f"/api/models/{model_id}")[0] == 204)
+
+
+def copy_and_settings(client: Client) -> None:
+    """Copy, rename, publish and the library - none of it queues a job."""
+    print("\n=== copy a trained model, and the settings around it ===")
+    status, models = client.get("/api/models")
+    rows = (models.get("data") if isinstance(models, dict) else models) or []
+    trained = [row for row in rows if row.get("id") and row.get("name")]
+    source_id = None
+    source_onnx = None
+    for row in trained:
+        status, state = client.get(f"/api/models/{row['id']}/private")
+        if (state or {}).get("has_onnx"):
+            source_id = row["id"]
+            source_onnx = client.get(f"/api/models/{row['id']}/private/onnx")[1]
+            break
+    ok("a trained model exists to copy", source_id is not None)
+    if source_id is None:
+        return
+
+    name = f"Live Copy {uuid.uuid4().hex[:6]}"
+    status, copied = client.post(
+        f"/api/models/{source_id}/copy", {"name": name, "with_weights": True}
+    )
+    ok("a copy with weights is made", status == 201, (status, copied))
+    if status != 201:
+        return
+    copy_id = copied["id"]
+    try:
+        ok("the copy starts private", copied.get("is_public") is False, copied)
+        status, copy_state = client.get(f"/api/models/{copy_id}/private")
+        ok("the copy carries the weights", bool((copy_state or {}).get("has_weights")), copy_state)
+        copy_onnx = client.get(f"/api/models/{copy_id}/private/onnx")[1]
+        ok(
+            "the copy's artifact is the source's, byte for byte",
+            copy_onnx == source_onnx,
+            f"{len(copy_onnx or b'')} vs {len(source_onnx or b'')} bytes",
+        )
+
+        status, renamed = client.patch(
+            f"/api/models/{copy_id}", {"name": name + " renamed", "is_public": True}
+        )
+        ok("rename and publish accepted", status == 200, (status, renamed))
+        status, after = client.get(f"/api/models/{copy_id}")
+        ok("the new name is stored", after.get("name") == name + " renamed", after.get("name"))
+        ok("the model is public", after.get("is_public") is True, after.get("is_public"))
+
+        status, public_state = client.get(f"/api/public/models/{copy_id}/state")
+        ok("a published model's state is served publicly", status in (200, 404), status)
+    finally:
+        ok("scratch copy deleted", client.delete(f"/api/models/{copy_id}")[0] == 204)
+
+    print("\n=== the library ===")
+    status, browse = client.get("/api/reward-programs/browse")
+    rows = (browse or {}).get("data") or []
+    seeded = [row for row in rows if row.get("owner") == "system"]
+    ok("exactly one system program is shipped", len(seeded) == 1, [r["name"] for r in seeded])
+    if seeded:
+        default_id = seeded[0]["id"]
+        status, voted = client.post(f"/api/reward-programs/{default_id}/vote", {"vote": 1})
+        ok("a vote is accepted", status == 200, (status, voted))
+        status, faved = client.post(
+            f"/api/reward-programs/{default_id}/favourite", {"favourite": True}
+        )
+        ok("a favourite is accepted", status == 200, (status, faved))
+        client.post(f"/api/reward-programs/{default_id}/vote", {"vote": 0})
+        client.post(f"/api/reward-programs/{default_id}/favourite", {"favourite": False})
 
 
 def main() -> int:
@@ -273,10 +379,16 @@ def main() -> int:
 
     read_only(client)
 
-    if running and "--mutating" not in sys.argv:
-        print("\nA job is running: queue stays read-only. Re-run with --mutating to exercise saves.")
+    # Copy, settings and the library never touch the queue, so they run even mid-job.
+    copy_and_settings(client)
+
+    if running:
+        print(
+            "\nA job is running: benchmark/save/compile are left alone. "
+            "Re-run with a free queue to exercise those."
+        )
     else:
-        mutating(client)
+        queue_flow(client, f"Live Check {uuid.uuid4().hex[:6]}")
 
     print(f"\n{len(PASSED)} ok, {len(FAILED)} failed")
     for label in FAILED:

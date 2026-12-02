@@ -438,6 +438,6 @@ deletes what it creates:
 
 ```bash
 SNAKE_URL=https://snake.projectnova.download SNAKE_USER=admin SNAKE_PASS=password \
-    python tests/live_check.py            # read-only while a job is running
+    python tests/live_check.py            # copy, settings and votes even mid-job; saves wait
     python tests/live_check.py --mutating  # also save, compile, copy, rename
 ```
