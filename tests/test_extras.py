@@ -312,6 +312,26 @@ def test_the_offsets_are_measured_to_the_nearest_food():
     assert dx == pytest.approx((arena.food[0] - head[0]) / 19)
     assert dy == pytest.approx((arena.food[1] - head[1]) / 19)
 
+
+def test_the_editor_takes_its_groups_from_the_catalogue():
+    """A literal group list in the picker silently hides every group added later.
+
+    The Loop fields shipped into the catalogue and were invisible in the editor for exactly
+    that reason: the rows were fetched, then filtered through `["Danger", "Navigation",
+    "Status"]`. The catalogue is the one place a field is described; the picker must not keep
+    a second copy of its shape.
+    """
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parent.parent / "frontend/src/pages/GraphBuilder.tsx"
+    ).read_text()
+    for group in ("Danger", "Navigation", "Status", "Loop"):
+        assert f'"{group}"' not in source, (
+            f"GraphBuilder.tsx hardcodes the {group!r} group; derive the groups from "
+            "extrasCatalogue instead"
+        )
+
 if __name__ == "__main__":  # regenerate the fixture
     GOLDEN.write_text(
         json.dumps({"fields": [field.id for field in EXTRAS_FIELDS], "cases": _scenarios()}, indent=1)

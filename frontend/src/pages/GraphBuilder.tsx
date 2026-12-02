@@ -959,7 +959,10 @@ function Builder() {
                             already names.
                           </p>
                         ) : null}
-                        {["Danger", "Navigation", "Status"].map((group) => {
+                        {/* Grouped in catalogue order, with the groups read from the catalogue
+                            itself: a literal list here hides every group added later, and the
+                            Loop fields were invisible for exactly that reason. */}
+                        {[...new Set(extrasCatalogue.map((item) => item.group))].map((group) => {
                           const fields = extrasCatalogue.filter((item) => item.group === group);
                           if (!fields.length) return null;
                           return (
