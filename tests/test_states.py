@@ -10,6 +10,7 @@ the API reports (`fit: false`) instead of a policy nobody can explain.
 
 from __future__ import annotations
 
+import base64
 import json
 
 import numpy as np
@@ -121,7 +122,8 @@ def test_publishing_copies_and_never_shares(client, admin):
             await db.commit()
             public = await publish_copy(db, model_id)
             await db.commit()
-            assert public.onnx == b"private-onnx"
+            # Stored as base64 text: the driver cannot bind bytes.
+            assert base64.b64decode(public.onnx) == b"private-onnx"
             assert public.graph_hash == "h1"
 
             # Change the private state the way training would.
@@ -138,7 +140,7 @@ def test_publishing_copies_and_never_shares(client, admin):
             by_kind = {row.kind: row for row in rows}
             assert by_kind["private"].graph_hash == "h2"
             assert by_kind["public"].graph_hash == "h1", "publish must not follow later edits"
-            assert by_kind["public"].onnx == b"private-onnx"
+            assert base64.b64decode(by_kind["public"].onnx) == b"private-onnx"
 
     asyncio.run(scenario())
 
@@ -166,3 +168,26 @@ def test_each_side_is_fetched_by_its_own_endpoint(client, admin):
     client.post("/api/auth/login", json={"username": "shadow", "password": "shadow-password"})
     other = client.get(f"/api/models/{model_id}/private")
     assert other.status_code in (401, 403, 404)
+
+
+def test_no_column_makes_the_driver_bind_bytes():
+    """A bytes parameter cannot be written through aiomysql 0.3 + pymysql 1.1.
+
+    `pymysql` replaced `escape_bytes_prefixed` with a placeholder string, which `aiomysql`
+    still imports and calls: every bind of a `bytes` value raises
+    `TypeError: 'str' object is not callable`, at the driver, after the row is built. The ONNX
+    artifact was the first value to hit it and the app failed to boot on the deploy that
+    introduced it. Base64 in a text column is the way round; a binary column that cannot be
+    written is a trap, so this asserts there are none.
+    """
+    from sqlalchemy import LargeBinary
+
+    from shared.models import Base
+
+    offenders = [
+        f"{table.name}.{column.name}"
+        for table in Base.metadata.tables.values()
+        for column in table.columns
+        if isinstance(column.type, LargeBinary)
+    ]
+    assert offenders == [], f"these columns would need a bytes bind: {offenders}"

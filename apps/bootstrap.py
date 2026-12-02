@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from pathlib import Path
@@ -286,7 +287,7 @@ async def _backfill_states(session) -> None:
         public.graph_hash = live.graph_hash or graph.graph_hash or ""
         public.board_w = live.board_w or graph.board_w
         public.board_h = live.board_h or graph.board_h
-        public.onnx = onnx_file.read_bytes()
+        public.onnx = base64.b64encode(onnx_file.read_bytes()).decode("ascii")
         mirror = onnx_file.parent / "weights.json"
         if mirror.is_file():
             try:

@@ -26,6 +26,7 @@ from shared.states import (
     decode_tensors,
     fits,
     get_state,
+    onnx_bytes,
     publish_copy,
     summarise,
 )
@@ -87,9 +88,10 @@ async def get_private_weights(model_id: int, user: User = Depends(require_user),
 async def get_private_onnx(model_id: int, user: User = Depends(require_user), db: AsyncSession = Depends(get_db)):
     model = await load_owned(db, model_id, user)
     state = await get_state(db, model.id, PRIVATE)
-    if state is None or not state.onnx:
+    artifact = onnx_bytes(state)
+    if artifact is None:
         raise HTTPException(status_code=404, detail="the private state has no compiled model yet")
-    return Response(content=state.onnx, media_type="application/octet-stream",
+    return Response(content=artifact, media_type="application/octet-stream",
                     headers={"cache-control": "no-store"})
 
 
@@ -126,7 +128,8 @@ async def public_onnx(model_id: int, db: AsyncSession = Depends(get_db)):
     """The published ONNX, byte for byte. This is what a browser runs."""
     model = await _load_public_model(db, model_id)
     state = await get_state(db, model.id, PUBLIC)
-    if state is None or not state.onnx:
+    artifact = onnx_bytes(state)
+    if artifact is None:
         raise HTTPException(status_code=404, detail="this model has no published ONNX")
-    return Response(content=state.onnx, media_type="application/octet-stream",
+    return Response(content=artifact, media_type="application/octet-stream",
                     headers={"cache-control": "no-store"})

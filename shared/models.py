@@ -9,12 +9,11 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
-    LargeBinary,
     String,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.mysql import LONGBLOB
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -123,11 +122,15 @@ class ModelState(Base):
     # {"tensors": {name: {"shape": [...], "b64": "..."}}}. Shaped the same as the JSON mirror
     # the browser used to read, so nothing downstream needs a new decoder.
     weights: Mapped[dict] = mapped_column(JSON, default=dict)
-    # The compiled artifact for inference, stored as the file bytes. LONGBLOB on MySQL
-    # explicitly: `LargeBinary` maps to BLOB there, which stops at 64 KB, and these artifacts
-    # are 400-700 KB. It would have failed on the first publish, not at import.
-    onnx: Mapped[bytes | None] = mapped_column(
-        LargeBinary().with_variant(LONGBLOB, "mysql"), nullable=True
+    # The compiled artifact for inference, base64 of the file bytes. Text rather than a blob
+    # on purpose: `aiomysql` 0.3 passes a `bytes` parameter through `pymysql`'s
+    # `escape_bytes_prefixed`, which that library turned into a placeholder string, so any
+    # bytes bind raises `TypeError: 'str' object is not callable` at the driver. A blob column
+    # cannot be written at all until that is fixed upstream; base64 cannot be avoided and
+    # costs a third more storage. LONGTEXT because MySQL's TEXT stops at 64 KB and these
+    # artifacts are 400-700 KB.
+    onnx: Mapped[str | None] = mapped_column(
+        Text().with_variant(LONGTEXT, "mysql"), nullable=True
     )
     params: Mapped[int] = mapped_column(Integer, default=0)
     episodes: Mapped[int] = mapped_column(Integer, default=0)

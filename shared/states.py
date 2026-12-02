@@ -187,7 +187,9 @@ async def write_private(
     if tensors is not None:
         state.weights = encode_tensors(tensors)
     if onnx is not None:
-        state.onnx = onnx
+        # Base64, not raw bytes: the driver cannot bind a bytes parameter (see the column
+        # comment in `shared/models.py`), and a text column survives every dialect.
+        state.onnx = base64.b64encode(onnx).decode("ascii") if onnx else None
     if params is not None:
         state.params = int(params)
     if episodes is not None:
@@ -223,6 +225,16 @@ async def publish_copy(db: AsyncSession, model_id: int) -> ModelState:
     return public
 
 
+def onnx_bytes(state: ModelState | None) -> bytes | None:
+    """The stored artifact as bytes, for a response body."""
+    if state is None or not state.onnx:
+        return None
+    try:
+        return base64.b64decode(state.onnx)
+    except (ValueError, TypeError):
+        return None
+
+
 def summarise(state: ModelState | None) -> dict[str, Any]:
     """What an endpoint returns: never the weights themselves."""
     if state is None:
@@ -252,6 +264,7 @@ __all__ = [
     "ensure_state",
     "fits",
     "get_state",
+    "onnx_bytes",
     "parameter_shapes",
     "publish_copy",
     "summarise",
