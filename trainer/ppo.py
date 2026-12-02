@@ -132,6 +132,11 @@ class PPOTrainer:
     MAX_RATE = 1e-3
     DEFAULT_LEARNING_RATE = 3e-4
     MAX_GRAD_NORM = 0.5
+    # The critic's own output is part of its next target, through the bootstrap. Unbounded, that
+    # is positive feedback: job 108 ran 120 batches with the value loss at 1e2 to 1e20 and the
+    # advantage spread at 5.9e9, and the score sat at 12 the whole time. Advantages are
+    # normalised, so the scale was invisible in the policy but the direction was noise.
+    VALUE_CLIP = 50.0
     # Entropy target as a fraction of ln(3): a third of a uniform choice early, less later.
     ENTROPY_START_FRACTION = 0.6
     ENTROPY_END_FRACTION = 0.25
@@ -434,13 +439,19 @@ class PPOTrainer:
                 [self._observe_arena(arena) for arena in self.arenas]
             )]
         flat_rewards = torch.tensor([value for row in rewards for value in row], dtype=torch.float32)
+        # Hold the critic inside a range it can be fitted in. In scaled units 50 is fifty
+        # standard deviations of the reward, far outside anything a life can produce.
+        clip = self.VALUE_CLIP
         if flat_rewards.numel() > 1:
             spread = float(flat_rewards.std())
             if math.isfinite(spread) and spread > 0:
                 self.reward_scale = 0.98 * self.reward_scale + 0.02 * max(spread, 0.05)
         rewards = [[value / self.reward_scale for value in row] for row in rewards]
         tail_value = [value / self.reward_scale for value in tail_value]
-        values = [[value / self.reward_scale for value in row] for row in values]
+        values = [
+            [max(-clip, min(clip, value / self.reward_scale)) for value in row]
+            for row in values
+        ]
         rollout = self._rollout(
             obs_ticks, heading_ticks, actions, logprobs, values, rewards, dones, tail_value
         )
@@ -527,7 +538,8 @@ class PPOTrainer:
                 entropy = distribution.entropy().mean()
                 planes, extras = self._split(rows)
                 values = self.critic(planes, extras)
-                value_loss = F.mse_loss(values, rollout.returns[index])
+                target = torch.clamp(rollout.returns[index], -self.VALUE_CLIP, self.VALUE_CLIP)
+                value_loss = F.mse_loss(values, target)
 
                 # Policy and critic step separately, each with its own clip, so a large return
                 # error cannot silence the policy gradient.

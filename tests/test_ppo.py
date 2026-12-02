@@ -277,3 +277,30 @@ def test_the_planned_rate_schedule_is_the_per_tick_trainers_only():
     # branches, so only a BatchedTrainer reaches the planner.
     assert guard < chain < planner
     assert source.count("rate_for_job(") == 1
+
+
+def test_the_value_target_is_clipped(module_and_def):
+    """The critic bootstraps from itself, so an unbounded target is positive feedback.
+
+    Job 108 ended with a value loss of 2.9e20 and an advantage spread of 5.9e9 while the score
+    sat at twelve for a hundred and twenty batches. The loss must stay bounded whatever the
+    rollout returns.
+    """
+    module, _ = module_and_def
+    trainer = make(module, batch=2, rollout=8)
+    trainer.reset()
+    trainer.train_batch()
+    # A rollout whose returns are astronomically large must not produce an astronomical loss.
+    count = 64
+    rollout = trainer._rollout(
+        [[trainer._observe_arena(trainer.arenas[0])] * 2] * 8,
+        [[0, 0]] * 8,
+        [[0, 0]] * 8,
+        [[-1.4, -1.4]] * 8,
+        [[1e12, 1e12]] * 8,
+        [[1e12, 1e12]] * 8,
+        [[0.0, 0.0]] * 8,
+        [1e12, 1e12],
+    )
+    trainer._optimise(rollout)
+    assert trainer.last_value_loss < 1e6, trainer.last_value_loss

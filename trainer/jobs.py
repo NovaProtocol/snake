@@ -547,6 +547,9 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 "entropy": round(stats.entropy, 4),
                 "value_loss": round(stats.value_loss, 5),
                 "grad_norm": round(stats.grad_norm, 4),
+                # The trust region the policy actually moved in, so a runaway rate is visible
+                # without reading the console.
+                "kl": round(getattr(trainer, "last_kl", 0.0), 5),
                 "weight_delta": round(stats.weight_delta, 4),
                 "steps": stats.steps,
                 "displacement": round(stats.displacement, 4),
