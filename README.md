@@ -427,6 +427,11 @@ cd frontend && npm test     # TS↔Python engine parity
 cd frontend && npm run build
 ```
 
+Dependencies are pinned where upstream breaks each other. `pymysql<1.1.2` is not caution: 1.1.2
+replaced `escape_bytes_prefixed` with the string `"DO NOT IMPORT THIS!!!"` and aiomysql 0.3 still
+calls it, so every bytes parameter raised `TypeError: 'str' object is not callable` in the driver
+and a publish died inside `publish_copy` after a successful compile. Pin the pair, not just one.
+
 A publish request survives a restart. `publish_requested` rides in the version's metrics and
 used to be honoured only by the worker pass that compiled it, so a deploy landing in the gap
 left a model compiled, unpromoted and stuck on "Queued. Compiling and benchmarking…" (model 26,

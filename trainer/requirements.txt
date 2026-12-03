@@ -4,5 +4,10 @@ onnxruntime>=1.19,<2
 numpy>=1.26,<3
 sqlalchemy[asyncio]>=2.0,<3
 aiomysql>=0.2,<1
+# Bound below 1.1.2 on purpose. That release turned `escape_bytes_prefixed` into the placeholder
+# string "DO NOT IMPORT THIS!!!", and aiomysql 0.3 still imports it and calls it, so every bytes
+# parameter raises `TypeError: 'str' object is not callable` inside the driver. The symptom is a
+# publish that compiles, then dies in `publish_copy` with no visible reason.
+pymysql<1.1.2
 cryptography>=42,<46
 pydantic-settings>=2,<3

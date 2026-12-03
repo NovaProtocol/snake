@@ -383,6 +383,9 @@ async def claim_compile(stop: asyncio.Event) -> bool:
         if requested:
             # One action from the page: compile, benchmark, go live. Done here rather than
             # in the request because the whole thing outlasts the proxy's timeout.
+            # Captured before the attempt: a failed publish can leave the session unusable, and
+            # then even `model.id` raises while the failure is being reported.
+            model_id = model.id
             try:
                 from shared.promotion import promote_training_state
 
@@ -392,7 +395,7 @@ async def claim_compile(stop: asyncio.Event) -> bool:
                 # Recorded on the row, not just logged. The page polls the version and had
                 # no way to distinguish "still working" from "failed and gave up", so a
                 # failed publish looked identical to a stuck one.
-                log.exception("publish failed for model %s", model.id)
+                log.exception("publish failed for model %s", model_id)
                 async with session_factory()() as failed:
                     row = await failed.get(ModelVersion, version.id)
                     if row is not None:
