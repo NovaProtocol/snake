@@ -205,6 +205,7 @@ class DQNTrainer:
         weights_before = {
             name: tensor.detach().clone() for name, tensor in self.module.state_dict().items()
         }
+        stats.played_state = weights_before
         steps_before = self.steps
 
         for _step in range(max_ticks):

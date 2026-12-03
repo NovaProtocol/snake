@@ -411,10 +411,13 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         if food_per_life > best_score:
             best_score = food_per_life
             best_length = stats.mean_length
-            best_state = {
-                name: value.detach().clone()
-                for name, value in trainer.module.state_dict().items()
-            }
+            # The weights that *played* this batch, not the ones it produced. `stats` describes
+            # the policy before the optimiser step, so checkpointing the module afterwards saved
+            # a different network under that score. Job 149 logged 12.3 for batch 1 and exported
+            # the post-update policy beside it, which played 3.5.
+            best_state = dict(
+                stats.played_state or trainer.module.state_dict()
+            )
 
         # The rate follows what the run is actually costing, every batch.
         #

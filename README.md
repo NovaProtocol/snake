@@ -455,6 +455,17 @@ left a model compiled, unpromoted and stuck on "Queued. Compiling and benchmarki
 the flag, publishes what is there instead of recompiling, and records `publish_error` on the row
 if it cannot.
 
+A batch's numbers describe the policy that *played*, so the checkpoint is taken from those
+weights. It used to be taken from the module after the optimiser step, which meant a run saved a
+network it had never measured while crediting it with the batch's score: job 149 logged
+`length avg 12.3` for batch 1 and exported an artifact beside it that played 3.5. `BatchStats`
+now carries `played_state`, captured before the update, and the best checkpoint, the rollback
+and the published artifact all come from it.
+
+That also explains the one place the panel and the console can differ: the console reports the
+batch's own play, which is sampled from the policy, while the preview plays the best checkpoint
+greedily. Same weights, two ways of choosing a move.
+
 The rate is not a second controller's business. `apply_rollback` used to halve it under PPO,
 which steers its own rate by KL; three live runs stalled with KL at 0 to 2e-5 for a dozen
 batches and the length flat at 3.2 (jobs 140, 142, 144). Rollback now restores the weights and

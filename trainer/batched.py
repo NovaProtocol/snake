@@ -65,6 +65,13 @@ class BatchStats:
     # annealed weight it multiplied - their product is the coefficient on the entropy term.
     entropy_boost: float = 1.0
     entropy_beta: float = 0.0
+    # The weights this batch actually played, captured before the optimiser moved them.
+    #
+    # `length`, `food` and everything else here describe the policy that played, not the one
+    # the batch produced. The checkpoint has to be taken from this, or a run saves the policy
+    # *after* the update while crediting it with the score from *before* it. Job 149 showed what
+    # that costs: batch 1 logged avg 12.3, the artifact exported beside it played 3.5.
+    played_state: dict[str, torch.Tensor] | None = None
 
     @property
     def mean_length(self) -> float:
@@ -434,6 +441,7 @@ class BatchedTrainer:
         weights_before = {
             name: tensor.detach().clone() for name, tensor in self.module.state_dict().items()
         }
+        stats.played_state = weights_before
 
         for _step in range(max_ticks):
             # Checked every tick. The job polls the database from this callback, so a stop
