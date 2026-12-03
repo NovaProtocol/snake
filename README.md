@@ -427,6 +427,12 @@ cd frontend && npm test     # TS↔Python engine parity
 cd frontend && npm run build
 ```
 
+The rate is not a second controller's business. `apply_rollback` used to halve it under PPO,
+which steers its own rate by KL; three live runs stalled with KL at 0 to 2e-5 for a dozen
+batches and the length flat at 3.2 (jobs 140, 142, 144). Rollback now restores the weights and
+leaves a self-steering rate alone, and the KL controller climbs at 1.5 a batch while KL is
+below a tenth of its target instead of 1.02.
+
 Both learners bound their logits to a `LOGIT_RANGE` of 4.0 with a differentiable scale
 (`trainer/logits.py`). At a range of 88 the softmax is one-hot and every gradient through it
 is zero; a bound keeps the escape route open while still allowing a 0.98 preference. The

@@ -136,12 +136,19 @@ def apply_rollback(
     # Adam's moments are not in the checkpoint, so the first steps after a restore carry the
     # momentum that took the run downhill. Halving the rate is what stops them repeating it.
     base = rate if rate is not None else trainer.learning_rate
-    trainer.set_rate(base * 0.5)
+    # PPO steers its own rate by KL and DQN takes a fixed Adam step; halving theirs on a
+    # rollback is a second controller fighting the first. Three live runs stalled with the KL
+    # at 0 after a handful of rollbacks drove the rate to the floor.
+    if getattr(trainer, "steers_own_rate", False):
+        trainer.set_rate(base)
+    else:
+        trainer.set_rate(base * 0.5)
+    kept = base if getattr(trainer, "steers_own_rate", False) else base * 0.5
     append_console(
         job,
         f"restored the best weights after {streak} batches below {ROLLBACK_FRACTION:.0%} of "
         f"the best ({best_score:.2f} food a life, length {best_length:.1f}); "
-        f"rate halved to {base * 0.5:.2e}",
+        f"rate {'held at' if kept == base else 'halved to'} {kept:.2e}",
     )
     return 0
 

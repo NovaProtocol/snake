@@ -123,6 +123,9 @@ class PPOTrainer:
     TARGET_KL = 0.015
     KL_HIGH = 2.0
     KL_LOW = 0.5
+    # Below this the update has effectively stopped: nothing is being learned and the policy
+    # only drifts with the minibatch noise.
+    KL_STARVED = 0.1
     KL_ABORT = 3.0
     RATE_DOWN = 1.5
     # Slow up, fast down. KL per batch is noisy, so raising on a single quiet batch ratchets:
@@ -131,6 +134,8 @@ class PPOTrainer:
     RATE_UP = 1.02
     MIN_RATE = 1e-5
     LOGIT_RANGE = 4.0
+    # The KL controller owns this rate; `apply_rollback` must not halve underneath it.
+    steers_own_rate = True
     MAX_RATE = 1e-3
     DEFAULT_LEARNING_RATE = 3e-4
     MAX_GRAD_NORM = 0.5
@@ -610,10 +615,21 @@ class PPOTrainer:
             # zero means the baseline is noise, and the advantage is the raw return.
             self.explained = 1.0 - (residual / variance) if variance > 1e-9 else 0.0
 
-        # The rate follows KL, which is the quantity the clip actually constrains, so it scales
-        # with model size without a hand-tuned budget.
+        self.adjust_rate_for_kl()
+
+    def adjust_rate_for_kl(self) -> None:
+        """Steer the rate by KL, which is the quantity the clip actually constrains.
+
+        Recovering is slower than falling on purpose, but not this slow: at 1.02 a batch a run
+        whose rate had been rolled back several times needed seventy batches to get back, and by
+        then three live runs had stopped learning entirely - KL 0 to 2e-5 for a dozen batches,
+        length flat at 3.2 (jobs 140, 142, 144). Below a tenth of the target the controller is
+        not guiding anything, so it climbs at the same speed it falls.
+        """
         if self.last_kl > self.KL_HIGH * self.TARGET_KL:
             self.set_rate(self.learning_rate / self.RATE_DOWN)
+        elif self.last_kl < self.KL_STARVED * self.TARGET_KL:
+            self.set_rate(self.learning_rate * self.RATE_DOWN)
         elif self.last_kl < self.KL_LOW * self.TARGET_KL:
             self.set_rate(self.learning_rate * self.RATE_UP)
 

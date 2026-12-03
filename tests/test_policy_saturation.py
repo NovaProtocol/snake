@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 
+import pytest
 import torch
 
 from shared.extras import DEFAULT_EXTRAS
@@ -190,3 +191,44 @@ def test_the_helper_keeps_a_gradient_at_the_limit():
     entropy.backward()
     assert torch.isfinite(logits.grad).all()
     assert float(logits.grad.abs().sum()) > 0.0
+
+
+def test_a_starved_ppo_rate_climbs_back():
+    """Three live runs stalled with KL at 0 after rollbacks drove the rate to the floor."""
+    module, _, _ = build(json.loads(json.dumps(DEFINITION)), 8, 8)
+    made = PPOTrainer(module, program=PROGRAM, width=8, height=8, batch=8, seed=3)
+    made.set_rate(1e-4)
+    made.last_kl = 0.0
+    made.adjust_rate_for_kl()
+    assert made.learning_rate > 1e-4, made.learning_rate
+    assert made.learning_rate <= PPOTrainer.MAX_RATE
+
+
+def test_a_healthy_rate_is_left_alone():
+    module, _, _ = build(json.loads(json.dumps(DEFINITION)), 8, 8)
+    made = PPOTrainer(module, program=PROGRAM, width=8, height=8, batch=8, seed=3)
+    made.set_rate(5e-4)
+    made.last_kl = PPOTrainer.TARGET_KL  # dead centre of the band
+    made.adjust_rate_for_kl()
+    assert made.learning_rate == pytest.approx(5e-4)
+
+
+def test_rollback_does_not_halve_a_rate_ppo_owns():
+    """`apply_rollback` halved PPO's rate under its own controller, and it never recovered."""
+    from trainer.jobs import apply_rollback
+
+    module, _, _ = build(json.loads(json.dumps(DEFINITION)), 8, 8)
+    made = PPOTrainer(module, program=PROGRAM, width=8, height=8, batch=8, seed=3)
+    made.set_rate(1e-3)
+    snapshot = {name: tensor.detach().clone() for name, tensor in module.state_dict().items()}
+
+    class Job:
+        console: list = []
+
+    for _ in range(3):
+        apply_rollback(
+            Job(), made, module, snapshot,
+            best_score=1.0, best_length=3.0, food_per_life=0.1, streak=0, rate=1e-3,
+        )
+
+    assert made.learning_rate == pytest.approx(1e-3), made.learning_rate
