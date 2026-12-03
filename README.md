@@ -427,6 +427,14 @@ cd frontend && npm test     # TS↔Python engine parity
 cd frontend && npm run build
 ```
 
+A policy must not be able to freeze itself. Model 26 answered one move to sixty different
+boards: its four scores were 88 apart, which is a hard argmax, so every gradient through the
+softmax - the policy term and the entropy bonus alike - was zero. The entropy weight was
+raised 32x and the entropy stayed at 0.0000. The legacy learner now scales the score range to
+`LOGIT_RANGE` (4.0) with a differentiable factor, so a confident policy still has a way back.
+The served ONNX is not clamped; the argmax is the same, so play is unchanged.
+`tests/test_policy_saturation.py` holds the guard.
+
 `pytest` includes `tests/test_features_e2e.py`: one run that goes through the whole path -
 benchmark gate, save, compile, play the artifact in onnxruntime, one real training batch,
 copy with and without weights, rename, votes, seeding. It runs the real trainer, so it costs

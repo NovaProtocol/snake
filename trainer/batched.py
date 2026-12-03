@@ -157,6 +157,9 @@ class BatchedTrainer:
     # difference. Adam's step is ~rate whatever the gradient's size, so this changes the
     # direction the advantage points, not how far the weights travel.
     ADV_STD_FLOOR = 0.02
+    # How far apart the four scores may be while training. At 80 the softmax is one-hot and
+    # has no gradient left, which is how model 26 froze on "always right".
+    LOGIT_RANGE = 4.0
     ADV_SCALE_MIN = 0.5
     ADV_SCALE_MAX = 10.0
 
@@ -637,10 +640,22 @@ class BatchedTrainer:
         return arrays
 
     def _forward(self, observations: list[list[np.ndarray]]) -> torch.Tensor:
-        """One call for the whole batch.
+        """One call for the whole batch, with the policy's logits kept in a usable range.
 
         The graph's ops are rank-aware - conv, pool, flatten and concat all accept a leading
         batch axis - so the same module that serves one sample serves the batch.
+
+        The logit range is capped on the way out. REINFORCE pushes one direction up for as
+        long as its advantage stays positive and nothing here stops it: model 26 reached logits
+        88 apart, which is a hard argmax. At that point the softmax is one-hot, so every
+        gradient through it - the policy term and the entropy bonus alike - is zero, and the
+        run is frozen while still looking busy. `w x32` could not move an entropy of 0.0000
+        for exactly that reason.
+
+        The scale is differentiable and never zero: a policy that wants to be decisive still
+        gets 0.98 against 0.01 at the cap, but the gradient that could change its mind never
+        disappears. The served ONNX is not clamped - the argmax is the same either way, so
+        play is unchanged, and training alone gets the escape route.
         """
         count = len(observations[0]) if observations else 0
         stacked = [
@@ -648,7 +663,16 @@ class BatchedTrainer:
             for i in range(count)
         ]
         output = self.module(*stacked)
-        return output
+        return self._bounded_logits(output)
+
+    def _bounded_logits(self, logits: torch.Tensor) -> torch.Tensor:
+        """Scale the row's logit range down to `LOGIT_RANGE`, keeping the gradient."""
+        if self.LOGIT_RANGE <= 0 or logits.numel() == 0:
+            return logits
+        centred = logits - logits.max(dim=1, keepdim=True).values
+        span = centred.max(dim=1, keepdim=True).values - centred.min(dim=1, keepdim=True).values
+        scale = torch.clamp(self.LOGIT_RANGE / span.clamp(min=1e-6), max=1.0)
+        return centred * scale
 
     def _learn_tick(
         self,
