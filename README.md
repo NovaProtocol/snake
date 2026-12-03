@@ -448,6 +448,15 @@ replaced `escape_bytes_prefixed` with the string `"DO NOT IMPORT THIS!!!"` and a
 calls it, so every bytes parameter raised `TypeError: 'str' object is not callable` in the driver
 and a publish died inside `publish_copy` after a successful compile. Pin the pair, not just one.
 
+The graph's inputs are `board.self`, `board.enemy`, `board.food`, `board.walls`,
+`board.trail` and `extras`. There is no `board.head` input: the head is already the brightest
+cell of `board.self`, and a second plane for it taught nothing that plane did not already say.
+It was removed from the contract, not just the palette, so no graph can be built that needs it.
+
+Every palette entry can be dragged, inputs included. An input drag carries which input it is in
+`config.input`, since one kind covers six nodes, and its ghost is the input's own block rather
+than a generic one.
+
 A publish request survives a restart. `publish_requested` rides in the version's metrics and
 used to be honoured only by the worker pass that compiled it, so a deploy landing in the gap
 left a model compiled, unpromoted and stuck on "Queued. Compiling and benchmarking…" (model 26,

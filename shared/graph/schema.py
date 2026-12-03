@@ -20,9 +20,8 @@ from shared.extras import DEFAULT_EXTRAS, EXTRAS_FIELDS, LEGACY_EXTRAS, order_fi
 BOARD_SELF = "board.self"
 BOARD_ENEMY = "board.enemy"
 BOARD_FOOD = "board.food"
-# One-hot planes that exist because the model could not otherwise see the thing they mark.
-# They carry no instruction: a model is free to ignore them and die.
-BOARD_HEAD = "board.head"
+# A one-hot plane, because the model could not otherwise see the thing it marks. Information
+# only: a model is free to ignore it and die.
 BOARD_WALLS = "board.walls"
 # Where my own body has been, fading with age. The body plane shows where the snake is, so a
 # snake that has been circling for ten ticks and one that has just arrived look the same;
@@ -36,7 +35,6 @@ INPUT_NODES: tuple[str, ...] = (
     BOARD_SELF,
     BOARD_ENEMY,
     BOARD_FOOD,
-    BOARD_HEAD,
     BOARD_WALLS,
     BOARD_TRAIL,
     EXTRAS,
@@ -45,7 +43,6 @@ BOARD_INPUTS: tuple[str, ...] = (
     BOARD_SELF,
     BOARD_ENEMY,
     BOARD_FOOD,
-    BOARD_HEAD,
     BOARD_WALLS,
     BOARD_TRAIL,
 )

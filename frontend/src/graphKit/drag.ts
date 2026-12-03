@@ -48,8 +48,15 @@ export function usePaletteDrag() {
     event.dataTransfer.effectAllowed = "copy";
 
     /* The ghost is the node's own markup, already rendered offscreen by the palette. If it
-       is missing, the browser's default image is used and nothing breaks. */
-    const ghost = document.querySelector(`[${GHOST_ATTR}="${payload.kind}"]`);
+       is missing, the browser's default image is used and nothing breaks.
+
+       An input drag carries which input it is in `config.input`, because "input" alone names
+       six different nodes and the ghost has to be the one under the pointer. */
+    const ghostKey =
+      payload.kind === "input"
+        ? `input:${String((payload.config as { input?: string } | undefined)?.input ?? "")}`
+        : payload.kind;
+    const ghost = document.querySelector(`[${GHOST_ATTR}="${ghostKey}"]`);
     if (ghost instanceof HTMLElement) {
       const inner = (ghost.firstElementChild as HTMLElement | null) ?? ghost;
       /* Match the canvas zoom, and lay the element out at its scaled size before measuring:

@@ -42,7 +42,6 @@ export const INPUT_NAMES = [
   "board.self",
   "board.enemy",
   "board.food",
-  "board.head",
   "board.walls",
   "board.trail",
   "extras",

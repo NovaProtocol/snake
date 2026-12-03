@@ -169,7 +169,6 @@ def _feeds(session, arena, index: int = 0) -> dict[str, np.ndarray]:
                 "self": "board.self",
                 "enemy": "board.enemy",
                 "food": "board.food",
-                "head": "board.head",
                 "walls": "board.walls",
                 "trail": "board.trail",
             }[name]

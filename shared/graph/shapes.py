@@ -16,7 +16,6 @@ from shared.extras import UnknownField, order_fields
 from shared.graph.schema import (
     BOARD_ENEMY,
     BOARD_FOOD,
-    BOARD_HEAD,
     BOARD_SELF,
     BOARD_TRAIL,
     BOARD_WALLS,
@@ -55,7 +54,6 @@ def input_shapes(width: int, height: int) -> dict[str, Shape]:
         BOARD_SELF: Shape((1, height, width)),
         BOARD_ENEMY: Shape((1, height, width)),
         BOARD_FOOD: Shape((1, height, width)),
-        BOARD_HEAD: Shape((1, height, width)),
         BOARD_WALLS: Shape((1, height, width)),
         BOARD_TRAIL: Shape((1, height, width)),
         EXTRAS: Shape((10,)),

@@ -77,7 +77,6 @@ const INPUT_LABELS: Record<string, string> = {
   "board.self": "Your snake",
   "board.enemy": "Opponent",
   "board.food": "Food",
-  "board.head": "Your head",
   "board.walls": "Walls",
   "board.trail": "Your trail",
   extras: "Extras",
@@ -430,7 +429,17 @@ function Builder() {
     defaults?: Record<string, number | string>,
     at?: { x: number; y: number },
   ) {
-    const id = `${kind}-${Math.random().toString(36).slice(2, 7)}`;
+    /* An input arrives with the input it is in `config.input`: the palette drags them like any
+       other block, and one kind has to cover six nodes. The id is derived from the input so a
+       second drop of the same one replaces nothing and adds nothing. */
+    const inputName = kind === "input" ? String(defaults?.input ?? "") : "";
+    if (kind === "input" && !inputName) return;
+    const id = inputName ? inputName.replace(/\./g, "-") : `${kind}-${Math.random().toString(36).slice(2, 7)}`;
+    if (inputName && nodes.some((node) => node.id === id)) return;
+    const config: Record<string, ConfigValue> = {};
+    if (kind === "input" && inputName !== "extras") {
+      // Board inputs carry no configuration; extras carries its field list in `data`.
+    }
     const position = at ?? { x: 260, y: 80 + nodes.length * 30 };
     const next = [
       ...nodes,
@@ -438,7 +447,9 @@ function Builder() {
         id,
         type: "snake",
         position,
-        data: { kind, config: defaults ?? {} } satisfies NodeData,
+        data: inputName
+          ? ({ kind: "input", input: inputName, config } satisfies NodeData)
+          : ({ kind, config: (defaults ?? {}) as Record<string, ConfigValue> } satisfies NodeData),
       } as Node,
     ];
     canvas.history.commit(nodes, edges);
@@ -558,6 +569,11 @@ function Builder() {
             <GraphNodeBody
               node={{ kind: item.kind, config: asConfig(item.defaults) }}
             />
+          </GhostNode>
+        ))}
+        {Object.keys(INPUT_LABELS).map((input) => (
+          <GhostNode key={`input:${input}`} kind={`input:${input}`}>
+            <GraphNodeBody node={{ kind: "input", input, config: {} }} />
           </GhostNode>
         ))}
       </div>
@@ -810,21 +826,19 @@ function Builder() {
             Inputs
           </div>
           {Object.entries(INPUT_LABELS).map(([input, label]) => (
+            /* Draggable as well as clickable. Inputs were the only palette entries that could
+               not be dragged, which read as "this block is different" when it is not: it lands
+               on the canvas the same way and can be placed where the wiring will go. */
             <button
               key={input}
-              onClick={() => {
-                const nodeId = input.replace(/\./g, "-");
-                if (nodes.some((node) => node.id === nodeId)) return;
-                setNodes((current) => [
-                  ...current,
-                  {
-                    id: nodeId,
-                    type: "snake",
-                    position: { x: 20, y: 60 + current.length * 60 },
-                    data: { kind: "input", input, config: {} } satisfies NodeData,
-                  },
-                ]);
-              }}
+              draggable
+              onDragStart={(event) =>
+                start(event, { kind: "input", config: { input } })
+              }
+              onDragEnd={palette.end}
+              style={{ cursor: "grab" }}
+              title="Drag onto the canvas, or click to add it"
+              onClick={() => addNode("input", { input })}
             >
               {label}
             </button>

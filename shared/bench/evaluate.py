@@ -61,7 +61,6 @@ def _onnx_name(name: str) -> str:
         "board.self": "self",
         "board.enemy": "enemy",
         "board.food": "food",
-        "board.head": "head",
         "board.walls": "walls",
         "board.trail": "trail",
         "extras": "extras",

@@ -201,7 +201,6 @@ def _plays(client: Client, model_id: int, spec: dict) -> None:
                 "self": "board.self",
                 "enemy": "board.enemy",
                 "food": "board.food",
-                "head": "board.head",
                 "walls": "board.walls",
                 "trail": "board.trail",
             }[item.name]
