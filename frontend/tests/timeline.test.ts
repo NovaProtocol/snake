@@ -83,20 +83,27 @@ test("sampling stays bounded, ordered and complete however long the game runs", 
 
   const ticks = timeline.frames.map((frame) => frame.ticks);
   assert.ok(ticks.length <= 17, `${ticks.length} frames for a cap of 16`);
+  // The opening keeps every tick; the rest is sampled. Both matter: a viewer watches the first
+  // decisions closely, and the old buffer spent its whole budget here and then stopped moving.
+  assert.deepEqual(ticks.slice(0, 9), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
   assert.deepEqual([...ticks].sort((a, b) => a - b), ticks, "frames must be in tick order");
   assert.equal(new Set(ticks).size, ticks.length, "no duplicated tick");
   assert.equal(ticks.at(-1), arena.ticks, "the last frame is the last tick played");
   assert.ok(arena.ticks > 16, "the run must outlast the cap for this to mean anything");
 
-  // Uniform spacing, except the final stretch: `finish` appends the end of the run wherever it
-  // lands. A stride that creeps up instead would widen every gap in the tail, which is the
-  // failure this replaces.
-  const gaps = ticks.slice(1).map((value, index) => value - ticks[index]);
-  const body = gaps.slice(0, -1);
-  const widest = Math.max(...body);
-  assert.ok(
-    body.every((gap) => gap === widest),
-    `uneven sampling: ${gaps.slice(0, 12).join(",")}`,
+  /* Two strides, both uniform: every tick for the opening, then one width for the rest of the
+     game. The final frame is appended at the moment the run ended, so it is off the sample grid
+     by design - that is what stops a death from being skipped, and a stride that creeps up
+     instead of halving would widen gaps all through the tail. */
+  const openTicks = 8;
+  assert.deepEqual(
+    ticks.filter((value) => value < openTicks),
+    [0, 1, 2, 3, 4, 5, 6, 7],
   );
-  assert.ok(gaps.at(-1)! >= 1 && gaps.at(-1)! <= widest, "the tail is one frame, not a hole");
+  const sampled = ticks.filter((value) => value >= openTicks).slice(0, -1);
+  const gaps = sampled.slice(1).map((value, index) => value - sampled[index]);
+  const uneven = gaps.filter((gap) => gap !== gaps[0]);
+  assert.equal(uneven.length, 0, `uneven tail: ${gaps.join(",")}`);
+  const tail = ticks.at(-1)! - sampled.at(-1)!;
+  assert.ok(tail >= 1 && tail <= gaps[0], `final frame ${tail} ticks after the last sample`);
 });

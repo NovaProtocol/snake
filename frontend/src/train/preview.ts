@@ -100,7 +100,7 @@ async function playOne(
     height,
     seed,
     maxTicks = 2000,
-    keep = 400,
+    keep = 600,
     decayEvery = 50,
   } = options;
   const arena = rival

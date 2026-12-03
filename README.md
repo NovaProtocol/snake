@@ -333,18 +333,21 @@ The **inference preview** plays nine episodes from the compiled private state, a
 food position on each, and can auto-refresh every 20 seconds while the page is visible - a run
 writes a new artifact every batch, so a preview left open goes stale within minutes.
 
-Three rules make it readable, all in `frontend/src/train/timeline.ts`:
+Four rules make it readable, all in `frontend/src/train/timeline.ts`:
 
-- **each board says why it stopped, and when** (`dead · 469`), because holding a last frame
-  with no explanation is indistinguishable from a snake that lost interest, and a board that
-  freezes mid-board reads as an impossible death unless its own end tick is beside it;
+- **the timeline covers the whole episode.** It used to hold 400 frames and then grow its stride
+  by one per tick, so a 2,000-tick game ended at frame 401 and the label - a frame index - read
+  "tick 402". That is where the boards appeared to stop. The buffer now keeps a 200-frame opening
+  at every tick and samples the rest with a stride that doubles when its budget fills, so the
+  last tick of the game is always in the timeline;
+- **each board says why it stopped, and when** (`dead · 469`), because holding a last frame with
+  no explanation is indistinguishable from a snake that lost interest, and a board that freezes
+  mid-board reads as an impossible death unless its own end tick is beside it;
 - **the outcome is the engine's own fact.** The engine writes `dead: wall`, so counting
   `result === "dead"` counted nothing and nine deaths read as `died 0 of 9` while the boards
   were red. The count now comes from the snake's `alive` flag, the same one the border uses;
-- **the frame a run ends on is always kept.** Sampling skips ticks; when the skipped one was
-  the death, the board froze on a live snake with no border. `finish()` appends the end of the
-  run, and the buffer halves instead of growing its stride, so a long game is sampled evenly
-  rather than covered by a handful of frames in the last thousand ticks.
+- **the frame a run ends on is always kept.** Sampling skips ticks; when the skipped one was the
+  death, the board froze on a live snake with no border. `finish()` appends the end of the run.
 
 ### Why the browser no longer trains
 

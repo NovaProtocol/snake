@@ -67,39 +67,60 @@ export interface Timeline {
 }
 
 /**
- * A buffer that holds at most `keep` frames, sampled evenly over the whole episode.
+ * A buffer of at most `keep` frames that covers the whole episode.
  *
- * When it fills it keeps every other frame and starts sampling half as often, so each doubling
- * costs one loss of resolution and the spacing stays uniform afterwards. The alternative, a
- * stride that creeps up by one per tick, thins the timeline most exactly where a long game
- * becomes interesting.
+ * Two budgets, because the two ends of a game are not equally interesting at equal cost.
+ * The opening keeps every tick: a policy's first decisions are what a viewer watches. The
+ * rest of the episode is sampled, and when its half fills it drops every other frame and
+ * halves the rate, so the spacing stays uniform and the whole game fits.
+ *
+ * The old version spent the entire budget on the first 400 ticks and then grew its stride by
+ * one per tick, which covered the remaining 1,600 ticks with a handful of frames. The
+ * scrubber's maximum was ~401, the label said "tick 402", and the game genuinely stopped
+ * there: it was a frame index, not a tick.
  */
 export function createTimeline(
   keep = 400,
   snapshot: (arena: ArenaState) => ArenaState,
+  openTicks = Math.floor(keep / 2),
 ): Timeline {
-  const frames: PreviewFrame[] = [];
+  const opening: PreviewFrame[] = [];
+  const rest: PreviewFrame[] = [];
+  const restBudget = Math.max(1, keep - openTicks);
   let stride = 1;
 
   const record = (arena: ArenaState): void => {
-    if (frames.length >= keep) {
+    if (arena.ticks < openTicks) {
+      opening.push({ arena: snapshot(arena), ticks: arena.ticks });
+      return;
+    }
+    if (rest.length >= restBudget) {
       const kept: PreviewFrame[] = [];
-      for (let index = 0; index < frames.length; index += 2) kept.push(frames[index]);
-      frames.length = 0;
-      frames.push(...kept);
+      for (let index = 0; index < rest.length; index += 2) kept.push(rest[index]);
+      rest.length = 0;
+      rest.push(...kept);
       stride *= 2;
     }
-    if (arena.ticks % stride === 0) {
-      frames.push({ arena: snapshot(arena), ticks: arena.ticks });
+    // Phase-locked to the start of the tail, not to zero. Anchoring on `ticks % stride` drifts
+    // one partial gap every time the buffer halves, which showed up as gaps of 152, 160, 128 in
+    // a run that should have been evenly spaced.
+    if ((arena.ticks - openTicks) % stride === 0) {
+      rest.push({ arena: snapshot(arena), ticks: arena.ticks });
     }
   };
 
   const finish = (arena: ArenaState): void => {
-    const last = frames.at(-1);
+    const last = rest.at(-1) ?? opening.at(-1);
     if (!last || last.ticks !== arena.ticks) {
-      frames.push({ arena: snapshot(arena), ticks: arena.ticks });
+      rest.push({ arena: snapshot(arena), ticks: arena.ticks });
     }
   };
 
-  return { frames, record, finish };
+  return {
+    get frames() {
+      return opening.concat(rest);
+    },
+    record,
+    finish,
+  };
 }
