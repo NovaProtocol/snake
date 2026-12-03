@@ -427,6 +427,13 @@ cd frontend && npm test     # TS↔Python engine parity
 cd frontend && npm run build
 ```
 
+A publish request survives a restart. `publish_requested` rides in the version's metrics and
+used to be honoured only by the worker pass that compiled it, so a deploy landing in the gap
+left a model compiled, unpromoted and stuck on "Queued. Compiling and benchmarking…" (model 26,
+`promoted_at: null`, flag still set). The compile claim now also looks at `ready` versions with
+the flag, publishes what is there instead of recompiling, and records `publish_error` on the row
+if it cannot.
+
 The rate is not a second controller's business. `apply_rollback` used to halve it under PPO,
 which steers its own rate by KL; three live runs stalled with KL at 0 to 2e-5 for a dozen
 batches and the length flat at 3.2 (jobs 140, 142, 144). Rollback now restores the weights and

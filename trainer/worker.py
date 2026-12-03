@@ -339,6 +339,29 @@ async def claim_compile(stop: asyncio.Event) -> bool:
                 .order_by(ModelVersion.id)
             )
         ).scalars().first()
+
+        # A publish that was interrupted between its compile and its promote. The request rides
+        # in `metrics`, so it cannot be filtered in SQL; the flag is tested in Python over the
+        # recent ready rows. Without this the request is orphaned for good: the version is
+        # already `ready`, so nothing puts it back in this query, and the page waits on
+        # "Queued. Compiling and benchmarking…" with `publish_requested` still set.
+        orphaned = None
+        if version is None:
+            ready = (
+                await db.execute(
+                    select(ModelVersion)
+                    .where(
+                        ModelVersion.kind == "training",
+                        ModelVersion.status == "ready",
+                    )
+                    .order_by(ModelVersion.id.desc())
+                    .limit(50)
+                )
+            ).scalars().all()
+            orphaned = next(
+                (row for row in ready if (row.metrics or {}).get("publish_requested")), None
+            )
+            version = orphaned
         if version is None:
             return False
         model = await db.get(Model, version.model_id)
@@ -346,8 +369,13 @@ async def claim_compile(stop: asyncio.Event) -> bool:
             return False
         requested = bool((version.metrics or {}).get("publish_requested"))
         try:
-            await compile_training_version(db, model)
-            log.info("compiled model %s", model.id)
+            if orphaned is not None:
+                # Already compiled; recompiling would throw away the artifact the request was
+                # made against. Publish what is there and clear the flag in the `finally`.
+                log.info("completing an interrupted publish of model %s", model.id)
+            else:
+                await compile_training_version(db, model)
+                log.info("compiled model %s", model.id)
         except Exception as exc:  # noqa: BLE001 - a bad graph must not kill the worker
             log.warning("compile failed for model %s: %s", model.id, exc)
             return True
