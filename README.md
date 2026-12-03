@@ -333,6 +333,18 @@ The **inference preview** plays nine episodes from the compiled private state, a
 food position on each, and can auto-refresh every 20 seconds while the page is visible - a run
 writes a new artifact every batch, so a preview left open goes stale within minutes.
 
+Three rules make it readable, all in `frontend/src/train/timeline.ts`:
+
+- **each board says why it stopped** (`dead`, `full`, `cap`, `wins`), because holding a last
+  frame with no explanation is indistinguishable from a snake that lost interest;
+- **the outcome is the engine's own fact.** The engine writes `dead: wall`, so counting
+  `result === "dead"` counted nothing and nine deaths read as `died 0 of 9` while the boards
+  were red. The count now comes from the snake's `alive` flag, the same one the border uses;
+- **the frame a run ends on is always kept.** Sampling skips ticks; when the skipped one was
+  the death, the board froze on a live snake with no border. `finish()` appends the end of the
+  run, and the buffer halves instead of growing its stride, so a long game is sampled evenly
+  rather than covered by a handful of frames in the last thousand ticks.
+
 ### Why the browser no longer trains
 
 It did, on jax-js, writing the same weights the server wrote. It was removed for three

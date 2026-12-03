@@ -5,27 +5,16 @@
    thing it does not do is learn: no gradient, no optimizer, no writes.
 
    Frames are kept rather than streamed, because the point is to scrub back and forth. A cap
-   keeps a long episode from holding thousands of copied boards: past it, later frames replace
-   earlier ones at a widening interval, which shortens the tail of the timeline instead of
-   dropping the start. */
+   keeps a long episode from holding thousands of copied boards; `createTimeline` does the
+   sampling and always keeps the frame the run ended on. */
 
-import type { ArenaState } from "../game/engine";
+import type { ArenaState } from "../game/engine.ts";
 import { decideOnnx, type OnnxModel } from "./onnx";
-import { createSolo, createVersus } from "../game/spawn";
-import { resolveTick, OUTPUT_ORDER } from "../game/engine";
+import { createSolo, createVersus } from "../game/spawn.ts";
+import { resolveTick, OUTPUT_ORDER } from "../game/engine.ts";
+import { createTimeline, endReason, type PreviewResult } from "./timeline.ts";
 
-export interface PreviewFrame {
-  arena: ArenaState;
-  ticks: number;
-}
-
-export interface PreviewResult {
-  frames: PreviewFrame[];
-  length: number;
-  food: number;
-  ticks: number;
-  result: string;
-}
+export type { EndReason, PreviewFrame, PreviewResult } from "./timeline.ts";
 
 /** Copy deep enough to survive the arena moving on. */
 function snapshot(arena: ArenaState): ArenaState {
@@ -118,8 +107,8 @@ async function playOne(
     ? createVersus(width, height, seed, decayEvery, maxTicks)
     : createSolo(width, height, seed, maxTicks);
 
-  const frames: PreviewFrame[] = [{ arena: snapshot(arena), ticks: arena.ticks }];
-  let stride = 1;
+  const timeline = createTimeline(keep, snapshot);
+  timeline.record(arena);
 
   while (!arena.done && arena.ticks < maxTicks) {
     // Both snakes act on the same tick, which is what the arena does; a versus preview that
@@ -130,21 +119,24 @@ async function playOne(
       : [await decideOnnx(model, arena, 0)];
     resolveTick(arena, directions);
 
-    /* Keep every frame until the cap, then every other, then every third. The early frames
-       are the ones that show the opening; losing them to a long tail would be the wrong
-       end to shorten. */
-    if (frames.length >= keep) stride += 1;
-    if (arena.ticks % stride === 0) {
-      frames.push({ arena: snapshot(arena), ticks: arena.ticks });
-    }
+    timeline.record(arena);
   }
 
+  /* The arena is finished now, and the frame that says so may have been skipped by the
+     sampling. Without this the board holds its last pre-death frame: a live-looking snake,
+     no red border, no reason given for stopping. */
+  timeline.finish(arena);
+
+  const alive = arena.snakes[0]?.alive ?? false;
+  const result = arena.result ?? (arena.done ? "ended" : "step cap");
+
   return {
-    frames,
+    frames: timeline.frames,
     length: arena.snakes[0]?.cells.length ?? 0,
     food: arena.snakes[0]?.foodEaten ?? 0,
     ticks: arena.ticks,
-    result: arena.result ?? (arena.done ? "ended" : "step cap"),
+    result,
+    endReason: endReason(result, alive),
   };
 }
 

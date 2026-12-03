@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Board } from "./Board";
 import type { PreviewResult } from "../train/preview";
+import { endLabel } from "../train/timeline";
 
 export function InferencePreview({
   runs,
@@ -73,9 +74,22 @@ export function InferencePreview({
 
   useEffect(() => stop, [stop]);
 
-  const died = runs?.filter((run) => run.result === "ended" || run.result === "dead").length ?? 0;
+  /* Counted from the outcome the engine gave each run, not from an equality test on its result
+     string. The engine writes `dead: wall`, so the old `result === "dead"` matched nothing and
+     nine deaths read as `died 0 of 9` while the boards were red. */
+  const tally = (reason: string) => runs?.filter((run) => run.endReason === reason).length ?? 0;
+  const died = tally("dead");
+  const capped = tally("cap");
   const meanLength = runs?.length
     ? runs.reduce((total, run) => total + run.length, 0) / runs.length
+    : 0;
+
+  /* The furthest board at the scrubber's position. Frames are sampled, so a frame index is not
+     a tick and labelling it "tick" was wrong: past the first cap every index covers several. */
+  const furthestTick = runs?.length
+    ? Math.max(
+        ...runs.map((run) => run.frames[Math.min(tick, run.frames.length - 1)]?.ticks ?? 0),
+      )
     : 0;
 
   const boards = runs?.length ? (
@@ -93,6 +107,7 @@ export function InferencePreview({
               const frame = run.frames[Math.min(tick, run.frames.length - 1)];
               const snake = (frame?.arena as { snakes?: Array<{ alive: boolean }> } | undefined)
                 ?.snakes?.[0];
+              const label = endLabel(run.endReason);
               return (
                 <div
                   key={index}
@@ -104,6 +119,20 @@ export function InferencePreview({
                   {frame ? (
                     <Board arena={frame.arena as never} size={size} label={`run ${index + 1}`} />
                   ) : null}
+                  {/* Why this board stopped, for the boards that did. Holding a last frame with
+                      no explanation is what made a dead run look like a snake that lost interest. */}
+                  <div
+                    className="muted"
+                    style={{
+                      fontSize: "0.6rem",
+                      lineHeight: "0.9rem",
+                      height: "0.9rem",
+                      textAlign: "center",
+                      color: run.endReason === "dead" ? "var(--danger)" : undefined,
+                    }}
+                  >
+                    {label}
+                  </div>
                 </div>
               );
             })}
@@ -122,10 +151,11 @@ export function InferencePreview({
           />
 
           <div className="row row--between" style={{ fontSize: "0.7rem" }}>
-            <span className="muted">tick {Math.min(tick, longest)}</span>
+            <span className="muted">tick {furthestTick}</span>
             <span className="muted">
               mean length <strong>{meanLength.toFixed(1)}</strong> · died{" "}
               <strong>{died}</strong> of {runs.length}
+              {capped > 0 ? <> · hit the cap <strong>{capped}</strong></> : null}
             </span>
           </div>
         </>
