@@ -335,8 +335,9 @@ writes a new artifact every batch, so a preview left open goes stale within minu
 
 Three rules make it readable, all in `frontend/src/train/timeline.ts`:
 
-- **each board says why it stopped** (`dead`, `full`, `cap`, `wins`), because holding a last
-  frame with no explanation is indistinguishable from a snake that lost interest;
+- **each board says why it stopped, and when** (`dead · 469`), because holding a last frame
+  with no explanation is indistinguishable from a snake that lost interest, and a board that
+  freezes mid-board reads as an impossible death unless its own end tick is beside it;
 - **the outcome is the engine's own fact.** The engine writes `dead: wall`, so counting
   `result === "dead"` counted nothing and nine deaths read as `died 0 of 9` while the boards
   were red. The count now comes from the snake's `alive` flag, the same one the border uses;

@@ -107,7 +107,12 @@ export function InferencePreview({
               const frame = run.frames[Math.min(tick, run.frames.length - 1)];
               const snake = (frame?.arena as { snakes?: Array<{ alive: boolean }> } | undefined)
                 ?.snakes?.[0];
-              const label = endLabel(run.endReason);
+              /* The run's own last tick, beside its outcome. A board holds its final frame for
+                 the rest of the scrub, and without its own tick that reads as frozen mid-game
+                 rather than finished: "it stopped there, that cannot be a death". */
+              const label = [endLabel(run.endReason), `t${run.ticks}`]
+                .filter(Boolean)
+                .join(" · ");
               return (
                 <div
                   key={index}
