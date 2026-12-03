@@ -29,6 +29,7 @@ from shared.engine.arena import Arena
 from shared.engine.rules import resolve_tick
 from shared.engine.observe import build_inputs
 from shared.engine.spawn import create_solo, create_versus
+from trainer.logits import bounded
 from trainer.program import ProgramRunner
 from trainer.to_torch import GraphModule
 from trainer.value import Critic, state_features
@@ -667,12 +668,7 @@ class BatchedTrainer:
 
     def _bounded_logits(self, logits: torch.Tensor) -> torch.Tensor:
         """Scale the row's logit range down to `LOGIT_RANGE`, keeping the gradient."""
-        if self.LOGIT_RANGE <= 0 or logits.numel() == 0:
-            return logits
-        centred = logits - logits.max(dim=1, keepdim=True).values
-        span = centred.max(dim=1, keepdim=True).values - centred.min(dim=1, keepdim=True).values
-        scale = torch.clamp(self.LOGIT_RANGE / span.clamp(min=1e-6), max=1.0)
-        return centred * scale
+        return bounded(logits, self.LOGIT_RANGE)
 
     def _learn_tick(
         self,

@@ -14,6 +14,8 @@ import torch
 
 from shared.extras import DEFAULT_EXTRAS
 from trainer.batched import BatchedTrainer
+from trainer.logits import bounded
+from trainer.ppo import PPOTrainer
 from trainer.to_torch import build
 
 PROGRAM = {
@@ -155,3 +157,36 @@ def test_a_frozen_module_is_still_learnable():
         for name, tensor in made.module.named_parameters()
     )
     assert moved > 0.0, "a batch from a saturated policy moved no weights"
+
+
+def test_ppo_scores_are_bounded_too():
+    """Job 140's control arm saturated: entropy 0.178 with the weights still moving."""
+    module, _, _ = build(json.loads(json.dumps(DEFINITION)), 8, 8)
+    made = PPOTrainer(module, program=PROGRAM, width=8, height=8, batch=8, seed=3)
+    made.reset()
+
+    weights = dict(module.named_parameters())
+    with torch.no_grad():
+        for parameter in module.parameters():
+            parameter.zero_()
+        weights["ops.out.weight"][0, 0] = 80.0
+        weights["ops.hidden.bias"].fill_(1.0)
+
+    observations = [made._observe_arena(made.arenas[0])]
+    with torch.no_grad():
+        raw = made.module(*made._stack(observations))
+        scores = made._policy(observations)
+    assert float(raw.max() - raw.min()) > 40.0, "the fixture did not saturate"
+    assert float(scores.max() - scores.min()) <= PPOTrainer.LOGIT_RANGE + 1e-4
+    probabilities = torch.softmax(scores, 1)
+    entropy = float(-(probabilities * torch.log_softmax(scores, 1)).sum())
+    assert entropy > 0.1, f"PPO hands the optimiser a dead softmax: entropy {entropy:.4f}"
+
+
+def test_the_helper_keeps_a_gradient_at_the_limit():
+    logits = torch.tensor([[80.0, -80.0, 0.0, 0.0]], requires_grad=True)
+    out = bounded(logits)
+    entropy = -(torch.softmax(out, 1) * torch.log_softmax(out, 1)).sum()
+    entropy.backward()
+    assert torch.isfinite(logits.grad).all()
+    assert float(logits.grad.abs().sum()) > 0.0

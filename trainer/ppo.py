@@ -43,6 +43,7 @@ from shared.engine.observe import build_inputs
 from shared.engine.rules import resolve_tick
 from shared.engine.spawn import create_solo, create_versus
 from trainer.batched import BatchStats
+from trainer.logits import bounded
 from trainer.program import ProgramRunner
 from trainer.replay import reverse_index
 from trainer.to_torch import GraphModule
@@ -129,6 +130,7 @@ class PPOTrainer:
     # ceiling is the one this project measured elsewhere - 3e-3 destroyed a policy outright.
     RATE_UP = 1.02
     MIN_RATE = 1e-5
+    LOGIT_RANGE = 4.0
     MAX_RATE = 1e-3
     DEFAULT_LEARNING_RATE = 3e-4
     MAX_GRAD_NORM = 0.5
@@ -320,7 +322,13 @@ class PPOTrainer:
         ]
 
     def _policy(self, observations: list[list[np.ndarray]]) -> torch.Tensor:
-        return self.module(*self._stack(observations))
+        """Scores for one batch of positions, kept inside the range the softmax can learn in.
+
+        Job 140's control arm died at six ticks a life with the entropy at 0.178: the scores had
+        been pushed far enough apart that the update could not express a preference any more.
+        The same bound the legacy learner uses applies here, for the same reason.
+        """
+        return bounded(self.module(*self._stack(observations)), self.LOGIT_RANGE)
 
     def _values(self, observations: list[list[np.ndarray]]) -> torch.Tensor:
         planes, extras = self._split(observations)

@@ -427,6 +427,26 @@ cd frontend && npm test     # TS↔Python engine parity
 cd frontend && npm run build
 ```
 
+Both learners bound their logits to a `LOGIT_RANGE` of 4.0 with a differentiable scale
+(`trainer/logits.py`). At a range of 88 the softmax is one-hot and every gradient through it
+is zero; a bound keeps the escape route open while still allowing a 0.98 preference. The
+served ONNX is not clamped - the argmax is the same, so play is unchanged.
+
+Measured with the bound in place, `ppo`, conv graph, 40 batches of 256, 20x20:
+
+| reward | length | food per life |
+|---|---|---|
+| `food +10, death -5, -0.01 a tick` | 3.04 | 0.04 |
+| the same plus `0.25 x (distance last tick - distance now)` | **13.04** | **10.04** |
+
+That is the difference between a task that cannot be learned in a session and one that can.
+Food at 20x20 arrives 0.13 times a life under a near-random policy, so a reward with no
+distance term gives the optimiser almost nothing to improve; paying for the *change* in path
+distance is dense, and unlike paying for distance itself it cannot be gamed by camping - the
+potential form is policy-invariant. The reward editor can build it: a `path` block with the
+`distance` port, a `history` read at `nthTick` 1 for the previous position, `subtract`, then
+`multiply` by the weight and add it to the rest.
+
 A policy must not be able to freeze itself. Model 26 answered one move to sixty different
 boards: its four scores were 88 apart, which is a hard argmax, so every gradient through the
 softmax - the policy term and the entropy bonus alike - was zero. The entropy weight was
