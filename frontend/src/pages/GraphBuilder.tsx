@@ -352,7 +352,18 @@ function Builder() {
   /* The definition drives two things that must agree: the cost readout and the per-node
      issue list. Building it once per render keeps them consistent and saves a pass. */
   const currentDefinition = useMemo(() => toDefinition(nodes, edges), [nodes, edges]);
-  const nodeIssues = useMemo(() => issuesByNode(graphIssues(currentDefinition)), [currentDefinition]);
+  const nodeIssues = useMemo(
+    () =>
+      issuesByNode(
+        graphIssues(
+          currentDefinition,
+          Object.fromEntries(
+            nodes.map((node) => [node.id, (node.data as unknown as NodeData).shape ?? ""]),
+          ),
+        ),
+      ),
+    [currentDefinition, nodes],
+  );
   liveIssues = nodeIssues;
 
   /* Releasing a dragged node outside the canvas puts it back where it started. */
@@ -420,8 +431,35 @@ function Builder() {
       // No structural rules here: any output may feed any input. Shape problems are
       // reported as a badge on the node, never as a refused edit.
       setEdges((current) => addEdge({ ...connection, id: crypto.randomUUID() }, current));
+
+      /* A Concatenate defaults to the axis its inputs imply. Stacking boards is axis 0 and
+         joining vectors is -1, and picking the wrong one is the mistake that builds a valid
+         graph that plays badly: boards glued at the seam look like an image and are not one.
+         Only an untouched default is replaced, so a deliberate choice survives new wires. */
+      const target = nodes.find((node) => node.id === connection.target);
+      if (!target) return;
+      const data = target.data as unknown as NodeData;
+      if (data.kind !== "concat" || Number(data.config.axis ?? -1) !== -1) return;
+      const sourceShape = (nodes.find((node) => node.id === connection.source)?.data as
+        | unknown as NodeData
+        | undefined)?.shape;
+      const rank = sourceShape ? sourceShape.split("×").length : 0;
+      if (rank < 3) return;
+      setNodes((current) =>
+        current.map((node) =>
+          node.id === target.id
+            ? {
+                ...node,
+                data: {
+                  ...node.data,
+                  config: { ...((node.data as unknown as NodeData).config ?? {}), axis: 0 },
+                },
+              }
+            : node,
+        ),
+      );
     },
-    [setEdges],
+    [nodes, setEdges, setNodes],
   );
 
   function addNode(
@@ -921,8 +959,26 @@ function Builder() {
                 </div>
               )}
 
+              {/* Concatenate is a choice between four pictures, not a tensor axis. The axis is
+                  still what the graph stores; a dropdown is what a reader can pick. */}
+              {selectedData.kind === "concat" && (
+                <label className="field" style={{ marginBottom: "0.5rem" }}>
+                  Mode
+                  <select
+                    value={String(selectedData.config.axis ?? -1)}
+                    onChange={(event) => patchConfig("axis", Number(event.target.value))}
+                  >
+                    <option value="0">Stack board layers (axis 0)</option>
+                    <option value="-1">Join flat lists (axis -1)</option>
+                    <option value="2">Stitch side by side (axis 2, advanced)</option>
+                    <option value="1">Stitch top to bottom (axis 1, advanced)</option>
+                  </select>
+                </label>
+              )}
+
               {Object.entries(selectedData.config ?? {})
                 .filter(([, value]) => !Array.isArray(value))
+                .filter(([key]) => !(selectedData.kind === "concat" && key === "axis"))
                 .map(([key, value]) => (
                   <label className="field" key={key} style={{ marginBottom: "0.5rem" }}>
                     {key}

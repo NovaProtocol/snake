@@ -448,6 +448,18 @@ replaced `escape_bytes_prefixed` with the string `"DO NOT IMPORT THIS!!!"` and a
 calls it, so every bytes parameter raised `TypeError: 'str' object is not callable` in the driver
 and a publish died inside `publish_copy` after a successful compile. Pin the pair, not just one.
 
+A graph is refused for what it would cost, not for how many weights it has. There is no
+parameter cap: weights are four floats each in training, so the owner's 2.14M-parameter graph is
+34 MB and ~3 minutes a batch, while the memory estimate (`shared/graph/cost.py`, mirrored in
+`frontend/src/train/graphCost.ts`) refuses anything that would take the worker down and the
+MAC estimate refuses anything that would hold the queue for hours.
+
+The editor reports what the shape pass would refuse while the wire is being drawn: a 2D grid
+into Dense says to add a Flatten block, a grid joined as a flat list says to switch the
+Concatenate mode to Stack board layers, and two learned layers with no activation between them
+are called out as one layer. Concatenate's axis is a mode dropdown, and a fresh Concatenate
+defaults to the axis its first input implies.
+
 The graph's inputs are `board.self`, `board.enemy`, `board.food`, `board.walls`,
 `board.trail` and `extras`. There is no `board.head` input: the head is already the brightest
 cell of `board.self`, and a second plane for it taught nothing that plane did not already say.

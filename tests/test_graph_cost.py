@@ -17,7 +17,6 @@ import pytest
 from shared.graph.cost import (
     MAX_MACS,
     MAX_NODES,
-    MAX_PARAMETERS,
     TRAINING_MEMORY_LIMIT_MB,
     GraphTooExpensive,
     check_graph,
@@ -38,7 +37,6 @@ def test_every_preset_is_cheap_enough_to_save():
     """The built-in presets must pass their own guard, or the product is unusable."""
     for name, preset in PRESETS.items():
         cost = check_graph(preset, 20, 20)
-        assert cost.params < MAX_PARAMETERS, name
         assert cost.macs < MAX_MACS, name
         assert cost.memory_mb < TRAINING_MEMORY_LIMIT_MB, name
 
@@ -62,23 +60,34 @@ def test_the_estimate_matches_the_parameters_actually_built():
 
 
 def test_a_huge_dense_layer_is_refused():
+    """Not for its parameter count: for the time and memory a batch would cost."""
     with pytest.raises(GraphTooExpensive) as caught:
         check_graph(_hostile_units(500_000), 20, 20)
-    assert "parameter" in caught.value.reason.lower()
+    reason = caught.value.reason.lower()
+    assert "limit" in reason and ("multiply-adds" in reason or "mb" in reason), reason
 
 
-def test_the_refusal_happens_before_shaping_a_hostile_graph():
-    """The parameter floor is checked first, so an absurd config never reaches allocation."""
+def test_a_layer_whose_own_weights_cannot_fit_is_refused_before_shaping():
+    """The floor is parameters alone, so an absurd config is refused without walking the graph.
+
+    It has to be genuinely absurd now: the floor only sees a layer's own units, so it catches a
+    width whose weights alone exceed the memory limit (about 43M parameters), not a merely wide
+    layer, which the shaped estimate refuses on cost.
+    """
     with pytest.raises(GraphTooExpensive) as caught:
-        check_graph(_hostile_units(10_000_000), 20, 20)
+        check_graph(_hostile_units(50_000_000), 20, 20)
     assert caught.value.cost is None, "the cheap path should refuse before costing anything"
+    assert "mb" in caught.value.reason.lower()
 
 
 def test_a_graph_at_the_limit_still_passes():
-    """The guard must not refuse a graph merely because it is large."""
-    # 600 units is large for this board but still a graph anyone could train.
+    """The guard must not refuse a graph merely because it is large.
+
+    There is no parameter cap any more: a graph is refused for the memory it would use and the
+    time a batch would take, both of which are measured estimates. 600 units is large for this
+    board and still a graph anyone could train.
+    """
     cost = check_graph(_hostile_units(600), 20, 20)
-    assert cost.params < MAX_PARAMETERS
     assert cost.macs < MAX_MACS
 
 

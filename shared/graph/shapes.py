@@ -298,6 +298,32 @@ def graph_warnings(definition: dict[str, Any]) -> list[dict[str, str]]:
     warnings: list[dict[str, str]] = []
     board_inputs = {"board.self", "board.enemy", "board.food", "board.trail"}
 
+    # Two learned layers back to back with nothing between them is one layer. The graph builds
+    # and trains either way, which is exactly why it needs saying: the second matrix can only
+    # ever be the first one's linear recombination, so half the capacity and half the blocks the
+    # reader drew are doing no work.
+    learned = {"linear", "conv2d"}
+    parents: dict[str, list[str]] = {}
+    for edge in definition.get("edges", []):
+        parents.setdefault(edge["to"], []).append(edge["from"])
+    for node_id, node in nodes.items():
+        if node.get("kind") not in learned:
+            continue
+        for parent_id in parents.get(node_id, []):
+            parent = nodes.get(parent_id, {})
+            if parent.get("kind") not in learned:
+                continue
+            warnings.append(
+                {
+                    "node_id": node_id,
+                    "message": (
+                        f"{parent.get('kind')} feeds {node.get('kind')} with no activation "
+                        "between them. Two linear layers in a row are one linear layer: insert "
+                        "ReLU or LeakyReLU, or delete one of them."
+                    ),
+                }
+            )
+
     for node_id, node in nodes.items():
         if node.get("kind") != "concat":
             continue

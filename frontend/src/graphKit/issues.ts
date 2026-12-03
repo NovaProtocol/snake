@@ -35,7 +35,10 @@ const DEFAULT_INPUT_LIMIT = 1;
  * input, a port with two wires, a node that reaches nothing - so the canvas can show them
  * all at once instead of one at a time on save.
  */
-export function graphIssues(graph: GraphDef): NodeIssue[] {
+export function graphIssues(
+  graph: GraphDef,
+  shapes: Record<string, string> = {},
+): NodeIssue[] {
   const issues: NodeIssue[] = [];
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   const output = graph.nodes.find((node) => node.kind === "output");
@@ -74,6 +77,35 @@ export function graphIssues(graph: GraphDef): NodeIssue[] {
   const outDegree = new Map<string, number>();
   for (const edge of graph.edges) {
     outDegree.set(edge.from, (outDegree.get(edge.from) ?? 0) + 1);
+  }
+
+  /* Rank mismatches the shape pass will refuse on save, said before the save. The editor does
+     not refuse the wire - wiring is how anyone explores a graph - so the node explains what the
+     wire needs. Dense and Concatenate are the two that read a vector, and a grid arriving at
+     either is the most common first mistake. */
+  const rankOf = (nodeId: string): number => {
+    const shape = shapes[nodeId];
+    if (!shape || shape.includes("?")) return 0;
+    return shape.split("×").length;
+  };
+  for (const node of graph.nodes) {
+    if (node.kind !== "linear" && node.kind !== "concat") continue;
+    for (const edge of graph.edges) {
+      if (edge.to !== node.id) continue;
+      const rank = rankOf(edge.from);
+      if (rank < 3) continue;
+      const axis = Number((node.config as { axis?: number } | undefined)?.axis ?? -1);
+      if (node.kind === "concat" && axis === 0) continue;
+      issues.push({
+        nodeId: node.id,
+        message:
+          node.kind === "linear"
+            ? "a 2D grid is wired into a Dense block. Add a Flatten block first: Dense reads a flat vector, not a board."
+            : "a 2D grid is being joined as a flat list. Switch the mode to Stack board layers (axis 0), or Flatten the boards first.",
+        side: "in",
+      });
+      break;
+    }
   }
 
   for (const node of graph.nodes) {

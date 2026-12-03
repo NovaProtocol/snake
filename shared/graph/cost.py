@@ -15,6 +15,11 @@ Two limits, because they fail differently:
   memory - exceeding it kills the worker and takes training down for everyone on the box.
   time   - exceeding it does not kill anything, but a graph that takes an hour per batch holds
            the only queue slot and starves every other user. That is the attack this guards.
+
+There is deliberately no parameter cap. A graph is refused for what it would cost to run, not
+for how many weights it has: a wide Dense layer is cheap at 4 bytes a weight, and the owner's
+2.14M-parameter graph trains in three minutes a batch while sitting far under the memory limit.
+The estimate above is what decides, and it is the same estimate the editor shows.
 """
 
 from __future__ import annotations
@@ -40,11 +45,6 @@ PARAM_FACTOR = 4
 
 # Memory one training run may use. Above this the worker is killed, which affects every user.
 TRAINING_MEMORY_LIMIT_MB = 1000
-
-# Largest graph that may be saved at all, in parameters. Generous against every real preset -
-# the conv champion is 40k, sprint is 175k - and small enough that a hostile config cannot get
-# near the memory limit in the first place.
-MAX_PARAMETERS = 2_000_000
 
 # How many blocks a graph may contain. Each node is a small cost to shape and a larger one to
 # execute, and an unbounded count is a way to spend the server's CPU without ever exceeding a
@@ -209,22 +209,18 @@ def check_graph(
             "smaller models."
         )
 
+    # The cheap floor: parameters alone, without shaping anything. Weights are four floats a
+    # parameter in training, so a graph whose weights cannot fit in the memory limit is refused
+    # before the shape pass allocates a tensor on its behalf.
     params_floor = _parameter_floor(graph)
-    if params_floor > MAX_PARAMETERS:
+    floor_mb = RUNTIME_BASE_MB + params_floor * FLOAT * PARAM_FACTOR / 1e6
+    if floor_mb > TRAINING_MEMORY_LIMIT_MB:
         raise GraphTooExpensive(
-            f"this graph has at least {params_floor:,} parameters, over the "
-            f"{MAX_PARAMETERS:,} limit. A Dense layer this wide cannot be trained here - "
-            "reduce its units, or use several smaller layers."
+            f"this graph's weights alone need about {floor_mb:.0f} MB, over the "
+            f"{TRAINING_MEMORY_LIMIT_MB} MB a training run may use. Narrow the widest layer."
         )
 
     cost = estimate_graph(graph, width, height, batch)
-
-    if cost.params > MAX_PARAMETERS:
-        raise GraphTooExpensive(
-            f"this graph has {cost.params:,} parameters, over the {MAX_PARAMETERS:,} limit. "
-            "Reduce the width of the widest layer.",
-            cost,
-        )
 
     if cost.macs > MAX_MACS:
         raise GraphTooExpensive(
