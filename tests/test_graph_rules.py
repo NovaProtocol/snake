@@ -12,6 +12,9 @@ Two claims are tested here:
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from shared.graph.cost import (
@@ -21,14 +24,16 @@ from shared.graph.cost import (
 )
 from shared.graph.shapes import graph_warnings
 
-EXTRAS = [
-    "fatal_up", "fatal_down", "fatal_left", "fatal_right", "free_neighbours",
-    "tail_dx", "tail_dy", "enemy_dx", "enemy_dy", "ticks_since_food",
-    "facing_up", "facing_right", "facing_down", "facing_left",
-    "self_length_ratio", "enemy_length_ratio", "food_dx", "food_dy",
-    "tick_ratio", "score_ratio", "revisit_up", "revisit_down",
-    "revisit_left", "revisit_right",
-]
+FIXTURE = Path(__file__).parent / "fixtures" / "graphs" / "experimental-general-purpose.json"
+
+
+def experimental_general_purpose() -> dict:
+    """The owner's graph, read from the same file the frontend cost test reads.
+
+    One artifact, two implementations: the server estimate and the editor's have to agree on
+    this model, and they only prove that if they are both looking at the same graph.
+    """
+    return json.loads(FIXTURE.read_text())["definition"]
 
 
 def _node(node_id: str, kind: str, **config) -> dict:
@@ -41,68 +46,6 @@ def _input(node_id: str, name: str, **config) -> dict:
 
 def _edge(source: str, target: str, slot: int = 0) -> dict:
     return {"from": source, "to": target, "slot": slot}
-
-
-def experimental_general_purpose() -> dict:
-    """The owner's graph: two conv stages, a scalar branch, one fused head."""
-    return {
-        "version": 1,
-        "board_w": 20,
-        "board_h": 20,
-        "nodes": [
-            _input("self", "board.self"),
-            _input("enemy", "board.enemy"),
-            _input("walls", "board.walls"),
-            _node("lethal_stack", "concat", axis=0),
-            _node("conv_lethal1", "conv2d", filters=32, kernel=3, stride=1, padding=1),
-            _node("leaky_lethal1", "leaky_relu", negative_slope=0.01),
-            _node("conv_lethal2", "conv2d", filters=64, kernel=3, stride=2, padding=1),
-            _node("leaky_lethal2", "leaky_relu", negative_slope=0.01),
-            _node("flatten_lethal", "flatten"),
-            _input("trail", "board.trail"),
-            _input("food", "board.food"),
-            _node("objective_stack", "concat", axis=0),
-            _node("conv_objective", "conv2d", filters=16, kernel=3, stride=2, padding=1),
-            _node("leaky_objective", "leaky_relu", negative_slope=0.01),
-            _node("flatten_objective", "flatten"),
-            _input("extras", "extras", fields=EXTRAS),
-            _node("dense_extras", "linear", units=128),
-            _node("leaky_extras", "leaky_relu", negative_slope=0.01),
-            _node("fuse", "concat", axis=-1),
-            _node("dense_fuse1", "linear", units=256),
-            _node("leaky_fuse1", "leaky_relu", negative_slope=0.01),
-            _node("dense_fuse2", "linear", units=128),
-            _node("leaky_fuse2", "leaky_relu", negative_slope=0.01),
-            _node("head", "linear", units=4),
-            _node("scores", "output"),
-        ],
-        "edges": [
-            _edge("self", "lethal_stack", 0),
-            _edge("enemy", "lethal_stack", 1),
-            _edge("walls", "lethal_stack", 2),
-            _edge("lethal_stack", "conv_lethal1"),
-            _edge("conv_lethal1", "leaky_lethal1"),
-            _edge("leaky_lethal1", "conv_lethal2"),
-            _edge("conv_lethal2", "leaky_lethal2"),
-            _edge("leaky_lethal2", "flatten_lethal"),
-            _edge("trail", "objective_stack", 0),
-            _edge("food", "objective_stack", 1),
-            _edge("objective_stack", "conv_objective"),
-            _edge("conv_objective", "leaky_objective"),
-            _edge("leaky_objective", "flatten_objective"),
-            _edge("extras", "dense_extras"),
-            _edge("dense_extras", "leaky_extras"),
-            _edge("flatten_lethal", "fuse", 0),
-            _edge("flatten_objective", "fuse", 1),
-            _edge("leaky_extras", "fuse", 2),
-            _edge("fuse", "dense_fuse1"),
-            _edge("dense_fuse1", "leaky_fuse1"),
-            _edge("leaky_fuse1", "dense_fuse2"),
-            _edge("dense_fuse2", "leaky_fuse2"),
-            _edge("leaky_fuse2", "head"),
-            _edge("head", "scores"),
-        ],
-    }
 
 
 def test_the_owners_graph_is_accepted_for_what_it_costs():

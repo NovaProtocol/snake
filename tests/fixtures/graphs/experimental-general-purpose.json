@@ -1,0 +1,330 @@
+{
+  "definition": {
+    "version": 1,
+    "board_w": 20,
+    "board_h": 20,
+    "nodes": [
+      {
+        "id": "self",
+        "kind": "input",
+        "input": "board.self",
+        "config": {}
+      },
+      {
+        "id": "enemy",
+        "kind": "input",
+        "input": "board.enemy",
+        "config": {}
+      },
+      {
+        "id": "walls",
+        "kind": "input",
+        "input": "board.walls",
+        "config": {}
+      },
+      {
+        "id": "lethal_stack",
+        "kind": "concat",
+        "config": {
+          "axis": 0
+        }
+      },
+      {
+        "id": "conv_lethal1",
+        "kind": "conv2d",
+        "config": {
+          "filters": 32,
+          "kernel": 3,
+          "stride": 1,
+          "padding": 1
+        }
+      },
+      {
+        "id": "leaky_lethal1",
+        "kind": "leaky_relu",
+        "config": {
+          "negative_slope": 0.01
+        }
+      },
+      {
+        "id": "conv_lethal2",
+        "kind": "conv2d",
+        "config": {
+          "filters": 64,
+          "kernel": 3,
+          "stride": 2,
+          "padding": 1
+        }
+      },
+      {
+        "id": "leaky_lethal2",
+        "kind": "leaky_relu",
+        "config": {
+          "negative_slope": 0.01
+        }
+      },
+      {
+        "id": "flatten_lethal",
+        "kind": "flatten",
+        "config": {}
+      },
+      {
+        "id": "trail",
+        "kind": "input",
+        "input": "board.trail",
+        "config": {}
+      },
+      {
+        "id": "food",
+        "kind": "input",
+        "input": "board.food",
+        "config": {}
+      },
+      {
+        "id": "objective_stack",
+        "kind": "concat",
+        "config": {
+          "axis": 0
+        }
+      },
+      {
+        "id": "conv_objective",
+        "kind": "conv2d",
+        "config": {
+          "filters": 16,
+          "kernel": 3,
+          "stride": 2,
+          "padding": 1
+        }
+      },
+      {
+        "id": "leaky_objective",
+        "kind": "leaky_relu",
+        "config": {
+          "negative_slope": 0.01
+        }
+      },
+      {
+        "id": "flatten_objective",
+        "kind": "flatten",
+        "config": {}
+      },
+      {
+        "id": "extras",
+        "kind": "input",
+        "input": "extras",
+        "config": {
+          "fields": [
+            "fatal_up",
+            "fatal_down",
+            "fatal_left",
+            "fatal_right",
+            "free_neighbours",
+            "tail_dx",
+            "tail_dy",
+            "enemy_dx",
+            "enemy_dy",
+            "ticks_since_food",
+            "facing_up",
+            "facing_right",
+            "facing_down",
+            "facing_left",
+            "self_length_ratio",
+            "enemy_length_ratio",
+            "food_dx",
+            "food_dy",
+            "tick_ratio",
+            "score_ratio",
+            "revisit_up",
+            "revisit_down",
+            "revisit_left",
+            "revisit_right"
+          ]
+        }
+      },
+      {
+        "id": "dense_extras",
+        "kind": "linear",
+        "config": {
+          "units": 128
+        }
+      },
+      {
+        "id": "leaky_extras",
+        "kind": "leaky_relu",
+        "config": {
+          "negative_slope": 0.01
+        }
+      },
+      {
+        "id": "fuse",
+        "kind": "concat",
+        "config": {
+          "axis": -1
+        }
+      },
+      {
+        "id": "dense_fuse1",
+        "kind": "linear",
+        "config": {
+          "units": 256
+        }
+      },
+      {
+        "id": "leaky_fuse1",
+        "kind": "leaky_relu",
+        "config": {
+          "negative_slope": 0.01
+        }
+      },
+      {
+        "id": "dense_fuse2",
+        "kind": "linear",
+        "config": {
+          "units": 128
+        }
+      },
+      {
+        "id": "leaky_fuse2",
+        "kind": "leaky_relu",
+        "config": {
+          "negative_slope": 0.01
+        }
+      },
+      {
+        "id": "head",
+        "kind": "linear",
+        "config": {
+          "units": 4
+        }
+      },
+      {
+        "id": "scores",
+        "kind": "output",
+        "config": {}
+      }
+    ],
+    "edges": [
+      {
+        "from": "self",
+        "to": "lethal_stack",
+        "slot": 0
+      },
+      {
+        "from": "enemy",
+        "to": "lethal_stack",
+        "slot": 1
+      },
+      {
+        "from": "walls",
+        "to": "lethal_stack",
+        "slot": 2
+      },
+      {
+        "from": "lethal_stack",
+        "to": "conv_lethal1",
+        "slot": 0
+      },
+      {
+        "from": "conv_lethal1",
+        "to": "leaky_lethal1",
+        "slot": 0
+      },
+      {
+        "from": "leaky_lethal1",
+        "to": "conv_lethal2",
+        "slot": 0
+      },
+      {
+        "from": "conv_lethal2",
+        "to": "leaky_lethal2",
+        "slot": 0
+      },
+      {
+        "from": "leaky_lethal2",
+        "to": "flatten_lethal",
+        "slot": 0
+      },
+      {
+        "from": "trail",
+        "to": "objective_stack",
+        "slot": 0
+      },
+      {
+        "from": "food",
+        "to": "objective_stack",
+        "slot": 1
+      },
+      {
+        "from": "objective_stack",
+        "to": "conv_objective",
+        "slot": 0
+      },
+      {
+        "from": "conv_objective",
+        "to": "leaky_objective",
+        "slot": 0
+      },
+      {
+        "from": "leaky_objective",
+        "to": "flatten_objective",
+        "slot": 0
+      },
+      {
+        "from": "extras",
+        "to": "dense_extras",
+        "slot": 0
+      },
+      {
+        "from": "dense_extras",
+        "to": "leaky_extras",
+        "slot": 0
+      },
+      {
+        "from": "flatten_lethal",
+        "to": "fuse",
+        "slot": 0
+      },
+      {
+        "from": "flatten_objective",
+        "to": "fuse",
+        "slot": 1
+      },
+      {
+        "from": "leaky_extras",
+        "to": "fuse",
+        "slot": 2
+      },
+      {
+        "from": "fuse",
+        "to": "dense_fuse1",
+        "slot": 0
+      },
+      {
+        "from": "dense_fuse1",
+        "to": "leaky_fuse1",
+        "slot": 0
+      },
+      {
+        "from": "leaky_fuse1",
+        "to": "dense_fuse2",
+        "slot": 0
+      },
+      {
+        "from": "dense_fuse2",
+        "to": "leaky_fuse2",
+        "slot": 0
+      },
+      {
+        "from": "leaky_fuse2",
+        "to": "head",
+        "slot": 0
+      },
+      {
+        "from": "head",
+        "to": "scores",
+        "slot": 0
+      }
+    ]
+  }
+}

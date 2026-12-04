@@ -169,8 +169,21 @@ function inferShape(
 ): number[] | null {
   const first = args[0] ?? [1, height, width];
   switch (kind) {
-    case "conv2d":
-      return [Number(config.filters ?? 16), first.length === 3 ? first[1] : height, first.length === 3 ? first[2] : width];
+    case "conv2d": {
+      /* Kernel, padding and stride all change the output grid. This used to return the input's
+         height and width unchanged, so a stride-2 conv was charged as if it kept the board and
+         the owner's own graph read 1465 MB instead of 776.9: 25,600 features from a 64x10x10
+         plane, and a fusion layer 24,000 wide that does not exist. The server's `_conv_dim` is
+         the same arithmetic. */
+      const filters = Number(config.filters ?? 16);
+      const kernel = Number(config.kernel ?? 3);
+      const padding = Number(config.padding ?? 1);
+      const stride = Number(config.stride ?? 1);
+      const h = first.length === 3 ? first[1] : height;
+      const w = first.length === 3 ? first[2] : width;
+      const dim = (size: number) => Math.floor((size + 2 * padding - kernel) / stride) + 1;
+      return [filters, dim(h), dim(w)];
+    }
     case "linear":
       return [Number(config.units ?? 64)];
     case "global_avg_pool":

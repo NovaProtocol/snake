@@ -448,6 +448,14 @@ replaced `escape_bytes_prefixed` with the string `"DO NOT IMPORT THIS!!!"` and a
 calls it, so every bytes parameter raised `TypeError: 'str' object is not callable` in the driver
 and a publish died inside `publish_copy` after a successful compile. Pin the pair, not just one.
 
+The editor's cost estimate and the server's must agree on the same graph, and they did not:
+the browser's shape pass ignored a Conv2D's stride, so a 64×10×10 plane was charged as 64×20×20
+and `experimental-general-purpose` read 1465 MB / 8.28M parameters in the editor against the
+server's 776.9 MB / 2.14M, which refused a save the server would accept. Both now resolve
+convolution shapes with the same arithmetic, and `frontend/tests/graph-cost.test.ts` pins the
+browser to the server's numbers for that graph. Measured against a real forward and backward at
+batch 1024: 426 MB of peak RSS, against 430 MB estimated.
+
 A graph is refused for what it would cost, not for how many weights it has. There is no
 parameter cap: weights are four floats each in training, so the owner's 2.14M-parameter graph is
 34 MB and ~3 minutes a batch, while the memory estimate (`shared/graph/cost.py`, mirrored in
