@@ -143,7 +143,8 @@ export function SaveDialog({
               value={name}
               onChange={(event) => setName(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !problem && !busy) {
+                // An IME confirms a candidate with Enter; do not save half-composed text.
+                if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !problem && !busy) {
                   onSave({ name: slug, visibility, tags: splitTags(tags) });
                 }
                 if (event.key === "Escape") onCancel();

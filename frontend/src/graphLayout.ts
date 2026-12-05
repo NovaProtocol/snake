@@ -259,7 +259,7 @@ export function layoutGraph(
   for (let pass = 0; pass < SWEEPS; pass += 1) {
     const order = new Map([...columns].map(([index, ids]) => [index, [...ids]]));
     if (pass % 2 === 0) {
-      barycentre(order, children, [...layers].reverse());
+      barycentre(order, children, layers.toReversed());
     } else {
       barycentre(order, parents, [...layers]);
     }

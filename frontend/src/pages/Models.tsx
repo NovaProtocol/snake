@@ -101,7 +101,7 @@ function ModelSettingsDialog({
           value={name}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && name.trim() && !busy) {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && name.trim() && !busy) {
               onSave({ name: name.trim(), is_public: isPublic });
             }
             if (event.key === "Escape") onCancel();
@@ -191,7 +191,8 @@ function ModelCopyDialog({
           value={name}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && name.trim() && !busy) onCopy(name.trim(), withWeights);
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && name.trim() && !busy)
+              onCopy(name.trim(), withWeights);
             if (event.key === "Escape") onCancel();
           }}
         />

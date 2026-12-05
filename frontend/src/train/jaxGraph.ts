@@ -107,7 +107,7 @@ export function shapeGraph(graph: GraphDef, width: number, height: number): Map<
       }
       result = inputShape(name, width, height, node);
     } else {
-      const parents = (incoming.get(id) ?? []).slice().sort((a, b) => a.slot - b.slot);
+      const parents = (incoming.get(id) ?? []).toSorted((a, b) => a.slot - b.slot);
       if (!parents.length) throw new Error(`${id}: ${node.kind} has no input connected`);
       const args = parents.map((p) => resolve(p.from));
       result = applyShape(id, node.kind, node.config ?? {}, args);
@@ -247,7 +247,7 @@ export function parameterSpecs(
   for (const node of graph.nodes) {
     const config = node.config ?? {};
     if (node.kind === "conv2d") {
-      const parents = (incoming.get(node.id) ?? []).slice().sort((a, b) => a.slot - b.slot);
+      const parents = (incoming.get(node.id) ?? []).toSorted((a, b) => a.slot - b.slot);
       const inChannels = parents.length ? shapes.get(parents[0].from)![0] : 1;
       const filters = Number(config.filters ?? 16);
       const kernel = Number(config.kernel ?? 3);
@@ -258,7 +258,7 @@ export function parameterSpecs(
       });
       specs.push({ name: `ops.${node.id}.bias`, shape: [filters], fanIn: inChannels * kernel * kernel });
     } else if (node.kind === "linear") {
-      const parents = (incoming.get(node.id) ?? []).slice().sort((a, b) => a.slot - b.slot);
+      const parents = (incoming.get(node.id) ?? []).toSorted((a, b) => a.slot - b.slot);
       const inFeatures = parents.length ? shapes.get(parents[0].from)![0] : 1;
       const units = Number(config.units ?? 64);
       specs.push({
@@ -376,7 +376,7 @@ export function forward(
     if (!node) continue;
     if (node.kind === "input") continue;
     const config = node.config ?? {};
-    const parents = (incoming.get(id) ?? []).slice().sort((a, b) => a.slot - b.slot);
+    const parents = (incoming.get(id) ?? []).toSorted((a, b) => a.slot - b.slot);
     const args = parents.map((p) => computed.get(p.from)!);
 
     let result: Tensor;
@@ -423,7 +423,7 @@ export function forward(
 
   const output = graph.nodes.find((n) => n.kind === "output");
   if (!output) throw new Error("the graph has no output node");
-  const parents = (incoming.get(output.id) ?? []).slice().sort((a, b) => a.slot - b.slot);
+  const parents = (incoming.get(output.id) ?? []).toSorted((a, b) => a.slot - b.slot);
   if (!parents.length) throw new Error("output node has no input");
   return computed.get(parents[0].from)!;
 }
