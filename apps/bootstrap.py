@@ -88,7 +88,7 @@ async def _drop_stale_constraints(connection: AsyncConnection, tables: list[str]
             continue
         try:
             if connection.dialect.name == "mysql":
-                existing = await connection.run_sync(_index_names, table)
+                existing = await connection.run_sync(_unique_index_names, table)
                 for name in existing:
                     if any(needle in name for needle in columns):
                         await connection.execute(
@@ -107,7 +107,7 @@ async def _drop_stale_constraints(connection: AsyncConnection, tables: list[str]
 async def _rebuild_without_constraint(
     connection: AsyncConnection, table: str, columns: tuple[str, ...]
 ) -> None:
-    indexes = await connection.run_sync(_index_names, table)
+    indexes = await connection.run_sync(_unique_index_names, table)
     stale = [name for name in indexes if any(column in name for column in columns)]
     if not stale:
         return
@@ -129,6 +129,22 @@ async def _rebuild_without_constraint(
 
 def _index_names(connection, table: str) -> list[str]:
     return [index["name"] for index in inspect(connection).get_indexes(table)]
+
+
+def _unique_index_names(connection, table: str) -> list[str]:
+    """Only the unique indexes.
+
+    MySQL refuses to drop an index a foreign key depends on, and `model_id` has one of
+    those behind it. Every index whose name matched was a candidate, so the ALTER for
+    that plain index raised, the whole cleanup for the table aborted, and the unique
+    constraint it exists to remove survived every restart. Only a unique index can
+    carry a uniqueness rule, so only those are candidates.
+    """
+    return [
+        index["name"]
+        for index in inspect(connection).get_indexes(table)
+        if index.get("unique")
+    ]
 
 
 # Columns the code now allows to be empty but the table still declares NOT NULL.
