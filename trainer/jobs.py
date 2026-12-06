@@ -874,3 +874,23 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         },
     }
     await finish(db, job, status="done")
+
+    # The campaign, if one is running: publish what finished and put the next model in line.
+    # Here rather than in the worker loop so it cannot drift from what actually finished -
+    # and so the queue never sits idle between two two runs.
+    try:
+        from shared.campaign import advance
+
+        # Captured first: `advance` commits, which expires the row's attributes, and reading
+        # one of them afterwards is a lazy load outside the greenlet.
+        finished_model = job.model_id
+        moved = await advance(db, job)
+        if moved is not None:
+            append_console(
+                job,
+                f"campaign: published model {finished_model}"
+                + (f", queued job {moved['queued']}" if moved.get("queued") else ""),
+            )
+            await db.commit()
+    except Exception as caught:  # noqa: BLE001 - a campaign must never fail a training run
+        log.warning("campaign advance failed after job %s: %s", job.id, caught)

@@ -174,6 +174,57 @@ async def queue_training(
     return {**(await progress(db, job)), "model_id": job.model_id}
 
 
+class CampaignPut(BaseModel):
+    """The seed campaign's settings. Every field optional so one can be changed alone."""
+
+    enabled: bool | None = None
+    order: list[int] | None = None
+    warmup: int | None = Field(default=None, ge=0, le=200)
+    batches: int | None = Field(default=None, ge=0, le=2000)
+    batch_size: int | None = Field(default=None, ge=64, le=1024)
+    learning_rate: float | None = Field(default=None, gt=0, le=0.1)
+    trainer: str | None = Field(default=None, pattern="^(policy|ppo|dqn)$")
+    mode: str | None = Field(default=None, pattern="^(solo|versus)$")
+    opponent: str | None = Field(default=None, pattern="^(self|random)$")
+    food_count: int | None = Field(default=None, ge=1, le=4)
+    program: dict[str, Any] | None = None
+
+
+@router.get("/campaign")
+async def get_campaign(
+    user: User = Depends(require_user), db: AsyncSession = Depends(get_db)
+):
+    """What the worker will run next, and what it has run so far."""
+    from shared.campaign import load
+
+    config = await load(db)
+    # The program is large and only ever written; the page needs to know it is set.
+    return {**config, "program": {"set": bool((config.get("program") or {}).get("ops"))}}
+
+
+@router.put("/campaign")
+async def put_campaign(
+    payload: CampaignPut,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Set the campaign. Admin only: it decides what every model's owner trains next.
+
+    This is the replacement for a browser tab running "until stopped": the worker publishes a
+    finished run and queues the next model on its own, so a closed tab no longer ends a night
+    of training.
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="only an admin sets the campaign")
+    from shared.campaign import load, save
+
+    config = await load(db)
+    changes = payload.model_dump(exclude_none=True)
+    config.update(changes)
+    await save(db, config)
+    return {**config, "program": {"set": bool((config.get("program") or {}).get("ops"))}}
+
+
 @router.post("/jobs/{job_id}/cancel")
 async def cancel_job(
     job_id: int,
