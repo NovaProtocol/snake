@@ -53,6 +53,9 @@ class TrainSubmit(BaseModel):
     # Foods on the board. Above 1 is the versus-with-more-food round: the engine refills to
     # this count every time one is eaten.
     food_count: int = Field(default=1, ge=1, le=4)
+    # Supervised rounds from the hand-written teacher before the first reinforcement batch.
+    # Zero is pure reinforcement. The trainer skips it for learners that do not support it.
+    warmup: int = Field(default=0, ge=0, le=200)
     # Tunables. Bounded here rather than in the trainer: an unbounded rate or window from a
     # public endpoint is a way to make one job unusable, and a value that kills learning
     # is indistinguishable from a broken trainer to whoever ran it.
@@ -161,6 +164,7 @@ async def queue_training(
             trainer=payload.trainer,
             opponent=payload.opponent,
             food_count=payload.food_count,
+            warmup=payload.warmup,
         )
     except ValueError as caught:
         raise HTTPException(status_code=409, detail=str(caught)) from caught

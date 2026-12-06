@@ -105,6 +105,7 @@ async def submit(
     trainer: str = "policy",
     opponent: str = "self",
     food_count: int = 1,
+    warmup: int = 0,
 ) -> TrainingJob:
     """Put a job at the back of the line, or raise if this user is already in it."""
     waiting = (
@@ -143,7 +144,15 @@ async def submit(
         queue_seq=last + 1,
         # The round's shape that has no column of its own. Kept on the job so a run keeps the
         # settings it was queued with even if the defaults change while it waits.
-        metrics={"config": {"food_count": max(1, int(food_count))}},
+        metrics={
+            "config": {
+                "food_count": max(1, int(food_count)),
+                # Supervised rounds before the first reinforcement batch. Imitation from the
+                # hand-written teacher, because a fresh policy dies in four ticks on a 20x20
+                # board and a reward that pays for food is never collected.
+                "warmup": max(0, int(warmup)),
+            }
+        },
         # `None` means "whatever the trainer defaults to", resolved here so the job records a
         # concrete number rather than an absence.
         learning_rate=(
@@ -307,6 +316,7 @@ async def progress(db: AsyncSession, job: TrainingJob) -> dict:
         "mode": job.mode,
         "opponent": job.opponent_kind,
         "food_count": (metrics.get("config") or {}).get("food_count", 1),
+        "warmup": (metrics.get("config") or {}).get("warmup", 0),
         "batches": job.batches,
         "batches_done": job.batches_done,
         "batch_size": job.batch_size,

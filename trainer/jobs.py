@@ -33,12 +33,41 @@ from trainer.ppo import PPOTrainer
 from trainer.controller import RateController
 from trainer.population import PopulationTrainer
 from trainer.export import export as export_onnx
+from trainer.imitate import teacher_warm_start
 from trainer.export import save_state, write_weight_mirror
 from trainer.opponent import FrozenOpponent, SelfOpponent, from_state
 from trainer.to_torch import build
 from trainer.worker import model_dir
 
 log = logging.getLogger("trainer")
+
+
+async def _run_blocking(db: AsyncSession, job: TrainingJob, loop, work):
+    """Run synchronous work in a thread and keep the heartbeat fresh while it runs.
+
+    The trainer is blocking CPU code and the session is not, so the work goes to an executor
+    and this coroutine refreshes the heartbeat and the stop flag. Without the heartbeat a long
+    fit looks abandoned and `reclaim_stale` restarts it.
+    """
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = work()
+        except Exception as caught:  # noqa: BLE001 - reported by the caller
+            outcome["error"] = caught
+
+    worker = loop.run_in_executor(None, run)
+    while not worker.done():
+        await asyncio.sleep(0.5)
+        await db.refresh(job)
+        job.heartbeat_at = utcnow()
+        await db.commit()
+    await worker
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
+
 
 
 async def _random_opponent(
@@ -378,6 +407,42 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         )
         rate = controller.start(start_rate)
         trainer.set_rate(rate)
+    warmup = max(0, int(config.get("warmup") or 0))
+    if warmup and kind == "ppo":
+        # Supervised, before any reward: play the teacher, fit its moves. A fresh policy dies
+        # in about four ticks at 20x20, so reinforcement has almost no food to reinforce.
+        #
+        # In a thread, like a batch: the fit is minutes of synchronous torch, and a run that
+        # stops heartbeating for longer than the reclaim window is treated as dead and
+        # handed to another worker - which would restart it from the top.
+        append_console(job, f"warm start: {warmup} rounds imitating the hand-written teacher")
+        await db.commit()
+        fitted = await _run_blocking(
+            db,
+            job,
+            asyncio.get_running_loop(),
+            lambda: teacher_warm_start(
+                trainer, rounds=warmup, arenas=12, epochs=6, seed=job.id
+            ),
+        )
+        first = fitted.get("first_loss")
+        last = fitted.get("loss")
+        # The policy is no longer random, so it starts at the resume cap: 1e-3 was right for
+        # a network that had to learn to survive, and it overwrites a fitted policy in one
+        # batch. The same rule a resumed run follows.
+        if trainer.learning_rate > BatchedTrainer.RESUME_MAX_RATE:
+            trainer.set_rate(BatchedTrainer.RESUME_MAX_RATE)
+            rate = trainer.learning_rate
+        append_console(
+            job,
+            f"warm start fitted {fitted.get('decisions')} decisions"
+            + (
+                f", loss {first:.3f} -> {last:.3f}"
+                if first is not None and last is not None
+                else ""
+            ),
+        )
+
     append_console(
         job,
         f"starting job {job.id}: "
