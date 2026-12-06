@@ -34,10 +34,52 @@ from trainer.controller import RateController
 from trainer.population import PopulationTrainer
 from trainer.export import export as export_onnx
 from trainer.export import save_state, write_weight_mirror
+from trainer.opponent import FrozenOpponent, SelfOpponent, from_state
 from trainer.to_torch import build
 from trainer.worker import model_dir
 
 log = logging.getLogger("trainer")
+
+
+async def _random_opponent(
+    db: AsyncSession, job: TrainingJob, width: int, height: int
+) -> FrozenOpponent | None:
+    """A frozen network from another model's public state, chosen by the job's own seed.
+
+    Public, not private: a public state is what its owner published for others to play, and a
+    training run against it must not depend on weights that are still being edited. The
+    learner's own model is skipped - playing yourself is the `self` opponent.
+
+    None when no other model has a published state yet. The caller falls back to `self`
+    rather than failing: a seed run on an empty install has nobody to play.
+    """
+    import random as _random
+
+    from shared.states import decode_tensors
+
+    rows = (
+        await db.execute(
+            select(ModelState)
+            .where(ModelState.kind == "public", ModelState.model_id != job.model_id)
+            .order_by(ModelState.model_id)
+        )
+    ).scalars().all()
+    playable = [
+        row
+        for row in rows
+        if (row.weights or {}).get("tensors") and (row.definition or {}).get("nodes")
+    ]
+    if not playable:
+        return None
+    chosen = _random.Random(job.id).choice(playable)
+    tensors = decode_tensors(chosen.weights)
+    return from_state(
+        chosen.definition,
+        int(chosen.board_w or width),
+        int(chosen.board_h or height),
+        tensors,
+        label=f"model {chosen.model_id}",
+    )
 
 # A batch is one life per arena, so there is no tick count to set - it runs until the snakes
 # die. This is only a guard: a policy that never dies must not hang the worker, and 20,000
@@ -266,6 +308,17 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     await db.commit()
 
     population = max(1, int(job.population or 1))
+    config = dict((job.metrics or {}).get("config") or {})
+    foods = max(1, min(8, int(config.get("food_count") or 1)))
+    opponent: FrozenOpponent | None = None
+    if job.mode == "versus":
+        kind = (job.opponent_kind or "self").lower()
+        if kind == "random":
+            opponent = await _random_opponent(db, job, width, height)
+        if opponent is None:
+            opponent = SelfOpponent(module, width, height)
+        append_console(job, f"versus: snake 1 plays as {opponent.label}")
+
     shared = dict(
         program=job.program or {},
         width=width,
@@ -278,6 +331,8 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         # race: a loop-local `live` in the publish block did exactly that and failed job 95
         # with "'NoneType' object has no attribute 'update'" on its first batch.
         on_progress=lambda snapshot, _live=live: _live.update(snapshot),
+        opponent=opponent,
+        foods=foods,
     )
     kind = (getattr(job, "trainer", "policy") or "policy").lower()
 
@@ -398,6 +453,11 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             raise outcome["error"]
         stats = outcome.get("stats") or BatchStats()
         total_ticks += stats.ticks
+        # The opponent becomes the policy this batch just produced, so the next batch plays the
+        # version one step closer. Never inside a batch: an opponent that moves mid-rollout
+        # makes the advantage of a tick depend on which tick it was.
+        if isinstance(opponent, SelfOpponent):
+            opponent.refresh(trainer.module)
 
         # The best checkpoint, taken from the policy the trainer actually holds - for a
         # population that is the best copy, not the lineage that happens to be in `module`.

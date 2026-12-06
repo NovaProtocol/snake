@@ -12,11 +12,11 @@ DIRECTIONS = (UP, DOWN, LEFT, RIGHT)
 def food_cells(arena: Arena) -> list[tuple[int, int]]:
     """Every food cell on the board, in a stable order.
 
-    One today. It is a list so that the offset fields can be defined against "the nearest"
-    rather than against "the food", and adding a second food later does not change what the
-    numbers mean - only which cell wins.
+    A versus round can seed several, so this is the whole board's food rather than one cell.
+    The offset fields are defined against the nearest of them, which keeps their meaning when
+    the count changes.
     """
-    return [arena.food] if arena.food is not None else []
+    return list(arena.foods)
 
 
 def nearest_food(
@@ -69,8 +69,7 @@ def build_inputs(
             foe[y * width + x] = value / enemy.length
 
     food = [0.0] * cells
-    if arena.food is not None:
-        fx, fy = arena.food
+    for fx, fy in arena.foods:
         food[fy * width + fx] = 1.0
 
     # 1.0 on every wall cell, which is exactly the border a move cannot enter. Information

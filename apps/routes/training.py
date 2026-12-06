@@ -45,7 +45,14 @@ class TrainSubmit(BaseModel):
     batches: int = Field(default=20, ge=0, le=2000)
     batch_size: int = Field(default=1024, ge=64, le=1024)
     mode: str = Field(default="solo", pattern="^(solo|versus)$")
+    # The far seat in a versus round: `self` is a frozen copy of the learner's own weights,
+    # refreshed every batch; `random` is a frozen network picked from the models that have a
+    # published state. Ignored by solo.
+    opponent: str = Field(default="self", pattern="^(self|random)$")
     opponent_model_id: int | None = None
+    # Foods on the board. Above 1 is the versus-with-more-food round: the engine refills to
+    # this count every time one is eaten.
+    food_count: int = Field(default=1, ge=1, le=4)
     # Tunables. Bounded here rather than in the trainer: an unbounded rate or window from a
     # public endpoint is a way to make one job unusable, and a value that kills learning
     # is indistinguishable from a broken trainer to whoever ran it.
@@ -66,6 +73,11 @@ class TrainSubmit(BaseModel):
             raise ValueError(
                 f"trainer {self.trainer} does not support a population"
             )
+        # A versus round has one learner in one seat. A population would need one frozen
+        # opponent per copy to stay fair, and a run that quietly ignored the population is
+        # worse than a rejection.
+        if self.mode == "versus" and self.population != 1:
+            raise ValueError("versus runs one network at a time; leave the population at 1")
         return self
 
 
@@ -83,6 +95,7 @@ async def list_jobs(
                 "id": row.id,
                 "model_id": row.model_id,
                 "mode": row.mode,
+                "opponent": row.opponent_kind,
                 "trainer": row.trainer,
                 "status": row.status,
                 "episodes": row.episodes,
@@ -146,6 +159,8 @@ async def queue_training(
             learning_rate=payload.learning_rate,
             population=payload.population,
             trainer=payload.trainer,
+            opponent=payload.opponent,
+            food_count=payload.food_count,
         )
     except ValueError as caught:
         raise HTTPException(status_code=409, detail=str(caught)) from caught

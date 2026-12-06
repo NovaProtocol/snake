@@ -92,7 +92,9 @@ class Arena:
     decay_every: int = 0
     step_cap: int = 0
     snakes: list[Snake] = field(default_factory=list)
-    food: tuple[int, int] | None = None
+    # Every food on the board. A list because a versus-with-more-food round seeds several at
+    # once; a single-food consumer reads `food`, which is the nearest one.
+    foods: list[tuple[int, int]] = field(default_factory=list)
     ticks: int = 0
     done: bool = False
     result: str | None = None
@@ -124,6 +126,36 @@ class Arena:
             del self.history[0]
 
     @property
+    def food(self) -> tuple[int, int] | None:
+        """The food a single-food consumer means: the nearest to the first snake.
+
+        The program's `food` read, the critic and the legacy runner all ask for "the food".
+        With one on the board this is that cell; with several, nearest is the only answer that
+        keeps the old meaning. Ties break by position, the same rule `nearest_food` uses, so
+        the trainer and the browser agree on which cell wins.
+        """
+        if not self.foods:
+            return None
+        if not self.snakes:
+            return self.foods[0]
+        head = self.snakes[0].head
+
+        def rank(cell: tuple[int, int]) -> tuple[int, tuple[int, int]]:
+            return (abs(cell[0] - head[0]) + abs(cell[1] - head[1]), cell)
+
+        return min(self.foods, key=rank)
+
+    @food.setter
+    def food(self, cell: tuple[int, int] | None) -> None:
+        """Setting "the food" means the board holds exactly that one cell.
+
+        Kept so a caller with a single-food world - a test pinning the food under the snake's
+        nose, the legacy runner - reads and writes the same attribute it always did. Multi-food
+        callers use `foods` directly.
+        """
+        self.foods = [tuple(cell)] if cell is not None else []
+
+    @property
     def cells(self) -> int:
         return self.width * self.height
 
@@ -152,7 +184,8 @@ class Arena:
         return taken
 
     def spawn_food(self) -> tuple[int, int] | None:
-        taken = set()
+        """One free cell that is not already food."""
+        taken = set(self.foods)
         for snake in self.snakes:
             if snake.alive:
                 taken.update(snake.cells)
@@ -165,6 +198,14 @@ class Arena:
         if not free:
             return None
         return free[int(self._rng() * len(free)) % len(free)]
+
+    def refill_food(self, count: int) -> None:
+        """Top the board up to `count` foods, never landing on a snake or another food."""
+        while len(self.foods) < count:
+            cell = self.spawn_food()
+            if cell is None:
+                return
+            self.foods.append(cell)
 
     def choosable_directions(self, index: int) -> list[tuple[int, int]]:
         """Every direction except the 180-degree reversal, fatal ones included.

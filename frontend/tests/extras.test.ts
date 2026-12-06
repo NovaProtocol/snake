@@ -24,6 +24,9 @@ const golden = JSON.parse(readFileSync(join(here, "extras-golden.json"), "utf8")
 function arenaFrom(record) {
   const arena = createSolo(record.width, record.height, 7, record.step_cap);
   arena.ticks = record.ticks;
+  // The fixture records one food per case; the board's list is the source of truth now, and
+  // `food` is what a single-food consumer reads, so both are set.
+  arena.foods = record.food ? [[...record.food]] : [];
   arena.food = record.food ? [...record.food] : null;
   arena.lastAte = [...record.last_ate];
   arena.snakes = record.snakes.map((snake) => ({

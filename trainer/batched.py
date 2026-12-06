@@ -300,6 +300,8 @@ class BatchedTrainer:
         on_progress: Callable[[dict], None] | None = None,
         on_log: Callable[[str], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
+        opponent: Any = None,
+        foods: int = 1,
     ) -> None:
         self.module = module
         self.width = width
@@ -321,6 +323,11 @@ class BatchedTrainer:
         self.entropy_beta: float = self.ENTROPY_START if entropy_beta is None else float(entropy_beta)
         self.seed = seed
         self.mode = mode
+        # The other snake in a versus round, or None for solo. Without it snake 1 is handed no
+        # direction and walks into the first wall, which is not an opponent.
+        self.opponent = opponent
+        # Foods per board. 1 everywhere except a versus-with-more-food round.
+        self.foods = max(1, int(foods))
         self.decay_every = decay_every
         self.step_cap = step_cap
         self.on_batch = on_batch
@@ -382,14 +389,19 @@ class BatchedTrainer:
             self.episode += 1
         if self.mode == "versus":
             # Each versus slot runs two snakes, so the batch holds `batch` snakes in total.
+            # Seats alternate so the learner plays from both spawn points.
             return create_versus(
                 self.width,
                 self.height,
                 seed,
                 decay_every=self.decay_every,
                 step_cap=self.step_cap,
+                swap=bool(slot % 2) and self.opponent is not None,
+                foods=self.foods,
             )
-        return create_solo(self.width, self.height, seed, step_cap=self.step_cap)
+        return create_solo(
+            self.width, self.height, seed, step_cap=self.step_cap, foods=self.foods
+        )
 
     # -- one batch -------------------------------------------------------------------
 
@@ -527,6 +539,13 @@ class BatchedTrainer:
                     continue
                 before_food = arena.snakes[0].food_eaten
                 before_alive = arena.snakes[0].alive
+                if len(arena.snakes) > 1:
+                    # One direction per living snake, always: the engine indexes them.
+                    directions[slot].append(
+                        self.opponent.act(arena, 1)
+                        if self.opponent is not None
+                        else arena.snakes[1].direction
+                    )
                 resolve_tick(arena, directions[slot])
                 snake = arena.snakes[0]
                 stats.ticks += 1

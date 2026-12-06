@@ -32,6 +32,13 @@ export interface ArenaState {
   decayEvery: number;
   stepCap: number;
   snakes: SnakeState[];
+  /** Every food on the board. A versus-with-more-food round seeds several; the engine tops
+   *  the board back up to `foodCount` whenever one is eaten. */
+  foods: Cell[];
+  /** How many foods the board holds. 1 unless a round was seeded with more. */
+  foodCount?: number;
+  /** The food a single-food consumer means: the nearest to the first snake. Kept in sync by
+   *  the engine so a program reading "the food" keeps its old meaning. */
   food: Cell | null;
   ticks: number;
   done: boolean;
@@ -105,6 +112,7 @@ export function spawnFood(arena: ArenaState): Cell | null {
     if (!snake.alive) continue;
     for (const cell of snake.cells) taken.add(`${cell[0]},${cell[1]}`);
   }
+  for (const cell of arena.foods ?? []) taken.add(`${cell[0]},${cell[1]}`);
   const free: Cell[] = [];
   for (let y = 0; y < arena.height; y += 1) {
     for (let x = 0; x < arena.width; x += 1) {
@@ -115,6 +123,37 @@ export function spawnFood(arena: ArenaState): Cell | null {
   const [nextState, value] = mulberry32Step(arena.rngState);
   arena.rngState = nextState;
   return free[Math.floor(value * free.length) % free.length];
+}
+
+/** The nearest food to the first snake: what `food` means when the board holds several.
+ *  Ties break by position, the same rule as the server's property. */
+export function nearestFoodOf(arena: ArenaState): Cell | null {
+  const foods = arena.foods ?? (arena.food ? [arena.food] : []);
+  if (!foods.length) return null;
+  const head = arena.snakes[0]?.cells[0];
+  if (!head) return foods[0];
+  let best = foods[0];
+  let bestRank = Number.POSITIVE_INFINITY;
+  for (const cell of foods) {
+    const rank = Math.abs(cell[0] - head[0]) + Math.abs(cell[1] - head[1]);
+    if (rank < bestRank || (rank === bestRank && (cell[0] < best[0] || (cell[0] === best[0] && cell[1] < best[1])))) {
+      best = cell;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+/** Top the board back up to `foodCount`, never landing on a snake or another food. */
+export function refillFood(arena: ArenaState): void {
+  const wanted = Math.max(1, arena.foodCount ?? arena.foods.length ?? 1);
+  arena.foods = arena.foods ?? [];
+  while (arena.foods.length < wanted) {
+    const cell = spawnFood(arena);
+    if (!cell) break;
+    arena.foods.push(cell);
+  }
+  arena.food = nearestFoodOf(arena);
 }
 
 /**
@@ -197,6 +236,8 @@ export function resolveTick(
 
   const events: Array<Record<string, unknown>> = [];
   const pre = occupied(arena);
+  // Read once: the foods this tick starts with. A snake can only eat one of them.
+  const foodList: Cell[] = arena.foods ?? (arena.food ? [arena.food] : []);
   const heads = new Map<string, number[]>();
   const moves: Array<{
     index: number;
@@ -221,10 +262,9 @@ export function resolveTick(
       snake.cells[0][0] + direction[0],
       snake.cells[0][1] + direction[1],
     ];
-    const willEat =
-      arena.food !== null &&
-      target[0] === arena.food[0] &&
-      target[1] === arena.food[1];
+    const willEat = foodList.some(
+      (cell) => target[0] === cell[0] && target[1] === cell[1],
+    );
     moves.push({ index, target, direction, willEat });
     const key = `${target[0]},${target[1]}`;
     const list = heads.get(key);
@@ -306,6 +346,9 @@ export function resolveTick(
       // The tick the food was eaten on: `arena.ticks` increments just below.
       arena.lastAte = arena.lastAte ?? arena.snakes.map(() => 0);
       arena.lastAte[move.index] = arena.ticks + 1;
+      arena.foods = (arena.foods ?? []).filter(
+        (cell) => !(cell[0] === move.target[0] && cell[1] === move.target[1]),
+      );
       eatenAny = true;
       events.push({ snake: move.index, type: "eat", cell: move.target });
     } else {
@@ -313,7 +356,7 @@ export function resolveTick(
     }
   }
 
-  if (eatenAny) arena.food = spawnFood(arena);
+  if (eatenAny) refillFood(arena);
 
   arena.ticks += 1;
 

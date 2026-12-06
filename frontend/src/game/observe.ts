@@ -106,6 +106,7 @@ export function fatalMoves(
 /** Every food cell, in a stable order. One today; a list so the offsets can be defined
  *  against "the nearest" rather than "the food". */
 export function foodCells(arena: ArenaState): Cell[] {
+  if (arena.foods?.length) return arena.foods;
   return arena.food ? [arena.food] : [];
 }
 
@@ -271,8 +272,7 @@ export function buildInputs(
   }
 
   const food = new Float32Array(total);
-  if (arena.food) {
-    const [fx, fy] = arena.food;
+  for (const [fx, fy] of foodCells(arena)) {
     food[fy * width + fx] = 1;
   }
 

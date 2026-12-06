@@ -23,6 +23,11 @@ def resolve_tick(arena: Arena, directions: list[tuple[int, int]]) -> dict:
     heads: dict[tuple[int, int], list[int]] = {}
     moves: list[tuple[int, tuple[int, int], tuple[int, int], bool]] = []
 
+    # Read once: the count the board is meant to hold, so eating one refills it rather than
+    # thinning the board out a little more each time.
+    food_count = len(arena.foods)
+    on_board = set(arena.foods)
+
     for index, snake in enumerate(arena.snakes):
         if not snake.alive:
             events.append({"snake": index, "type": "inactive"})
@@ -32,7 +37,7 @@ def resolve_tick(arena: Arena, directions: list[tuple[int, int]]) -> dict:
             direction = snake.direction
         head = snake.head
         target = (head[0] + direction[0], head[1] + direction[1])
-        will_eat = arena.food is not None and target == arena.food
+        will_eat = target in on_board
         moves.append((index, target, direction, will_eat))
         heads.setdefault(target, []).append(index)
 
@@ -94,12 +99,15 @@ def resolve_tick(arena: Arena, directions: list[tuple[int, int]]) -> dict:
             while len(arena.last_ate) <= index:
                 arena.last_ate.append(0)
             arena.last_ate[index] = arena.ticks + 1
+            if target in on_board:
+                arena.foods.remove(target)
+                on_board.discard(target)
             events.append({"snake": index, "type": "eat", "cell": list(target)})
         else:
             snake.cells.pop()
 
     if eaten_any:
-        arena.food = arena.spawn_food()
+        arena.refill_food(food_count)
 
     arena.ticks += 1
 

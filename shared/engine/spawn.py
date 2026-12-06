@@ -47,8 +47,13 @@ def create_arena(
     decay_every: int = 0,
     step_cap: int = 0,
     slots: tuple[int, ...] = (0, 1),
+    foods: int = 1,
 ) -> Arena:
-    """Build an arena. `slots` decides which spawn each participant occupies."""
+    """Build an arena. `slots` decides which spawn each participant occupies.
+
+    `foods` seeds more than one food at a time. The engine refills back to that count whenever
+    one is eaten, so the board never thins out mid-round.
+    """
     arena = Arena(
         width=width,
         height=height,
@@ -66,12 +71,16 @@ def create_arena(
                 score=float(INITIAL_LENGTH),
             )
         )
-    arena.food = arena.spawn_food()
+    arena.refill_food(max(1, foods))
     return arena
 
 
-def create_solo(width: int, height: int, seed: int, step_cap: int = 0) -> Arena:
-    return create_arena(width, height, seed, snakes=1, step_cap=step_cap, slots=(0,))
+def create_solo(
+    width: int, height: int, seed: int, step_cap: int = 0, foods: int = 1
+) -> Arena:
+    return create_arena(
+        width, height, seed, snakes=1, step_cap=step_cap, slots=(0,), foods=foods
+    )
 
 
 def create_versus(
@@ -81,6 +90,7 @@ def create_versus(
     decay_every: int,
     step_cap: int = 0,
     swap: bool = False,
+    foods: int = 1,
 ) -> Arena:
     slots = (1, 0) if swap else (0, 1)
     return create_arena(
@@ -91,4 +101,5 @@ def create_versus(
         decay_every=decay_every,
         step_cap=step_cap,
         slots=slots,
+        foods=foods,
     )

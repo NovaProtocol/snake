@@ -103,6 +103,8 @@ async def submit(
     learning_rate: float | None = None,
     population: int = 1,
     trainer: str = "policy",
+    opponent: str = "self",
+    food_count: int = 1,
 ) -> TrainingJob:
     """Put a job at the back of the line, or raise if this user is already in it."""
     waiting = (
@@ -128,6 +130,10 @@ async def submit(
         model_id=model_id,
         owner_id=user.id,
         mode=mode,
+        # Which other snake plays the far seat. `self` is a frozen copy of the learner's own
+        # weights, refreshed every batch; `random` is a frozen network from another model's
+        # public state. Only solo ignores it.
+        opponent_kind=opponent if mode == "versus" else None,
         opponent_model_id=opponent_model_id,
         program=program,
         batches=batches,
@@ -135,7 +141,9 @@ async def submit(
         batch_size=batch_size,
         status="queued",
         queue_seq=last + 1,
-        metrics={},
+        # The round's shape that has no column of its own. Kept on the job so a run keeps the
+        # settings it was queued with even if the defaults change while it waits.
+        metrics={"config": {"food_count": max(1, int(food_count))}},
         # `None` means "whatever the trainer defaults to", resolved here so the job records a
         # concrete number rather than an absence.
         learning_rate=(
@@ -297,6 +305,8 @@ async def progress(db: AsyncSession, job: TrainingJob) -> dict:
         "id": job.id,
         "status": job.status,
         "mode": job.mode,
+        "opponent": job.opponent_kind,
+        "food_count": (metrics.get("config") or {}).get("food_count", 1),
         "batches": job.batches,
         "batches_done": job.batches_done,
         "batch_size": job.batch_size,

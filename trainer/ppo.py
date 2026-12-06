@@ -173,6 +173,8 @@ class PPOTrainer:
         on_progress: Callable[[dict], None] | None = None,
         on_log: Callable[[str], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
+        opponent: Any = None,
+        foods: int = 1,
     ) -> None:
         self.module = module
         self.width = width
@@ -181,6 +183,13 @@ class PPOTrainer:
         self.learning_rate = learning_rate
         self.seed = seed
         self.mode = mode
+        # The other snake in a versus round, or None for solo. Issue: a versus arena with no
+        # opponent leaves snake 1 going straight - it walks into the first wall and the
+        # learner never meets a policy. `trainer.opponent` plays that seat.
+        self.opponent = opponent
+        # How many foods a board holds. 1 for every pre-existing mode; a versus-with-more-food
+        # round asks for more and the engine refills to that count on every bite.
+        self.foods = max(1, int(foods))
         self.decay_every = decay_every
         self.step_cap = step_cap
         self.rollout_ticks = rollout_ticks or self.ROLLOUT_TICKS
@@ -257,11 +266,18 @@ class PPOTrainer:
             seed = (self.seed + self.episode * 104_729 + slot * 7_919) & 0xFFFFFFFF
             self.episode += 1
         if self.mode == "versus":
+            # Alternating seats: the learner takes slot 0 on even slots and slot 1 on odd
+            # ones, so over a batch it plays from both spawn points. With a frozen self
+            # opponent that is what trains both sides of the matchup.
             return create_versus(
                 self.width, self.height, seed,
                 decay_every=self.decay_every, step_cap=self.step_cap,
+                swap=bool(slot % 2) and self.opponent is not None,
+                foods=self.foods,
             )
-        return create_solo(self.width, self.height, seed, step_cap=self.step_cap)
+        return create_solo(
+            self.width, self.height, seed, step_cap=self.step_cap, foods=self.foods
+        )
 
     def set_rate(self, rate: float) -> None:
         self.learning_rate = max(self.MIN_RATE, min(self.MAX_RATE, rate))
@@ -392,7 +408,17 @@ class PPOTrainer:
             for slot, arena in enumerate(self.arenas):
                 before_food = arena.snakes[0].food_eaten
                 before_alive = arena.snakes[0].alive
-                resolve_tick(arena, [OUTPUT_ORDER[int(chosen[slot])]])
+                directions = [OUTPUT_ORDER[int(chosen[slot])]]
+                if len(arena.snakes) > 1:
+                    # `resolve_tick` wants one direction per living snake, so the far seat
+                    # must always be answered. With no opponent it keeps going straight,
+                    # which is exactly what the old versus path did - by accident.
+                    directions.append(
+                        self.opponent.act(arena, 1)
+                        if self.opponent is not None
+                        else arena.snakes[1].direction
+                    )
+                resolve_tick(arena, directions)
                 stats.ticks += 1
                 snake = arena.snakes[0]
                 ate = snake.food_eaten > before_food

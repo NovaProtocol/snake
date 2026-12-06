@@ -20,6 +20,7 @@ export type { EndReason, PreviewFrame, PreviewResult } from "./timeline.ts";
 function snapshot(arena: ArenaState): ArenaState {
   return {
     ...arena,
+    foods: (arena.foods ?? []).map((cell) => [...cell] as [number, number]),
     food: arena.food ? ([...arena.food] as [number, number]) : null,
     snakes: arena.snakes.map((snake) => ({
       ...snake,

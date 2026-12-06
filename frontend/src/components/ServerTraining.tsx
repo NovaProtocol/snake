@@ -53,6 +53,10 @@ export function ServerTraining({
 }) {
   const { job, setJob, cancel, forceStop } = training;
   const [batches, setBatches] = useState(DEFAULT_BATCHES);
+  /* The far seat in a versus round, and how many foods the board holds. Both are sent with
+     every run, so a re-queue keeps the shape of the round the user chose. */
+  const [opponent, setOpponent] = useState<"self" | "random">("self");
+  const [foods, setFoods] = useState(1);
   const [settings, setSettings] = useState<TrainSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [untilStopped, setUntilStopped] = useState(false);
@@ -91,6 +95,8 @@ export function ServerTraining({
           batches,
           batch_size: settings.batchSize,
           mode,
+          opponent,
+          food_count: foods,
           learning_rate: settings.learningRate,
         }),
       });
@@ -104,7 +110,7 @@ export function ServerTraining({
     } finally {
       setBusy(false);
     }
-  }, [program, modelId, batches, mode, settings]);
+  }, [program, modelId, batches, mode, opponent, foods, settings]);
 
   /* Until stopped: queue again when the last job finishes.
 
@@ -145,6 +151,36 @@ export function ServerTraining({
             <option value="versus">Versus</option>
           </select>
         </label>
+        {mode === "versus" ? (
+          <>
+            <label className="field" style={{ margin: 0 }}>
+              Opponent
+              <select
+                value={opponent}
+                disabled={Boolean(live)}
+                onChange={(event) => setOpponent(event.target.value as "self" | "random")}
+                title="Self plays a frozen copy of this model, refreshed each batch. Random picks a model that has a published state; only this side learns either way."
+              >
+                <option value="self">Itself</option>
+                <option value="random">A public model</option>
+              </select>
+            </label>
+            <label className="field" style={{ margin: 0 }}>
+              Foods
+              <select
+                value={foods}
+                disabled={Boolean(live)}
+                onChange={(event) => setFoods(Number(event.target.value))}
+                title="How many foods the board holds. Three is the versus-multi-food round."
+              >
+                <option value={1}>One</option>
+                <option value={2}>Two</option>
+                <option value={3}>Three</option>
+                <option value={4}>Four</option>
+              </select>
+            </label>
+          </>
+        ) : null}
         <label className="field" style={{ margin: 0 }}>
           Reward program
           <button

@@ -114,7 +114,7 @@ class Board:
             height=height,
             seed=0,
             snakes=[snake],
-            food=self.food,
+            foods=[self.food] if self.food is not None else [],
             ticks=self.ticks,
             step_cap=self.step_cap,
             history=frames,

@@ -382,6 +382,9 @@ async def _system_user(session) -> User:
 
 
 SEEDED_PROGRAMS_KEY = "starter_programs_seeded"
+# The starter model's "once" marker. Separate from the programs' marker: an install may have
+# had its sample model deleted deliberately and still want the shipped program.
+SEEDED_MODEL_KEY = "starter_model_seeded"
 
 
 async def _seed_reward_programs(session, admin: User) -> None:
@@ -463,14 +466,23 @@ async def _seed_reward_programs(session, admin: User) -> None:
 
 
 async def _seed_sample_model(session, admin: User) -> None:
-    """Seed one model row. The trainer compiles and trains it on its first pass.
+    """Seed one model row, once. The trainer compiles it on its first pass.
 
     Creating the row alone is not enough: an uncompiled model has no weights and plays like
     a newborn. The web image carries no torch, so the seed is left `pending` for the worker
     rather than built here.
+
+    "Once" is a marker in `global_settings`, not a lookup by slug. Seeding by slug alone
+    could not keep that promise: every start re-created the row, so deleting the starter
+    model brought it back with a new id on the next deploy. That is exactly what happened
+    to model 22 - deleted, then back as model 40 after a deploy.
     """
+    if await session.get(GlobalSetting, SEEDED_MODEL_KEY) is not None:
+        return
+
     found = await session.execute(select(Model).where(Model.slug == "starter-snake"))
     if found.scalars().first() is not None:
+        session.add(GlobalSetting(key=SEEDED_MODEL_KEY, value={"done": True}))
         return
 
     settings = await session.get(GlobalSetting, "board")
@@ -509,6 +521,7 @@ async def _seed_sample_model(session, admin: User) -> None:
             status="pending",
         )
     )
+    session.add(GlobalSetting(key=SEEDED_MODEL_KEY, value={"done": True}))
     log.info("seeded starter-snake at %sx%s, pending compilation", width, height)
 
 

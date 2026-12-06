@@ -6,7 +6,7 @@ import {
   INITIAL_LENGTH,
   type SnakeState,
   UP,
-  spawnFood,
+  refillFood,
 } from "./engine.ts";
 
 /** Slot 0 and slot 1 are exact 180-degree rotations of one another, so neither spawn
@@ -51,6 +51,8 @@ export function createArena(
     decayEvery?: number;
     stepCap?: number;
     swap?: boolean;
+    /** How many foods the board holds. More than one is the versus-with-more-food round. */
+    foods?: number;
   } = {},
 ): ArenaState {
   const layout = spawnLayout(width, height);
@@ -77,13 +79,15 @@ export function createArena(
     // explicitly, because a training episode must be ended only by death or by its program.
     stepCap: options.stepCap ?? 50 * width * height,
     snakes,
+    foods: [],
+    foodCount: Math.max(1, options.foods ?? 1),
     food: null,
     ticks: 0,
     done: false,
     result: null,
     rngState: seed >>> 0,
   };
-  arena.food = spawnFood(arena);
+  refillFood(arena);
   return arena;
 }
 
