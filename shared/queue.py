@@ -33,9 +33,11 @@ DEFAULT_LEARNING_RATE = 1e-3
 
 from shared.models import ModelLog, TrainingJob, User, utcnow
 
-# Two runs at 1024 environments each is about all four cores can hold before they start
-# competing. Four was measured to be slower per job with no gain in throughput.
-MAX_CONCURRENT = 2
+# One run at a time. Two was measured to be slower per job with no gain: a batch of 1024
+# arenas already saturates the container's cores, so the second run only steals ticks from the
+# first and both take longer than they would in sequence. One also means a benchmark or a
+# compile is never queued behind a job for an hour - it waits for one batch boundary.
+MAX_CONCURRENT = 1
 # A person may have one job waiting. Queuing a second only lengthens everyone else's wait.
 MAX_QUEUED_PER_USER = 1
 
