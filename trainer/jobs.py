@@ -116,6 +116,19 @@ async def _random_opponent(
 MAX_TICKS_PER_BATCH = 20_000
 
 
+def warm_start_rounds(warmup: int, kind: str, restored: int) -> int:
+    """How many imitation rounds to run before the batches.
+
+    Zero for anything but a fresh PPO network. The fit exists to teach a policy that cannot
+    play yet; run against a trained one it replaces a good policy with a weaker clone.
+    Measured: model 36 was published at length 40, its second round warm started anyway and
+    was published at 20.
+    """
+    if warmup <= 0 or kind != "ppo" or restored > 0:
+        return 0
+    return warmup
+
+
 def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
     """Restore whatever was saved, keeping the overlap for a resized layer."""
     report: dict[str, Any] = {"restored": 0, "resized": 0, "missing": 0, "unexpected": 0}
@@ -407,9 +420,23 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         )
         rate = controller.start(start_rate)
         trainer.set_rate(rate)
-    warmup = max(0, int(config.get("warmup") or 0))
+    warmup = warm_start_rounds(
+        max(0, int(config.get("warmup") or 0)), kind, int(loaded["restored"] or 0)
+    )
+    requested = max(0, int(config.get("warmup") or 0))
+    if requested and kind == "ppo" and loaded["restored"] > 0:
+        # Never on a model that already has weights. The warm start fits a *fresh* network to
+        # the teacher; run again on a trained one it replaces a good policy with a weaker
+        # clone. Measured: model 36 was published at length 40, its second round warmed
+        # started anyway and was published at 20.
+        append_console(
+            job,
+            f"warm start skipped: {loaded['restored']} tensors restored, "
+            "the run continues from trained weights",
+        )
     if warmup and kind == "ppo":
-        # Supervised, before any reward: play the teacher, fit its moves. A fresh policy dies
+        # Only a fresh network reaches here - `warm_start_rounds` decides. Supervised, before
+        # any reward: play the teacher, fit its moves. A fresh policy dies
         # in about four ticks at 20x20, so reinforcement has almost no food to reinforce.
         #
         # In a thread, like a batch: the fit is minutes of synchronous torch, and a run that
