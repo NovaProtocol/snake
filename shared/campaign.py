@@ -44,9 +44,62 @@ DEFAULTS: dict[str, Any] = {
     # The reward program, already compiled by the browser, carried with the campaign so the
     # worker needs no block-graph implementation.
     "program": {},
+    # Every third round on a strong model is solo: self-play teaches competition, and a policy
+    # that never plays alone forgets how. A model under the target cannot learn from versus at
+    # all - the opponent takes the food and it dies in four ticks.
+    "solo_target": 20,
+    "solo_refresh": 3,
     "enabled": False,
     "runs": {},
+    "plan": {},
 }
+
+# Below this a model still has to learn to survive on an empty board. Above it, an empty board
+# has nothing left to teach and the next lesson is another snake.
+SOLO_TARGET = 20
+# Every third round on a strong model is solo, so a versus policy does not forget solo play.
+SOLO_REFRESH = 3
+
+
+def next_plan(
+    live_length: int | None,
+    runs_done: int,
+    target: int = SOLO_TARGET,
+    refresh: int = SOLO_REFRESH,
+) -> str:
+    """What this model should train on next: `solo` or `versus`.
+
+    Chosen per model, from its own score. A weak model trains alone because a versus board gives
+    it nothing to learn - the opponent eats first and it is dead in four ticks. A strong one
+    trains against itself, because surviving an empty board is already solved. Every `refresh`
+    rounds a strong model takes a solo round anyway, so the versus habit does not cost it the
+    skill it earned.
+    """
+    if live_length is None or int(live_length) < int(target):
+        return "solo"
+    if refresh > 0 and int(runs_done) % int(refresh) == int(refresh) - 1:
+        return "solo"
+    return "versus"
+
+
+async def _live_length(db: AsyncSession, model_id: int) -> int | None:
+    """The model's promoted score, or None when it has never been promoted."""
+    version = (
+        await db.execute(
+            select(ModelVersion).where(
+                ModelVersion.model_id == model_id, ModelVersion.kind == "live"
+            )
+        )
+    ).scalars().first()
+    if version is None:
+        return None
+    score = (version.metrics or {}).get("score")
+    if not isinstance(score, dict):
+        return None
+    length = score.get("length")
+    if isinstance(length, (int, float)):
+        return int(length)
+    return None
 
 
 async def load(db: AsyncSession) -> dict[str, Any]:
@@ -149,8 +202,19 @@ async def advance(db: AsyncSession, job: TrainingJob) -> dict[str, Any] | None:
     config["date_advanced"] = utcnow().replace(tzinfo=None).isoformat(timespec="seconds")
     await save(db, config)
 
+    plan = next_plan(
+        await _live_length(db, next_id),
+        int(runs.get(str(next_id), 0)),
+        int(config.get("solo_target") or SOLO_TARGET),
+        int(config.get("solo_refresh") or SOLO_REFRESH),
+    )
+    plans = dict(config.get("plan") or {})
+    plans[str(next_id)] = plan
+    config["plan"] = plans
+    await save(db, config)
+
     try:
-        queued = await _queue(db, config, next_id, config)
+        queued = await _queue(db, {**config, "mode": plan}, next_id, config)
     except ValueError as caught:
         # A model already in the queue, or one that has been deleted. Recorded, not raised:
         # one bad entry must not take the worker down after a good run.

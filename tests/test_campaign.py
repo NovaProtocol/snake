@@ -12,7 +12,7 @@ import asyncio
 from sqlalchemy import select
 
 from shared import db as shared_db
-from shared.campaign import advance, load, save
+from shared.campaign import advance, load, next_plan, save
 from shared.models import Model, ModelVersion, TrainingJob, User
 from shared.queue import submit
 
@@ -128,3 +128,91 @@ async def _run() -> None:
             assert again is not None and again["model_id"] == first
     finally:
         await _teardown([first, second])
+
+
+# ---------------------------------------------------------------- what each model should train on
+
+
+def test_a_weak_model_trains_alone_and_a_strong_one_against_itself():
+    """Chosen from the model's own score, not from a campaign-wide setting.
+
+    Measured: a 6-length policy on a two-snake board is dead in four ticks and collects nothing,
+    so versus gives it no reward to learn from. A 30-length policy has solved the empty board.
+    """
+    assert next_plan(None, 0) == "solo", "never promoted: it has to learn to survive first"
+    assert next_plan(6, 5) == "solo"
+    assert next_plan(19, 0) == "solo"
+    assert next_plan(20, 0) == "versus"
+    assert next_plan(36, 1) == "versus"
+
+
+def test_a_strong_model_takes_a_solo_round_every_third_time():
+    """Self-play teaches competition; a policy that never plays alone loses the solo skill."""
+    assert [next_plan(30, run) for run in range(7)] == [
+        "versus", "versus", "solo", "versus", "versus", "solo", "versus"
+    ]
+
+
+def test_the_thresholds_are_settings():
+    assert next_plan(15, 0, target=10) == "versus"
+    assert next_plan(15, 1, target=10, refresh=2) == "solo"
+    assert next_plan(15, 0, target=10, refresh=0) == "versus"
+
+
+def test_the_queued_job_uses_the_plan_for_that_model():
+    asyncio.run(_plans())
+
+
+async def _plans() -> None:
+    admin_id, (weak, strong) = await _setup()
+    program = {
+        "ops": [{"out": "c:value", "kind": "constant", "args": [], "config": {"value": 0.0}}],
+        "reward": "c:value",
+        "kills": [],
+        "logs": [],
+    }
+    try:
+        async with shared_db.session_factory()() as session:
+            # The strong model already scores 30: it has a promoted version.
+            session.add(
+                ModelVersion(
+                    model_id=strong,
+                    kind="live",
+                    version=1,
+                    status="ready",
+                    board_w=20,
+                    board_h=20,
+                    metrics={"score": {"length": 30, "food": 27, "ticks": 300}},
+                )
+            )
+            await session.commit()
+
+            admin = await session.get(User, admin_id)
+            job = await submit(
+                session, user=admin, model_id=weak, program=program,
+                batches=1, batch_size=64, mode="solo", trainer="ppo",
+            )
+            job.status = "done"
+            await session.commit()
+
+            config = await load(session)
+            config.update({"enabled": True, "order": [weak, strong], "program": program,
+                           "warmup": 0, "batches": 1, "batch_size": 64, "mode": "solo"})
+            await save(session, config)
+
+            moved = await advance(session, job)
+            assert moved is not None
+            queued = await session.get(TrainingJob, moved["queued"])
+            assert queued.model_id == strong
+            assert queued.mode == "versus", "a promoted 30 trains against itself next"
+            assert (await load(session))["plan"][str(strong)] == "versus"
+
+            # And back the other way: the weak model is put on solo whatever the campaign says.
+            queued.status = "done"
+            await session.commit()
+            moved = await advance(session, queued)
+            again = await session.get(TrainingJob, moved["queued"])
+            assert again.model_id == weak
+            assert again.mode == "solo", "a model with no score trains alone"
+    finally:
+        await _teardown([weak, strong])
