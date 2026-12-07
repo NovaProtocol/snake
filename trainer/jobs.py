@@ -117,15 +117,20 @@ MAX_TICKS_PER_BATCH = 20_000
 
 
 def state_continues(loaded: dict[str, Any]) -> int:
-    """How many tensors the run really continues from, zero when the state does not fit.
+    """How many tensors the run really continues from, zero when this is not trained weights.
 
-    A save from a different graph still matches the shapes that did not change - a linear
-    head's weight is a linear head's weight at any width above it - so `restored > 0` is not
-    evidence of a trained model. Measured on model 38: the graph was replaced, one tensor
-    matched, and the run treated itself as a continuation: it skipped the warm start and
-    started at the resume cap, the two things a fresh network needs most.
+    Two ways a state looks like a continuation and is not. A save from a different graph still
+    matches the shapes that did not change - a linear head's weight is a linear head's weight at
+    any width above it. And a compile *always* saves weights, so a model whose weights were just
+    reset still has a full set of tensors, freshly initialised. Both were measured on model 38:
+    the run skipped the warm start and trained a random net at the resume cap.
+
+    The state carries its own record: `batches` or `episodes` above zero is the only evidence
+    that a training run produced these numbers.
     """
     if int(loaded.get("missing") or 0) or int(loaded.get("resized") or 0):
+        return 0
+    if int(loaded.get("batches") or 0) <= 0 and int(loaded.get("episodes") or 0) <= 0:
         return 0
     return int(loaded.get("restored") or 0)
 
@@ -145,7 +150,14 @@ def warm_start_rounds(warmup: int, kind: str, restored: int) -> int:
 
 def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
     """Restore whatever was saved, keeping the overlap for a resized layer."""
-    report: dict[str, Any] = {"restored": 0, "resized": 0, "missing": 0, "unexpected": 0}
+    report: dict[str, Any] = {
+        "restored": 0,
+        "resized": 0,
+        "missing": 0,
+        "unexpected": 0,
+        "batches": 0,
+        "episodes": 0,
+    }
     if not artifact.exists():
         return report
 
@@ -158,6 +170,12 @@ def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
     # `save_state` writes a torch state_dict under this key - the format the compile step
     # and the promotion benchmark already use, so a browser run and a server run share it.
     tensors = state.get("state_dict") if isinstance(state, dict) else None
+    meta = state.get("meta") if isinstance(state, dict) else None
+    if isinstance(meta, dict):
+        # Provenance: a compile saves freshly initialised weights with no such record, and a
+        # run must not mistake those for something it can continue from.
+        report["batches"] = int(meta.get("batches") or 0)
+        report["episodes"] = int(meta.get("episodes") or 0)
     if not tensors:
         return report
 

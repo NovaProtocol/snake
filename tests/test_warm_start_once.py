@@ -32,13 +32,24 @@ def test_no_rounds_asked_for_means_none():
 def test_a_state_from_another_graph_is_not_a_continuation():
     # Model 38 after its graph was replaced: one tensor happened to match shape, and the run
     # called itself a continuation - skipped the warm start and started at the resume cap.
-    assert state_continues({"restored": 1, "resized": 2, "missing": 8, "unexpected": 3}) == 0
-    assert state_continues({"restored": 6, "resized": 0, "missing": 4, "unexpected": 0}) == 0
+    trained = {"batches": 20, "episodes": 4000}
+    assert state_continues({"restored": 1, "resized": 2, "missing": 8, "unexpected": 3, **trained}) == 0
+    assert state_continues({"restored": 6, "resized": 0, "missing": 4, "unexpected": 0, **trained}) == 0
 
 
-def test_a_full_match_is_a_continuation():
-    assert state_continues({"restored": 10, "resized": 0, "missing": 0, "unexpected": 0}) == 10
+def test_freshly_initialised_weights_are_not_a_continuation():
+    # A compile always saves weights, so a model whose weights were just reset still has a full
+    # set of matching tensors. Only the state's own record says a run produced them.
+    assert state_continues({"restored": 6, "resized": 0, "missing": 0, "unexpected": 0}) == 0
     assert warm_start_rounds(20, "ppo", state_continues(
-        {"restored": 10, "resized": 0, "missing": 0, "unexpected": 0})) == 0
-    assert warm_start_rounds(20, "ppo", state_continues(
-        {"restored": 1, "resized": 2, "missing": 8, "unexpected": 3})) == 20
+        {"restored": 6, "resized": 0, "missing": 0, "unexpected": 0, "batches": 0})) == 20
+    assert state_continues(
+        {"restored": 6, "resized": 0, "missing": 0, "unexpected": 0, "episodes": 900}) == 6
+
+
+def test_a_full_match_from_a_training_run_is_a_continuation():
+    trained = {"restored": 10, "resized": 0, "missing": 0, "unexpected": 0, "batches": 20}
+    assert state_continues(trained) == 10
+    assert warm_start_rounds(20, "ppo", state_continues(trained)) == 0
+    stale = {"restored": 1, "resized": 2, "missing": 8, "unexpected": 3, "batches": 20}
+    assert warm_start_rounds(20, "ppo", state_continues(stale)) == 20
