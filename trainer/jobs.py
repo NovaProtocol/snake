@@ -116,6 +116,20 @@ async def _random_opponent(
 MAX_TICKS_PER_BATCH = 20_000
 
 
+def state_continues(loaded: dict[str, Any]) -> int:
+    """How many tensors the run really continues from, zero when the state does not fit.
+
+    A save from a different graph still matches the shapes that did not change - a linear
+    head's weight is a linear head's weight at any width above it - so `restored > 0` is not
+    evidence of a trained model. Measured on model 38: the graph was replaced, one tensor
+    matched, and the run treated itself as a continuation: it skipped the warm start and
+    started at the resume cap, the two things a fresh network needs most.
+    """
+    if int(loaded.get("missing") or 0) or int(loaded.get("resized") or 0):
+        return 0
+    return int(loaded.get("restored") or 0)
+
+
 def warm_start_rounds(warmup: int, kind: str, restored: int) -> int:
     """How many imitation rounds to run before the batches.
 
@@ -402,7 +416,8 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
 
     # Continuing a trained policy starts at the resume cap, whatever the queue said: job 94
     # took a length-11 policy and lost it in one batch at 1e-3.
-    if loaded["restored"] > 0 and trainer.learning_rate > BatchedTrainer.RESUME_MAX_RATE:
+    continuing = state_continues(loaded)
+    if continuing and trainer.learning_rate > BatchedTrainer.RESUME_MAX_RATE:
         trainer.set_rate(BatchedTrainer.RESUME_MAX_RATE)
 
     rate = getattr(trainer, "learning_rate", None) or getattr(trainer, "step_rate", 0.0)
@@ -416,22 +431,20 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
     )
     if open_ended:
         start_rate = (
-            BatchedTrainer.RESUME_MAX_RATE if loaded["restored"] > 0 else BatchedTrainer.MAX_RATE
+            BatchedTrainer.RESUME_MAX_RATE if continuing else BatchedTrainer.MAX_RATE
         )
         rate = controller.start(start_rate)
         trainer.set_rate(rate)
-    warmup = warm_start_rounds(
-        max(0, int(config.get("warmup") or 0)), kind, int(loaded["restored"] or 0)
-    )
     requested = max(0, int(config.get("warmup") or 0))
-    if requested and kind == "ppo" and loaded["restored"] > 0:
+    warmup = warm_start_rounds(requested, kind, continuing)
+    if requested and kind == "ppo" and continuing:
         # Never on a model that already has weights. The warm start fits a *fresh* network to
         # the teacher; run again on a trained one it replaces a good policy with a weaker
         # clone. Measured: model 36 was published at length 40, its second round warmed
         # started anyway and was published at 20.
         append_console(
             job,
-            f"warm start skipped: {loaded['restored']} tensors restored, "
+            f"warm start skipped: {continuing} tensors restored, "
             "the run continues from trained weights",
         )
     if warmup and kind == "ppo":

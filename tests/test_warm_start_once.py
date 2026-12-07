@@ -7,7 +7,7 @@ length 20. The fit is for a network that cannot play yet; on one that can, it is
 
 from __future__ import annotations
 
-from trainer.jobs import warm_start_rounds
+from trainer.jobs import state_continues, warm_start_rounds
 
 
 def test_a_fresh_ppo_job_imitates_for_the_rounds_it_asked_for():
@@ -27,3 +27,18 @@ def test_only_ppo_can_be_warm_started():
 
 def test_no_rounds_asked_for_means_none():
     assert warm_start_rounds(0, "ppo", 0) == 0
+
+
+def test_a_state_from_another_graph_is_not_a_continuation():
+    # Model 38 after its graph was replaced: one tensor happened to match shape, and the run
+    # called itself a continuation - skipped the warm start and started at the resume cap.
+    assert state_continues({"restored": 1, "resized": 2, "missing": 8, "unexpected": 3}) == 0
+    assert state_continues({"restored": 6, "resized": 0, "missing": 4, "unexpected": 0}) == 0
+
+
+def test_a_full_match_is_a_continuation():
+    assert state_continues({"restored": 10, "resized": 0, "missing": 0, "unexpected": 0}) == 10
+    assert warm_start_rounds(20, "ppo", state_continues(
+        {"restored": 10, "resized": 0, "missing": 0, "unexpected": 0})) == 0
+    assert warm_start_rounds(20, "ppo", state_continues(
+        {"restored": 1, "resized": 2, "missing": 8, "unexpected": 3})) == 20
