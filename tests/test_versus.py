@@ -210,6 +210,57 @@ def test_the_learner_plays_both_seats():
     assert heads == [(1, 3), (4, 2), (1, 3), (4, 2)], heads
 
 
+def test_self_versus_trains_from_both_seats():
+    """Against itself both sides learn.
+
+    The learner takes the far seat on alternate arenas, and the batch is built from that seat's
+    observation - so the same network is trained by the trajectory of both snakes. A frozen
+    copy of another model gets one side only, which is the other test below.
+    """
+    module, _spec = module_and_graph()
+    trainer = PPOTrainer(
+        module,
+        program=PROGRAM,
+        width=6,
+        height=6,
+        batch=6,
+        mode="versus",
+        rollout_ticks=4,
+        seed=2,
+        opponent=SelfOpponent(module, 6, 6),
+    )
+    trainer.reset()
+    assert trainer.seats == [0, 1, 0, 1, 0, 1], trainer.seats
+    seen: list[int] = []
+    observe = trainer._observe_arena
+
+    def spy(arena, index=0):
+        seen.append(index)
+        return observe(arena, index)
+
+    trainer._observe_arena = spy  # type: ignore[method-assign]
+    trainer.train_batch()
+    assert set(seen) == {0, 1}, "one seat never produced a training observation"
+
+
+def test_another_model_is_trained_from_the_learner_seat_only():
+    """`random` is one side: the other model is not this job's to change."""
+    module, _spec = module_and_graph()
+    trainer = PPOTrainer(
+        module,
+        program=PROGRAM,
+        width=6,
+        height=6,
+        batch=6,
+        mode="versus",
+        rollout_ticks=2,
+        seed=2,
+        opponent=prefer(RIGHT),
+    )
+    trainer.reset()
+    assert trainer.seats == [0] * 6, trainer.seats
+
+
 def test_without_an_opponent_the_far_seat_is_told_nothing():
     """The old behaviour, pinned: no opponent means no direction for snake 1."""
     module, _spec = module_and_graph()

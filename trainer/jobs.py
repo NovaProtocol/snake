@@ -391,7 +391,8 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             opponent = await _random_opponent(db, job, width, height)
         if opponent is None:
             opponent = SelfOpponent(module, width, height)
-        append_console(job, f"versus: snake 1 plays as {opponent.label}")
+        seats = "both seats" if getattr(opponent, "bilateral", False) else "the far seat"
+        append_console(job, f"versus: {opponent.label} plays {seats}")
 
     shared = dict(
         program=job.program or {},

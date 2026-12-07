@@ -187,6 +187,12 @@ class PPOTrainer:
         # opponent leaves snake 1 going straight - it walks into the first wall and the
         # learner never meets a policy. `trainer.opponent` plays that seat.
         self.opponent = opponent
+        # Against itself both snakes are the same policy, so the learner takes the far seat on
+        # alternate arenas and both sides of the matchup produce gradients. A frozen copy of
+        # another model is not the learner's to train, so only slot 0 learns there.
+        self.opponent_bilateral = bool(
+            opponent is not None and getattr(opponent, "bilateral", False)
+        )
         # How many foods a board holds. 1 for every pre-existing mode; a versus-with-more-food
         # round asks for more and the engine refills to that count on every bite.
         self.foods = max(1, int(foods))
@@ -257,6 +263,14 @@ class PPOTrainer:
     def reset(self, seeds: list[int] | None = None) -> None:
         self.arenas = []
         self.last_ate = []
+        # Which snake in each arena is the one being trained. Against itself the learner takes
+        # the far seat on alternate arenas, so a batch contains its own play from both sides:
+        # the opponent's decisions are `opponent.act`, and its outcomes never reach the loss.
+        # Against another model only slot 0 learns, which is what "one side" means.
+        self.seats = [
+            1 if (self.mode == "versus" and self.opponent_bilateral and slot % 2) else 0
+            for slot in range(self.batch)
+        ]
         for slot in range(self.batch):
             self.arenas.append(self._spawn(slot, seeds[slot] if seeds else None))
             self.last_ate.append(0)
@@ -266,9 +280,8 @@ class PPOTrainer:
             seed = (self.seed + self.episode * 104_729 + slot * 7_919) & 0xFFFFFFFF
             self.episode += 1
         if self.mode == "versus":
-            # Alternating seats: the learner takes slot 0 on even slots and slot 1 on odd
-            # ones, so over a batch it plays from both spawn points. With a frozen self
-            # opponent that is what trains both sides of the matchup.
+            # Alternating spawns: the learner starts on slot 0 on even arenas and slot 1 on
+            # odd ones, so a batch covers both starting corners as well as both seats.
             return create_versus(
                 self.width, self.height, seed,
                 decay_every=self.decay_every, step_cap=self.step_cap,
@@ -315,10 +328,10 @@ class PPOTrainer:
             arrays.append(np.asarray(data, dtype=np.float32).reshape(shape))
         return arrays
 
-    def _observe_arena(self, arena: Arena) -> list[np.ndarray]:
+    def _observe_arena(self, arena: Arena, index: int = 0) -> list[np.ndarray]:
         return self._arrays(
             build_inputs(
-                arena, 0, self.width, self.height, fields=self.module.extras_fields
+                arena, index, self.width, self.height, fields=self.module.extras_fields
             )
         )
 
@@ -393,8 +406,14 @@ class PPOTrainer:
         for _step in range(ticks):
             if self.should_stop():
                 break
-            observations = [self._observe_arena(arena) for arena in self.arenas]
-            headings = [OUTPUT_ORDER.index(arena.snakes[0].direction) for arena in self.arenas]
+            observations = [
+                self._observe_arena(arena, self.seats[slot])
+                for slot, arena in enumerate(self.arenas)
+            ]
+            headings = [
+                OUTPUT_ORDER.index(arena.snakes[self.seats[slot]].direction)
+                for slot, arena in enumerate(self.arenas)
+            ]
 
             with torch.no_grad():
                 scores = self._masked_scores(self._policy(observations), headings)
@@ -406,26 +425,29 @@ class PPOTrainer:
             row_rewards = [0.0] * self.batch
             row_dones = [0.0] * self.batch
             for slot, arena in enumerate(self.arenas):
-                before_food = arena.snakes[0].food_eaten
-                before_alive = arena.snakes[0].alive
-                directions = [OUTPUT_ORDER[int(chosen[slot])]]
+                seat = self.seats[slot]
+                before_food = arena.snakes[seat].food_eaten
+                before_alive = arena.snakes[seat].alive
+                directions = [snake.direction for snake in arena.snakes]
+                directions[seat] = OUTPUT_ORDER[int(chosen[slot])]
                 if len(arena.snakes) > 1:
                     # `resolve_tick` wants one direction per living snake, so the far seat
                     # must always be answered. With no opponent it keeps going straight,
                     # which is exactly what the old versus path did - by accident.
-                    directions.append(
-                        self.opponent.act(arena, 1)
+                    other = 1 - seat
+                    directions[other] = (
+                        self.opponent.act(arena, other)
                         if self.opponent is not None
-                        else arena.snakes[1].direction
+                        else arena.snakes[other].direction
                     )
                 resolve_tick(arena, directions)
                 stats.ticks += 1
-                snake = arena.snakes[0]
+                snake = arena.snakes[seat]
                 ate = snake.food_eaten > before_food
                 died = before_alive and not snake.alive
                 won = snake.length >= arena.width * arena.height
                 reward, kill, logs = self.program.reward(
-                    arena, 0,
+                    arena, seat,
                     last_ate_tick=self.last_ate[slot],
                     ate=ate, died=died, won=won,
                 )
@@ -460,11 +482,15 @@ class PPOTrainer:
                         "tick": _step,
                         "rollout": ticks,
                         "finished": stats.episodes,
-                        "alive": sum(1 for arena in self.arenas if arena.snakes[0].alive),
+                        "alive": sum(
+                            1
+                            for slot, arena in enumerate(self.arenas)
+                            if arena.snakes[self.seats[slot]].alive
+                        ),
                         "lengths": [
-                            arena.snakes[0].length
-                            for arena in self.arenas
-                            if arena.snakes[0].alive
+                            arena.snakes[self.seats[slot]].length
+                            for slot, arena in enumerate(self.arenas)
+                            if arena.snakes[self.seats[slot]].alive
                         ],
                     }
                 )
@@ -485,7 +511,10 @@ class PPOTrainer:
         # rollout bootstraps from what actually followed instead of from its own predecessor.
         with torch.no_grad():
             tail_value = [float(value) for value in self._values(
-                [self._observe_arena(arena) for arena in self.arenas]
+                [
+                    self._observe_arena(arena, self.seats[slot])
+                    for slot, arena in enumerate(self.arenas)
+                ]
             )]
         flat_rewards = torch.tensor([value for row in rewards for value in row], dtype=torch.float32)
         # Hold the critic inside a range it can be fitted in. In scaled units 50 is fifty

@@ -35,6 +35,10 @@ from shared.engine.observe import build_inputs
 class FrozenOpponent:
     """A network that plays one seat and never learns."""
 
+    # One side learns. Another model's weights are not this job's to change, so its outcomes
+    # stay out of the loss.
+    bilateral = False
+
     def __init__(self, module: torch.nn.Module, width: int, height: int, label: str = "") -> None:
         self.module = module.eval()
         self.width = width
@@ -78,7 +82,11 @@ class FrozenOpponent:
 
 
 class SelfOpponent(FrozenOpponent):
-    """A frozen copy of the learner's own network."""
+    """A copy of the learner's own network, so both sides of the matchup are the same policy."""
+
+    # Both sides learn: with `bilateral` the learner takes the far seat on alternate arenas,
+    # and the whole batch trains the one network from both of them.
+    bilateral = True
 
     def __init__(self, module: torch.nn.Module, width: int, height: int) -> None:
         import copy
