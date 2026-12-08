@@ -888,9 +888,16 @@ async def list_versions(
     return {"data": [model_view(model, [v])[v.kind] for v in versions]}
 
 
+class PublishRequest(BaseModel):
+    """`force` publishes the training state even if it scores below the model's best."""
+
+    force: bool = False
+
+
 @router.post("/{model_id}/publish")
 async def publish(
     model_id: int,
+    payload: PublishRequest | None = None,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -925,6 +932,11 @@ async def publish(
     training.error = None
     metrics = dict(training.metrics or {})
     metrics["publish_requested"] = True
+    if payload is not None and payload.force:
+        # Finishing a campaign: go live with the state the run ended on, whatever it scores.
+        metrics["publish_force"] = True
+    else:
+        metrics.pop("publish_force", None)
     training.metrics = metrics
     await db.commit()
     return {"ok": True, "status": "pending"}

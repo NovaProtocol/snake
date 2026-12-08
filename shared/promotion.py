@@ -70,8 +70,15 @@ async def version_row(db: AsyncSession, model_id: int, kind: str) -> ModelVersio
     return row
 
 
-async def promote_training_state(db: AsyncSession, model: Model) -> dict[str, Any]:
-    """Benchmark the training state and copy it onto the live slot."""
+async def promote_training_state(
+    db: AsyncSession, model: Model, force: bool = False
+) -> dict[str, Any]:
+    """Benchmark the training state and copy it onto the live slot.
+
+    `force` publishes whatever the training state scores, regression or not. That is the honest
+    thing to do when the campaign is finished: what is live should be the state the model ended
+    on, not an earlier artifact the guard kept alive.
+    """
     training = await version_row(db, model.id, "training")
     if training.status != "ready" or not training.onnx_path:
         raise PromotionError("The training state has not been compiled yet", status=409)
@@ -106,7 +113,7 @@ async def promote_training_state(db: AsyncSession, model: Model) -> dict[str, An
         default=None,
     )
     verdict = promotion_verdict(best, after.get("length") if isinstance(after, dict) else None)
-    if verdict == "reject":
+    if verdict == "reject" and not force:
         # Keep what is live. The run still owns the training state, so the next round continues
         # from the weights it produced - only the published artifact stays on the better one.
         rejected = dict(training.metrics or {})

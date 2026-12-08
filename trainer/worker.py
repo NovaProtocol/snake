@@ -389,7 +389,9 @@ async def claim_compile(stop: asyncio.Event) -> bool:
             try:
                 from shared.promotion import promote_training_state
 
-                await promote_training_state(db, model)
+                await promote_training_state(
+                    db, model, force=bool((version.metrics or {}).get("publish_force"))
+                )
                 log.info("published model %s", model.id)
             except Exception as exc:  # noqa: BLE001 - a failed publish must not kill the worker
                 # Recorded on the row, not just logged. The page polls the version and had
