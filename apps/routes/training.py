@@ -188,6 +188,9 @@ class CampaignPut(BaseModel):
     opponent: str | None = Field(default=None, pattern="^(self|random)$")
     food_count: int | None = Field(default=None, ge=1, le=4)
     program: dict[str, Any] | None = None
+    # The best score each model has reached: the bar a publish must clear. Writable because it
+    # also has to be seeded by hand for models whose best predates the guard.
+    best: dict[str, int] | None = None
 
 
 @router.get("/campaign")
