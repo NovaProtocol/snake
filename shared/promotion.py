@@ -25,6 +25,28 @@ from shared.states import publish_copy as publish_state
 logger = logging.getLogger(__name__)
 
 
+# A publish that scores below this fraction of what is already live is a regression and does
+# not ship. Measured: model 38 was live at 51 and its next versus round scored 18; publishing
+# it replaced a good model with a worse one for no reason - the run's weights stay, the public
+# artifact does not.
+KEEP_FRACTION = 0.9
+
+
+def promotion_verdict(
+    previous: float | None, candidate: float | None, keep: float = KEEP_FRACTION
+) -> str:
+    """`keep` when the candidate may go live, `reject` when it is a measured regression.
+
+    Only judged on a number both sides have. A model that has never been promoted has nothing
+    to beat, and a run nobody scored is not evidence of anything.
+    """
+    if candidate is None or previous is None:
+        return "keep"
+    if float(candidate) >= float(previous) * float(keep):
+        return "keep"
+    return "reject"
+
+
 class PromotionError(Exception):
     """The training state cannot be promoted, with a message safe to show a user."""
 
@@ -71,6 +93,33 @@ async def promote_training_state(db: AsyncSession, model: Model) -> dict[str, An
         raise PromotionError(f"could not benchmark the training state: {exc}") from exc
 
     live = await version_row(db, model.id, "live")
+    before = (live.metrics or {}).get("score") or {}
+    after = (training.metrics or {}).get("score") or {}
+    verdict = promotion_verdict(
+        before.get("length") if isinstance(before, dict) else None,
+        after.get("length") if isinstance(after, dict) else None,
+    )
+    if verdict == "reject":
+        # Keep what is live. The run still owns the training state, so the next round continues
+        # from the weights it produced - only the published artifact stays on the better one.
+        rejected = dict(training.metrics or {})
+        rejected["publish_rejected"] = {
+            "previous": before.get("length"),
+            "candidate": after.get("length"),
+            "at": utcnow().replace(tzinfo=None).isoformat(timespec="seconds"),
+        }
+        training.metrics = rejected
+        await db.commit()
+        logger.warning(
+            "model %s: publish rejected, %s < %s live",
+            model.id, after.get("length"), before.get("length"),
+        )
+        return {
+            "ok": False,
+            "rejected": True,
+            "previous": before.get("length"),
+            "candidate": after.get("length"),
+        }
     # The training state is always the newest work, so the live slot mirrors its version
     # rather than inventing a new number.
     live.version = training.version
