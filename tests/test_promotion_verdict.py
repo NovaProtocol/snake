@@ -34,3 +34,12 @@ def test_an_improvement_or_a_small_dip_goes_live(candidate):
 def test_the_guard_is_a_setting():
     assert promotion_verdict(51, 45, keep=0.99) == "reject"
     assert promotion_verdict(51, 45, keep=0.5) == "keep"
+
+
+def test_the_bar_is_the_best_ever_not_the_last_publish():
+    """Anchoring on what is live lets one bad publish lower the bar for every later one.
+
+    Model 38 fell 51 -> 18. Comparing only with 18 would call 16 an improvement.
+    """
+    assert promotion_verdict(51, 16) == "reject"
+    assert promotion_verdict(51, 46) == "keep"

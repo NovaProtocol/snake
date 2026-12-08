@@ -95,29 +95,36 @@ async def promote_training_state(db: AsyncSession, model: Model) -> dict[str, An
     live = await version_row(db, model.id, "live")
     before = (live.metrics or {}).get("score") or {}
     after = (training.metrics or {}).get("score") or {}
-    verdict = promotion_verdict(
-        before.get("length") if isinstance(before, dict) else None,
-        after.get("length") if isinstance(after, dict) else None,
+    # The bar is the best this model has ever scored, not just what is live now. Anchoring on
+    # what is live would let one bad publish lower the bar for every later one: model 38 fell
+    # 51 -> 18, and 16 would then have counted as an improvement.
+    best = max(
+        [value for value in (
+            before.get("length") if isinstance(before, dict) else None,
+            (training.metrics or {}).get("best_length"),
+        ) if isinstance(value, (int, float))],
+        default=None,
     )
+    verdict = promotion_verdict(best, after.get("length") if isinstance(after, dict) else None)
     if verdict == "reject":
         # Keep what is live. The run still owns the training state, so the next round continues
         # from the weights it produced - only the published artifact stays on the better one.
         rejected = dict(training.metrics or {})
         rejected["publish_rejected"] = {
-            "previous": before.get("length"),
+            "previous": best,
             "candidate": after.get("length"),
             "at": utcnow().replace(tzinfo=None).isoformat(timespec="seconds"),
         }
         training.metrics = rejected
         await db.commit()
         logger.warning(
-            "model %s: publish rejected, %s < %s live",
-            model.id, after.get("length"), before.get("length"),
+            "model %s: publish rejected, %s < %s best",
+            model.id, after.get("length"), best,
         )
         return {
             "ok": False,
             "rejected": True,
-            "previous": before.get("length"),
+            "previous": best,
             "candidate": after.get("length"),
         }
     # The training state is always the newest work, so the live slot mirrors its version
@@ -130,6 +137,11 @@ async def promote_training_state(db: AsyncSession, model: Model) -> dict[str, An
     live.error = None
     metrics = dict(training.metrics or {})
     metrics["evaluation"] = report
+    metrics["best_length"] = max(
+        [value for value in (best, (after.get("length") if isinstance(after, dict) else None))
+         if isinstance(value, (int, float))],
+        default=0,
+    )
     live.metrics = metrics
     live.promoted_at = utcnow()
 
