@@ -216,3 +216,49 @@ async def _plans() -> None:
             assert again.mode == "solo", "a model with no score trains alone"
     finally:
         await _teardown([weak, strong])
+
+
+def test_the_bar_for_a_publish_is_the_best_score_the_campaign_remembers():
+    asyncio.run(_bar())
+
+
+async def _bar() -> None:
+    admin_id, (first, second) = await _setup()
+    program = {
+        "ops": [{"out": "c:value", "kind": "constant", "args": [], "config": {"value": 0.0}}],
+        "reward": "c:value",
+        "kills": [],
+        "logs": [],
+    }
+    try:
+        async with shared_db.session_factory()() as session:
+            # Live at 51: a later round scoring 18 must not be published over it.
+            session.add(
+                ModelVersion(
+                    model_id=first, kind="live", version=1, status="ready",
+                    board_w=20, board_h=20,
+                    metrics={"score": {"length": 51, "food": 48, "ticks": 500}},
+                )
+            )
+            await session.commit()
+
+            admin = await session.get(User, admin_id)
+            job = await submit(session, user=admin, model_id=first, program=program,
+                               batches=1, batch_size=64, mode="solo", trainer="ppo")
+            job.status = "done"
+            await session.commit()
+
+            config = await load(session)
+            config.update({"enabled": True, "order": [first, second], "program": program,
+                           "warmup": 0, "batches": 1, "batch_size": 64})
+            await save(session, config)
+            await advance(session, job)
+
+            version = (await session.execute(
+                select(ModelVersion).where(ModelVersion.model_id == first,
+                                           ModelVersion.kind == "training")
+            )).scalars().first()
+            assert (version.metrics or {}).get("best_length") == 51, version.metrics
+            assert (await load(session))["best"][str(first)] == 51
+    finally:
+        await _teardown([first, second])

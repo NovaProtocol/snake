@@ -52,6 +52,9 @@ DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "runs": {},
     "plan": {},
+    # The best score each model has reached, as the campaign has seen it. It is the bar a
+    # publish must clear: a run that scores under it is a regression and stays unpublished.
+    "best": {},
 }
 
 # Below this a model still has to learn to survive on an empty board. Above it, an empty board
@@ -151,7 +154,9 @@ async def _queue(
     )
 
 
-async def _request_publish(db: AsyncSession, model_id: int) -> bool:
+async def _request_publish(
+    db: AsyncSession, model_id: int, best_length: int | None = None
+) -> bool:
     """Ask for the model that just trained to be compiled and promoted.
 
     `status = "pending"` rather than only the flag: the compile step rebuilds the ONNX from
@@ -171,6 +176,10 @@ async def _request_publish(db: AsyncSession, model_id: int) -> bool:
     version.error = None
     metrics = dict(version.metrics or {})
     metrics["publish_requested"] = True
+    if best_length:
+        # The bar the promotion compares against. Carried from here because the campaign is the
+        # one place that remembers a score across compiles, and a compile rewrites `score`.
+        metrics["best_length"] = max(int(metrics.get("best_length") or 0), int(best_length))
     version.metrics = metrics
     await db.commit()
     return True
@@ -189,7 +198,14 @@ async def advance(db: AsyncSession, job: TrainingJob) -> dict[str, Any] | None:
     if not config.get("enabled") or job.model_id not in order:
         return None
 
-    published = await _request_publish(db, job.model_id)
+    bests = dict(config.get("best") or {})
+    finished_key = str(job.model_id)
+    bests[finished_key] = max(
+        int(bests.get(finished_key) or 0),
+        int(await _live_length(db, job.model_id) or 0),
+    )
+    config["best"] = bests
+    published = await _request_publish(db, job.model_id, bests.get(finished_key))
 
     runs = dict(config.get("runs") or {})
     key = str(job.model_id)
