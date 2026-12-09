@@ -20,8 +20,8 @@ silently changes what an existing model reads. Add, do not rename.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 
 @dataclass(frozen=True)

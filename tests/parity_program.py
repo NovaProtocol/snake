@@ -10,7 +10,6 @@ for the TypeScript side to evaluate on the same states.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import subprocess
 import sys
@@ -93,7 +92,7 @@ def main() -> int:
 
     worst = 0.0
     mismatches = 0
-    for i, (a, b) in enumerate(zip(py, js)):
+    for i, (a, b) in enumerate(zip(py, js, strict=False)):
         delta = abs(a["reward"] - b["reward"])
         worst = max(worst, delta)
         if delta > 1e-6 or a["kill"] != b["kill"] or a["logs"] != b["logs"]:

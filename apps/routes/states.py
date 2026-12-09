@@ -31,6 +31,7 @@ from shared.states import (
     summarise,
 )
 
+
 async def _load_public_model(db: AsyncSession, model_id: int) -> Model:
     """A public model, by the same rule the rest of the public routes use."""
     model = await db.get(Model, model_id)

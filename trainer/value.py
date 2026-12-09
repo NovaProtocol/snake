@@ -23,7 +23,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from shared.engine.arena import Arena, DOWN, LEFT, RIGHT, UP
+from shared.engine.arena import DOWN, LEFT, RIGHT, UP, Arena
 
 # Order matters: `state_features` and `Critic` both read this length.
 DIRECTIONS = (UP, DOWN, LEFT, RIGHT)

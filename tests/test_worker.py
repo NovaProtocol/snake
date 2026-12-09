@@ -249,7 +249,7 @@ def test_compile_applies_browser_weights_over_the_stored_state(data_dir):
                 "the upload was not applied; the compile reused the stored state"
             )
             assert any(abs(value - first_value) > 1e-6
-                       for value, first_value in zip(applied, original.values()))
+                       for value, first_value in zip(applied, original.values(), strict=False))
             # The restore report describes the `.pt`; the upload is applied after it, and
             # the proof it landed is the values, which is what the assertions above check.
 

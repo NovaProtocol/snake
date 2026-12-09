@@ -12,15 +12,11 @@ returns `aborted` with the reason, and the caller must treat that as "unknown", 
 
 from __future__ import annotations
 
-import math
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-import torch
-
 from trainer.batched import BatchedTrainer
-from trainer.program import ProgramRunner
 from trainer.to_torch import build
 from trainer.value import state_features
 
@@ -121,7 +117,7 @@ def benchmark(
 
     try:
         module, _, _ = build(definition, width, height)
-    except Exception as caught:  # noqa: BLE001 - a broken graph is a valid answer
+    except Exception as caught:
         result.reason = f"the graph does not build: {caught}"
         return result
 
@@ -137,7 +133,7 @@ def benchmark(
             learning_rate=3e-4,
         )
         trainer.reset()
-    except Exception as caught:  # noqa: BLE001
+    except Exception as caught:
         result.reason = f"could not start: {caught}"
         return result
 
@@ -161,7 +157,7 @@ def benchmark(
             [features] * 4,
             [0.0] * 4,
         )
-    except Exception as caught:  # noqa: BLE001
+    except Exception as caught:
         result.reason = f"the graph does not run: {caught}"
         return result
 
@@ -182,7 +178,7 @@ def benchmark(
             trainer.reset()
             observations = [trainer._observe(slot) for slot in range(real_batch)]
             trainer._forward(observations)
-        except Exception as caught:  # noqa: BLE001
+        except Exception as caught:
             result.reason = f"could not run at batch {real_batch}: {caught}"
             return result
         batch = real_batch
@@ -205,7 +201,7 @@ def benchmark(
         for _ in range(2):
             trainer.reset()
             trainer.train_batch(max_ticks=WARM_TICKS)
-    except Exception as caught:  # noqa: BLE001
+    except Exception as caught:
         result.reason = f"the training loop failed: {caught}"
         return result
 
@@ -214,7 +210,7 @@ def benchmark(
     start = time.perf_counter()
     try:
         stats = trainer.train_batch(max_ticks=ticks)
-    except Exception as caught:  # noqa: BLE001
+    except Exception as caught:
         result.reason = f"the training loop failed: {caught}"
         return result
     sim_elapsed = time.perf_counter() - start

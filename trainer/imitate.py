@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import torch
 from torch.nn import functional as F
@@ -73,17 +74,14 @@ def _collect(
         for index in range(arenas)
     ]
     for _ in range(max_ticks):
-        for slot, arena in enumerate(live):
+        for _slot, arena in enumerate(live):
             if arena.done or not arena.snakes[0].alive:
                 continue
             observations.append(trainer._observe_arena(arena))
             headings.append(OUTPUT_ORDER.index(arena.snakes[0].direction))
             best = teacher_move(arena, 0)
             actions.append(OUTPUT_ORDER.index(best))
-            if mix < 1.0 and chooser.random() > mix:
-                move = _policy_move(trainer, arena)
-            else:
-                move = best
+            move = _policy_move(trainer, arena) if mix < 1.0 and chooser.random() > mix else best
             resolve_tick(arena, [move])
         if all(arena.done or not arena.snakes[0].alive for arena in live):
             break

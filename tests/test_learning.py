@@ -99,7 +99,6 @@ def test_training_improves_food_intake():
 
 def test_each_episode_uses_a_different_seed():
     """One fixed food layout can never generalise."""
-    import torch
 
     from shared.graph import simple_hidden
     from trainer.runner import TrainConfig, Trainer
@@ -317,7 +316,7 @@ def test_the_entropy_weight_anneals_with_the_run():
     Maximising entropy pushes the policy back towards uniform, so a constant weight turns a
     stalled advantage into active unlearning.
     """
-    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch")
 
     from shared.graph import simple_hidden
     from trainer.batched import BatchedTrainer
@@ -343,7 +342,7 @@ def test_a_shortfall_reaches_the_cap_and_the_term_survives_the_anneal():
     batches have to reach the cap, and the coefficient at full progress - the smallest it ever
     gets - has to stay above the point where it can move entropy at all.
     """
-    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch")
 
     from shared.graph import simple_hidden
     from trainer.batched import BatchedTrainer
@@ -486,7 +485,7 @@ def test_bootstrapping_makes_dying_cost_what_it_forgoes():
 
 def test_the_entropy_weight_follows_a_target_in_both_directions():
     """A one-way floor cannot settle: it over-explores or gets outgrown."""
-    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch")
 
     from shared.graph import simple_hidden
     from trainer.batched import BatchedTrainer

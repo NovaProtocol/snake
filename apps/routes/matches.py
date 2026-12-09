@@ -11,8 +11,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from shared.auth import require_admin, require_user
-from shared.db import get_db, session_factory
-from shared.models import GlobalSetting, Match, Model, ModelVersion, Tournament, TournamentEntry, User, utcnow
+from shared.db import get_db
+from shared.models import (
+    GlobalSetting,
+    Match,
+    ModelVersion,
+    Tournament,
+    TournamentEntry,
+    User,
+    utcnow,
+)
 
 router = APIRouter(prefix="/api", tags=["matches"])
 

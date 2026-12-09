@@ -20,7 +20,7 @@ import torch
 from shared.artifacts import state_path_for
 from shared.graph.schema import EXTRAS
 from shared.graph.shapes import Shape, input_shapes
-from trainer.to_torch import GraphModule, build
+from trainer.to_torch import GraphModule
 
 ONNX_INPUT_NAMES: dict[str, str] = {
     "board.self": "self",
@@ -160,7 +160,7 @@ def load_state(
             continue
         if old.dim() == target.dim():
             copy = target.clone()
-            overlap = tuple(slice(0, min(a, b)) for a, b in zip(old.shape, target.shape))
+            overlap = tuple(slice(0, min(a, b)) for a, b in zip(old.shape, target.shape, strict=False))
             copy[overlap] = old[overlap]
             merged[key] = copy
             report["resized"] += 1
@@ -184,7 +184,6 @@ def write_weight_mirror(module, artifact: Path, source: str) -> Path:
     the last compile produced while training wrote its results somewhere the browser never
     read.
     """
-    import json
 
     target = artifact.parent / "weights.json"
     target.parent.mkdir(parents=True, exist_ok=True)

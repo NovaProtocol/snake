@@ -11,18 +11,18 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import torch
 
-from shared.engine.observe import build_inputs, score_direction
+from shared.engine.observe import build_inputs
 from shared.engine.rules import resolve_tick
 from shared.engine.spawn import create_solo, create_versus
-from shared.graph.schema import OUTPUT
 from shared.rewards import Rewards, step_reward, versus_reward
-from trainer.to_torch import GraphModule, build
+from trainer.to_torch import build
 
 
 @dataclass
@@ -251,7 +251,7 @@ class Trainer:
             tensor = (tensor - tensor.mean()) / (tensor.std() + 1e-8)
 
         loss = torch.zeros((), dtype=torch.float32)
-        for log_prob, entropy, advantage in zip(log_probs, entropies, tensor):
+        for log_prob, entropy, advantage in zip(log_probs, entropies, tensor, strict=False):
             loss = loss - log_prob * advantage - self.config.entropy_beta * entropy
 
         self.optimizer.zero_grad()

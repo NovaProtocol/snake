@@ -1,7 +1,10 @@
 """Emit arena states and the interpreter's verdict on them, for the browser to compare."""
 from __future__ import annotations
-import json, sys
+
+import json
+import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from shared.engine.arena import Arena, Snake
 from trainer.program import ProgramRunner

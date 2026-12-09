@@ -43,5 +43,5 @@ def test_canonical_form_is_idempotent():
 
 @pytest.mark.parametrize("bad", ["", "   ", "!!!", "-leading-dash"])
 def test_unusable_names_are_rejected(bad):
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - the point is that it refuses, not which class
         clean_name(bad)

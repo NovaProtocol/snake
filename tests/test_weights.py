@@ -17,6 +17,7 @@ from shared.graph import default_graph, simple_hidden
 from trainer.export import export, load_state, save_state, state_path_for
 from trainer.to_torch import build
 
+
 def probe(width: int = 20, height: int = 20, extras: int = 10):
     """Inputs for one graph, at the widths that graph declares.
 

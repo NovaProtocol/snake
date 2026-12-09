@@ -9,9 +9,9 @@ from sqlalchemy import delete as sql_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.access import require_owner
 from shared.auth import require_user
 from shared.config import get_config
-from apps.access import require_owner
 from shared.db import get_db
 from shared.graph import GraphShapeError, graph_hash, shape_graph
 from shared.models import Model, ModelGraph, ModelVersion, User, utcnow

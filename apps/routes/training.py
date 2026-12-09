@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.auth import require_user
 from apps.access import require_owner
+from shared.auth import require_user
 from shared.db import get_db
 from shared.models import (
     Model,
@@ -29,7 +29,6 @@ from pydantic import BaseModel, Field, model_validator
 
 from shared.queue import (
     MAX_CONCURRENT,
-    queue_position,
     request_cancel,
     submit,
 )
@@ -68,7 +67,7 @@ class TrainSubmit(BaseModel):
     trainer: str = Field(default="policy", pattern="^(policy|ppo|dqn)$")
 
     @model_validator(mode="after")
-    def _check_learner(self) -> "TrainSubmit":
+    def _check_learner(self) -> TrainSubmit:
         # PPO and DQN train one network from one rollout buffer; a population would be silently
         # ignored, and a job that quietly ran a different configuration than it was queued with
         # is worse than a rejection.

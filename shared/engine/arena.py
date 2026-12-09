@@ -56,7 +56,7 @@ class Snake:
     def length(self) -> int:
         return len(self.cells)
 
-    def copy(self) -> "Snake":
+    def copy(self) -> Snake:
         return Snake(
             cells=list(self.cells),
             direction=self.direction,
@@ -254,7 +254,7 @@ class Arena:
 
     def _walls(self, index: int, extra_blocked=()) -> set[tuple[int, int]]:
         """Cells this snake cannot enter. Its own tail is excluded because it vacates."""
-        snake = self.snakes[index]
+        self.snakes[index]
         blocked: set[tuple[int, int]] = set()
         for other_index, other in enumerate(self.snakes):
             if not other.alive:

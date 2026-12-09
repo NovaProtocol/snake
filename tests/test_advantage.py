@@ -31,7 +31,7 @@ def test_standardising_within_one_life_erases_the_outcome():
     """
     torch = pytest.importorskip("torch")
 
-    def per_life(rewards: list[float]) -> "torch.Tensor":
+    def per_life(rewards: list[float]) -> torch.Tensor:
         running, returns = 0.0, []
         for reward in reversed(rewards):
             running = reward + 0.99 * running

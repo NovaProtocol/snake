@@ -30,8 +30,8 @@ def test_a_recovery_resets_the_streak():
 
 def test_the_threshold_is_the_measured_one():
     # 0.85 of 12 is 10.2: 10.1 is a decline, 10.2 is not (strict inequality).
-    assert 10.1 < ROLLBACK_FRACTION * 12.0
-    assert not 10.2 < ROLLBACK_FRACTION * 12.0
+    assert ROLLBACK_FRACTION * 12.0 > 10.1
+    assert not ROLLBACK_FRACTION * 12.0 > 10.2
     assert rollback_streak(score=10.1, best=12.0, streak=0) == 1
     assert rollback_streak(score=10.2, best=12.0, streak=0) == 0
 

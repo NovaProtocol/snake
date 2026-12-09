@@ -3,7 +3,13 @@ from __future__ import annotations
 import pytest
 
 from shared.graph import GraphShapeError, shape_graph
-from shared.graph.schema import PRESETS, default_graph, graph_hash, simple_hidden, sprint_preset
+from shared.graph.schema import (
+    PRESETS,
+    default_graph,
+    graph_hash,
+    simple_hidden,
+    sprint_preset,
+)
 
 
 def test_both_presets_are_valid():
@@ -208,7 +214,7 @@ def test_sprint_has_no_convolution_and_more_parameters():
     assert "conv" not in kinds, "the fast preset must not use convolutions"
     assert "flatten" in kinds
 
-    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch")
 
     from trainer.to_torch import build
 

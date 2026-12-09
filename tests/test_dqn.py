@@ -11,10 +11,9 @@ from __future__ import annotations
 import random
 
 import numpy as np
-import pytest
 import torch
 
-from shared.engine.arena import OUTPUT_ORDER, DOWN, LEFT, RIGHT, UP
+from shared.engine.arena import DOWN, LEFT, OUTPUT_ORDER, RIGHT, UP
 from shared.engine.observe import build_inputs
 from shared.engine.spawn import create_solo
 from trainer.batched import BatchStats
@@ -131,14 +130,14 @@ def test_the_target_network_moves_only_by_the_soft_update():
     with torch.no_grad():
         moved = [
             float((now - previous).abs().sum())
-            for previous, now in zip(before, trainer.target.parameters())
+            for previous, now in zip(before, trainer.target.parameters(), strict=False)
         ]
     with torch.no_grad():
         online = [
             float((now - previous).abs().sum())
             if (now - previous).shape == previous.shape
             else 0.0
-            for previous, now in zip(before, trainer.module.parameters())
+            for previous, now in zip(before, trainer.module.parameters(), strict=False)
         ]
     assert sum(moved) > 0.0, "the soft update must have moved the target"
     assert sum(moved) < sum(online), "the target must lag the online network"

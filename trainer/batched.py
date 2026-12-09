@@ -17,17 +17,17 @@ from __future__ import annotations
 
 import math
 import random
-import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
 from shared.engine.arena import Arena
-from shared.engine.rules import resolve_tick
 from shared.engine.observe import build_inputs
+from shared.engine.rules import resolve_tick
 from shared.engine.spawn import create_solo, create_versus
 from trainer.logits import bounded
 from trainer.program import ProgramRunner

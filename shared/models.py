@@ -18,7 +18,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 def utcnow() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now(dt.UTC)
 
 
 class Base(DeclarativeBase):
@@ -35,7 +35,7 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
 
-    models: Mapped[list["Model"]] = relationship(back_populates="owner")
+    models: Mapped[list[Model]] = relationship(back_populates="owner")
 
 
 class Model(Base):
@@ -51,19 +51,19 @@ class Model(Base):
     date_created: Mapped[dt.datetime] = mapped_column(DateTime, default=utcnow)
 
     owner: Mapped[User] = relationship(back_populates="models")
-    graph: Mapped["ModelGraph | None"] = relationship(
+    graph: Mapped[ModelGraph | None] = relationship(
         back_populates="model", uselist=False, cascade="all, delete-orphan"
     )
-    rewards: Mapped["RewardConfig | None"] = relationship(
+    rewards: Mapped[RewardConfig | None] = relationship(
         back_populates="model", uselist=False, cascade="all, delete-orphan"
     )
-    logs: Mapped[list["ModelLog"]] = relationship(
+    logs: Mapped[list[ModelLog]] = relationship(
         back_populates="model", cascade="all, delete-orphan"
     )
-    versions: Mapped[list["ModelVersion"]] = relationship(
+    versions: Mapped[list[ModelVersion]] = relationship(
         back_populates="model", cascade="all, delete-orphan"
     )
-    states: Mapped[list["ModelState"]] = relationship(
+    states: Mapped[list[ModelState]] = relationship(
         back_populates="model", cascade="all, delete-orphan"
     )
 
@@ -302,7 +302,7 @@ class ModelLog(Base):
     source: Mapped[str] = mapped_column(String(16), default="trainer")
     line: Mapped[str] = mapped_column(Text)
 
-    model: Mapped["Model"] = relationship(back_populates="logs")
+    model: Mapped[Model] = relationship(back_populates="logs")
 
 
 class BenchmarkRequest(Base):

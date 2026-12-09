@@ -152,7 +152,7 @@ def test_partial_shapes_report_a_bad_terminal_node():
     for node in bad["nodes"]:
         if node["id"] == "head":
             node["config"]["units"] = 7
-    shapes, failure = shape_graph_partial(bad, 20, 20)
+    _shapes, failure = shape_graph_partial(bad, 20, 20)
     assert failure is not None
     assert failure.node_id == "scores"
 
@@ -279,7 +279,7 @@ def test_leaderboard_is_scoped_to_one_board(user, client, admin):
     import asyncio
 
     from shared.db import session_factory
-    from shared.models import Model, ModelVersion, utcnow
+    from shared.models import Model, ModelVersion
     from trainer.worker import compile_training_version
 
     async def _promote(size: int, name: str) -> int:
@@ -397,9 +397,9 @@ def test_tail_cost_is_charged_when_the_path_closes():
 
 def test_free_space_budget_ends_a_stalled_episode():
     """The budget is free cells, not a fixed cap, so it shrinks as the board fills."""
-    from trainer.runner import TrainConfig, Trainer
     from shared.graph import PRESETS
     from shared.rewards import Rewards
+    from trainer.runner import TrainConfig, Trainer
 
     config = TrainConfig(
         width=12, height=12, episodes=1, seed=5, step_cap=10**9,

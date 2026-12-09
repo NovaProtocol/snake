@@ -96,7 +96,7 @@ async def promote_training_state(
 
     try:
         report = await run_exclusive(work)
-    except Exception as exc:  # noqa: BLE001 - a broken artifact must not go live
+    except Exception as exc:
         raise PromotionError(f"could not benchmark the training state: {exc}") from exc
 
     live = await version_row(db, model.id, "live")

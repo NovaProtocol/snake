@@ -31,8 +31,9 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import torch
@@ -551,7 +552,7 @@ class PPOTrainer:
         # Lengths of whoever survived the rollout. Without this the curve only counts lives
         # that ended, so a policy that stops dying inside 128 ticks reports fewer lives, less
         # food and a *lower* mean length - the best possible result looks like a collapse.
-        for slot, arena in enumerate(self.arenas):
+        for _slot, arena in enumerate(self.arenas):
             if arena.snakes[0].alive:
                 stats.lengths.append(arena.snakes[0].length)
         stats.complete = True

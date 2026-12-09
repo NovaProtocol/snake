@@ -197,7 +197,8 @@ def evaluate_solo(
         elif arena.result == "stepcap":
             timed_out += 1
 
-    mean = lambda values: sum(values) / len(values) if values else 0.0
+    def mean(values: list[float]) -> float:
+        return sum(values) / len(values) if values else 0.0
 
     return {
         "mode": "solo",
@@ -275,7 +276,8 @@ def evaluate_versus(
         else:
             draws += 1
 
-    mean = lambda values: sum(values) / len(values) if values else 0.0
+    def mean(values: list[float]) -> float:
+        return sum(values) / len(values) if values else 0.0
 
     return {
         "mode": "versus",

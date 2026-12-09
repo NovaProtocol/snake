@@ -34,7 +34,7 @@ class Rewards:
     max_steps_without_food: int = DEFAULTS["max_steps_without_food"]
 
     @classmethod
-    def from_row(cls, row: RewardConfig | None) -> "Rewards":
+    def from_row(cls, row: RewardConfig | None) -> Rewards:
         if row is None:
             return cls()
         return cls(

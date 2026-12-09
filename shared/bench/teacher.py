@@ -151,7 +151,7 @@ def collect(width: int, height: int, games: int, seed: int, step_cap: int):
                 break
             best = teacher_move(arena, 0)
             built = build_inputs(arena, 0, width, height)
-            base = {
+            {
                 "extras": np.asarray(built["extras"][0], dtype=np.float32),
                 "self": np.asarray(built["board.self"][0], dtype=np.float32),
             }
@@ -167,7 +167,6 @@ def collect(width: int, height: int, games: int, seed: int, step_cap: int):
 
 def _candidate_row(arena, direction, width, height) -> np.ndarray:
     """Build the feature row the browser would send for this candidate."""
-    from shared.engine.observe import build_inputs as _build
 
     snake = arena.snakes[0]
     head = snake.head

@@ -134,7 +134,7 @@ def fits(definition: dict[str, Any], stored: dict[str, Any] | None,
         return False
     try:
         wanted = parameter_shapes(definition, board[0], board[1])
-    except Exception:  # noqa: BLE001 - an unbuildable graph does not fit anything
+    except Exception:
         return False
     have: dict[str, tuple[int, ...]] = {}
     for name, item in (stored or {}).get("tensors", {}).items():

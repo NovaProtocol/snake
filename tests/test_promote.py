@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-import io
-
-import pytest
-from sqlalchemy import select
 
 from shared.db import session_factory
-from shared.models import Model, ModelGraph, ModelVersion
+from shared.models import Model
 from trainer.worker import compile_training_version
 
 

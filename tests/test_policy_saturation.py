@@ -8,7 +8,7 @@ was a hard argmax and the gradient through it was zero - the entropy weight coul
 from __future__ import annotations
 
 import json
-import math
+from typing import ClassVar
 
 import pytest
 import torch
@@ -223,7 +223,7 @@ def test_rollback_does_not_halve_a_rate_ppo_owns():
     snapshot = {name: tensor.detach().clone() for name, tensor in module.state_dict().items()}
 
     class Job:
-        console: list = []
+        console: ClassVar[list] = []
 
     for _ in range(3):
         apply_rollback(

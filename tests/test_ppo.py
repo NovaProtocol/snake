@@ -13,7 +13,6 @@ import math
 import pytest
 import torch
 
-from shared.engine.arena import OUTPUT_ORDER
 from trainer.ppo import PPOTrainer
 from trainer.replay import reverse_index
 from trainer.to_torch import build
@@ -291,7 +290,6 @@ def test_the_value_target_is_clipped(module_and_def):
     trainer.reset()
     trainer.train_batch()
     # A rollout whose returns are astronomically large must not produce an astronomical loss.
-    count = 64
     rollout = trainer._rollout(
         [[trainer._observe_arena(trainer.arenas[0])] * 2] * 8,
         [[0, 0]] * 8,

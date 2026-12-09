@@ -10,11 +10,11 @@ from pathlib import Path
 from sqlalchemy import inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from apps.starter_programs import STARTER_PROGRAMS
 from shared.auth import hash_password
 from shared.config import get_config
 from shared.db import engine, session_factory
 from shared.graph import default_graph, graph_hash
-from apps.starter_programs import STARTER_PROGRAMS
 from shared.models import (
     Base,
     GlobalSetting,
@@ -100,7 +100,7 @@ async def _drop_stale_constraints(connection: AsyncConnection, tables: list[str]
                 # from the model, copy the rows, drop the old one. Only reached on a local
                 # database; MySQL takes the ALTER above.
                 await _rebuild_without_constraint(connection, table, columns)
-        except Exception:  # noqa: BLE001 - a failed cleanup must not stop startup
+        except Exception:
             log.exception("could not drop the stale constraint on %s", table)
 
 
@@ -175,7 +175,7 @@ async def _loosen_columns(connection: AsyncConnection, tables: list[str]) -> Non
                     # schema from the model, so it is already correct there.
                     continue
                 log.info("loosened %s.%s", table, column)
-            except Exception as caught:  # noqa: BLE001 - a migration must not stop the boot
+            except Exception as caught:
                 log.warning("could not loosen %s.%s: %s", table, column, caught)
 
 
@@ -454,7 +454,7 @@ async def _seed_reward_programs(session, admin: User) -> None:
                     )
                 )
             added += 1
-        except Exception:  # noqa: BLE001 - never block startup over a seed row
+        except Exception:
             log.warning("could not install the %s reward program", name)
     if added:
         log.info("installed %d starter reward programs", added)

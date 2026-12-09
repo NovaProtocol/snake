@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from shared.engine.arena import DOWN, LEFT, RIGHT, UP, Arena, Snake
-from shared.extras import LEGACY_EXTRAS, order_fields
+from shared.extras import order_fields
 
 FOOD = "food"
 DIRECTIONS = (UP, DOWN, LEFT, RIGHT)
@@ -150,7 +151,7 @@ def _trail_plane(arena: Arena, index: int, width: int, height: int) -> list[floa
     plane = [0.0] * (width * height)
     occupied = {y * width + x for x, y in arena.snakes[index].cells}
 
-    depth = len(arena.history)
+    len(arena.history)
     for offset, frame in enumerate(reversed(arena.history)):
         # The newest frame is the board before the last move, so age = offset + 1.
         weight = 1.0 - offset / max(1, HISTORY)

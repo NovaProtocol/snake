@@ -24,11 +24,11 @@ from __future__ import annotations
 import copy
 import random
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 import torch
 
-from trainer.batched import BatchStats, BatchedTrainer, GraphModule
+from trainer.batched import BatchedTrainer, BatchStats, GraphModule
 
 
 @dataclass

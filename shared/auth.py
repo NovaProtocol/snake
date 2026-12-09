@@ -71,7 +71,7 @@ def verify_password(password: str, stored: str | None) -> bool:
 
 def create_token(user_id: int) -> str:
     config = get_config()
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     payload = {
         "iss": ISS,
         "aud": AUD,

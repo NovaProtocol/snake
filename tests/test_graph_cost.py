@@ -48,7 +48,7 @@ def test_the_estimate_matches_the_parameters_actually_built():
     board was charged as if its input matched its filter count. Comparing against the real
     parameter count is what catches that class of error.
     """
-    torch = pytest.importorskip("torch")
+    pytest.importorskip("torch")
 
     from trainer.to_torch import build
 

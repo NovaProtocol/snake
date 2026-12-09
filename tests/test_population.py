@@ -87,7 +87,7 @@ def test_a_loser_is_replaced_by_a_copy_not_by_an_average():
         assert donor in winners
         for a, b in zip(
             trainer.modules[loser].state_dict().values(),
-            trainer.modules[donor].state_dict().values(),
+            trainer.modules[donor].state_dict().values(), strict=False,
         ):
             assert torch.equal(a, b), "a replacement must be the winner's weights, value for value"
         # The optimiser's moments belonged to the policy that just got thrown away.

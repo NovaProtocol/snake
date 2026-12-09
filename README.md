@@ -17,9 +17,9 @@ shared/    game engine, graph IR, match protocol, rewards, DB models
 
 Inference happens in two places, from one rulebook:
 
-- **Browser** — `/app/play` runs both modes client-side on the compiled ONNX. Both
+- **Browser**: `/app/play` runs both modes client side on the compiled ONNX. Both
   snakes act on a barrier: a tick resolves only after every model answers.
-- **Server** — ranked matches and tournaments use the same `resolve_tick`, with an
+- **Server**: ranked matches and tournaments use the same `resolve_tick`, with an
   `asyncio.gather` barrier so a slow model delays the tick for everyone.
 
 `shared/engine` and `frontend/src/game` are pinned against the same golden vectors
@@ -37,7 +37,7 @@ ONNX artifact and hash:
 
 Nothing else writes the public row, so a training run cannot change what a published model
 plays. `private` reports `fit: false` when its tensors were trained on a different graph than
-the editor now holds — that is a reported state, not an error, and the next run re-syncs it.
+the editor now holds. That is a reported state, and the next run re-syncs it.
 
 Weights and the compiled artifact live in the state row itself (tensors base64-encoded), so a
 graph and its weights always travel together. Editing a graph keeps every tensor that still
@@ -63,11 +63,11 @@ lives in that dialog rather than on the row so it is never one stray click away.
 
 **Copy** makes a new model of yours from the network you are looking at: the graph always,
 the trained weights only if you tick the box (off by default, because the usual copy is "same
-architecture, fresh start" for an A/B). Nothing else comes along — no versions, logs, reward
+architecture, fresh start" for an A/B). Nothing else comes along: no versions, logs, reward
 config or jobs.
 
 Any model you may *see* can be copied: your own, or somebody's public one. The weights you
-may copy follow the same rule the state endpoints enforce — your own private state, or a
+may copy follow the same rule the state endpoints enforce: your own private state, or a
 public model's published state. A private model's weights are unreachable this way, and
 neither is a public model's unpublished training run. A copy always starts **private**, so
 copying someone's model never republishes it under your name as a side effect.
@@ -125,7 +125,7 @@ groups:
 body was there, 1 for the tail cell that just moved off it, 0 when it was never mine, is
 occupied now, or is off the board. Where `fatal_*` says a move ends the episode, this says it
 would be circling. Four numbers instead of four hundred, for a graph that wants the cheap
-version — the plane sees the shape of the loop, these see only the next step.
+version. The plane sees the shape of the loop, these see only the next step.
 
 `food_dx`/`food_dy` are the **nearest** food, by Manhattan distance, with ties broken by
 position so both engines choose the same cell. There is one food today; the rule is written
@@ -158,9 +158,9 @@ order. Only tensor-shape errors are reported, and they name the node that would 
 
 ## Game modes
 
-**Solo** — one snake, maximise length in minimum ticks. Score is length.
+**Solo**: one snake, maximise length in minimum ticks. Score is length.
 
-**Versus** — two snakes, simultaneous ticks. Score starts at one grace period, each food
+**Versus**: two snakes, simultaneous ticks. Score starts at one grace period, each food
 buys another, and it drains 1 point per `decay_every` ticks. At zero the snake is
 eliminated, so circling cannot stall a match.
 
@@ -244,7 +244,7 @@ The fixed reward terms can be replaced with a **typed block graph** that compute
 training reward. Each model can have its own, saved as private (only the owner sees it) or
 public (anyone can read it).
 
-Ports carry a type — number, position, true/false, or a list of areas — so a position
+Ports carry a type (number, position, true/false, or a list of areas), so a position
 cannot be wired into a multiplier and silently read as zero. Sources read the snake (length,
 head, tail, neck, food eaten, score, alive), the board (food position, size, tick, open
 areas) and the game (ticks since food, reachable cells, whether the tail is still reachable).
@@ -252,7 +252,7 @@ Operators cover arithmetic, comparison, boolean logic, if/then/else, distance (E
 Manhattan, and only the chosen one is computed), path finding, and counting open areas.
 Exactly one Reward block is allowed, and it is what the model is trained against.
 
-`neck` and "last move" are derived from the body — the cell behind the head — so nothing
+`neck` and "last move" are derived from the body, the cell behind the head, so nothing
 needs saving and it stays correct across a reset. A length-1 snake has no second cell, and
 that case falls back to the head rather than reading out of bounds.
 
@@ -263,7 +263,7 @@ trains, it just drowns out every other term.
 One preset ships: **Default**, owned by the `system` account and public. The system account
 is what makes it a reference rather than somebody's working copy; an admin may still edit
 it, because a starter nobody can fix is worse than no starter. It is installed **once**, by
-a marker in `global_settings` — the earlier seeder matched by name on every start, so a
+a marker in `global_settings`. The earlier seeder matched by name on every start, so a
 program you deleted came back with a new id on the next deploy. Programs that were once
 shipped here (Early game, Route, Route-endgame) are ordinary library entries now: keep them
 or delete them, the server no longer installs them.
@@ -349,25 +349,10 @@ Four rules make it readable, all in `frontend/src/train/timeline.ts`:
 - **the frame a run ends on is always kept.** Sampling skips ticks; when the skipped one was the
   death, the board froze on a live snake with no border. `finish()` appends the end of the run.
 
-### Why the browser no longer trains
-
-It did, on jax-js, writing the same weights the server wrote. It was removed for three
-reasons, in order of how much they cost:
-
-- **Throughput.** A tab ran at a few percent of one server worker, and the server worker runs
-  at 1024 arenas a batch.
-- **A second writer.** Two trainers writing one model meant the last one to finish won, and
-  neither knew about the other. That is the kind of bug that only appears when both are busy.
-- **A second network.** The browser rebuilt the model from a JSON tensor mirror. A mirror can
-  disagree with the tensors next to it, and when it did, nobody could see it.
-
-`@jax-js/jax` remains for the graph editor's shape and cost arithmetic, which is arithmetic on
-the graph and needs no weights.
-
 ## Account types
 
-- **user** — owns models, graphs, reward settings, and training runs.
-- **admin** — plus: board size, decay interval, match step cap, user management,
+- **user**: owns models, graphs, reward settings, and training runs.
+- **admin**: plus board size, decay interval, match step cap, user management,
   model listing, tournaments, and server/training status.
 
 The admin account is seeded from `ADMIN_USER` / `ADMIN_PASS` and reconciled on every

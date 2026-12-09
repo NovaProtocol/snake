@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from shared.models import Base, Model, TrainingJob, User
+from shared.models import Base, Model, User
 from shared.queue import claim_next, request_cancel, submit
 
 

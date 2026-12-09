@@ -20,10 +20,10 @@ os.environ["ADMIN_PASS"] = "admin-password"
 os.environ["COOKIE_SECURE"] = "false"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_DATA}/test.db"
 
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
-from apps import create_app  # noqa: E402
-from shared import db as shared_db  # noqa: E402
+from apps import create_app
+from shared import db as shared_db
 
 
 def _enforce_foreign_keys() -> None:
@@ -35,7 +35,7 @@ def _enforce_foreign_keys() -> None:
     from sqlalchemy import event
 
     @event.listens_for(shared_db.engine().sync_engine, "connect")
-    def _fk_on(dbapi_connection, _record):  # noqa: ANN001
+    def _fk_on(dbapi_connection, _record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()

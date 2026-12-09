@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -139,7 +138,7 @@ def read_only(client: Client) -> None:
     ok("validate accepts trail + Loop + fatal fields", status == 200 and validated.get("ok"), validated)
     shapes = (validated or {}).get("shapes") or {}
     ok("the trail node has a shape", "trail" in shapes, sorted(shapes))
-    ok("the trail is one board", shapes.get("trail") == "1×20×20", shapes.get("trail"))
+    ok("the trail is one board", shapes.get("trail") == "1x20x20", shapes.get("trail"))
     extras_node = next(
         node["id"]
         for node in definition["nodes"]
@@ -342,7 +341,7 @@ def copy_and_settings(client: Client) -> None:
         ok("the new name is stored", after.get("name") == name + " renamed", after.get("name"))
         ok("the model is public", after.get("is_public") is True, after.get("is_public"))
 
-        status, public_state = client.get(f"/api/public/models/{copy_id}/state")
+        status, _public_state = client.get(f"/api/public/models/{copy_id}/state")
         ok("a published model's state is served publicly", status in (200, 404), status)
     finally:
         ok("scratch copy deleted", client.delete(f"/api/models/{copy_id}")[0] == 204)

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 
 def test_models_require_auth(client):
     client.cookies.clear()

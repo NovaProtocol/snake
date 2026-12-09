@@ -8,12 +8,9 @@ batch - not helpers - because the defect was in the wiring, not in a formula.
 
 from __future__ import annotations
 
-import json
-
-import pytest
 import torch
 
-from shared.engine.arena import DOWN, OUTPUT_ORDER, RIGHT, UP
+from shared.engine.arena import OUTPUT_ORDER, RIGHT, UP
 from shared.engine.observe import build_inputs
 from shared.engine.rules import resolve_tick
 from shared.engine.spawn import create_versus
@@ -93,7 +90,7 @@ def module_and_graph(width: int = 6, height: int = 6):
 
 def prefer(direction: tuple[int, int]) -> FrozenOpponent:
     """An opponent with its scores pinned: the named direction wins whenever it is offered."""
-    module, spec = module_and_graph()
+    module, _spec = module_and_graph()
     head = module.ops["head"]
     assert isinstance(head, torch.nn.Linear)
     with torch.no_grad():
@@ -153,7 +150,7 @@ def test_a_real_versus_batch_calls_the_opponent_and_keeps_it_alive():
     Counts the calls (the trainer must hand the far seat a move every tick) and records the
     last tick the opponent acted on: a straight-line snake at this spawn dies by tick four.
     """
-    module, spec = module_and_graph()
+    module, _spec = module_and_graph()
     pinned = prefer(RIGHT)
 
     class Counting:

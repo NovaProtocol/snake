@@ -27,15 +27,15 @@ from shared.models import ModelGraph, ModelState, ModelVersion, TrainingJob, utc
 from shared.queue import append_console, append_history, append_model_log, finish
 from shared.series import append_point
 from shared.states import write_private
-from trainer.batched import BatchStats, BatchedTrainer
-from trainer.dqn import DQNTrainer
-from trainer.ppo import PPOTrainer
+from trainer.batched import BatchedTrainer, BatchStats
 from trainer.controller import RateController
-from trainer.population import PopulationTrainer
+from trainer.dqn import DQNTrainer
 from trainer.export import export as export_onnx
-from trainer.imitate import teacher_warm_start
 from trainer.export import save_state, write_weight_mirror
+from trainer.imitate import teacher_warm_start
 from trainer.opponent import FrozenOpponent, SelfOpponent, from_state
+from trainer.population import PopulationTrainer
+from trainer.ppo import PPOTrainer
 from trainer.to_torch import build
 from trainer.worker import model_dir
 
@@ -54,7 +54,7 @@ async def _run_blocking(db: AsyncSession, job: TrainingJob, loop, work):
     def run() -> None:
         try:
             outcome["value"] = work()
-        except Exception as caught:  # noqa: BLE001 - reported by the caller
+        except Exception as caught:
             outcome["error"] = caught
 
     worker = loop.run_in_executor(None, run)
@@ -163,7 +163,7 @@ def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
 
     try:
         state = torch.load(artifact, map_location="cpu", weights_only=True)
-    except Exception:  # noqa: BLE001 - an unreadable file must not stop the job
+    except Exception:
         log.warning("could not read %s; starting from initial weights", artifact)
         return report
 
@@ -194,7 +194,7 @@ def load_weights(module: torch.nn.Module, artifact: Path) -> dict[str, Any]:
         # Resized: copy the overlap and leave the rest at its initial value, so a widened
         # layer keeps what it learned instead of restarting.
         merged = target.clone()
-        slices = tuple(slice(0, min(a, b)) for a, b in zip(target.shape, source.shape))
+        slices = tuple(slice(0, min(a, b)) for a, b in zip(target.shape, source.shape, strict=False))
         merged[slices] = source[slices]
         loaded[name] = merged
         report["resized"] += 1
@@ -541,10 +541,10 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
         loop = asyncio.get_running_loop()
         outcome: dict = {}
 
-        def run_batch() -> None:
+        def run_batch(outcome: dict = outcome) -> None:
             try:
                 outcome["stats"] = trainer.train_batch(max_ticks=MAX_TICKS_PER_BATCH)
-            except Exception as caught:  # noqa: BLE001 - reported below
+            except Exception as caught:
                 outcome["error"] = caught
 
         worker = loop.run_in_executor(None, run_batch)
@@ -850,7 +850,7 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
             # `_names` is already the ONNX input names in contract order.
             compiled = export_onnx(publish, list(_names), width, height, artifact)
             onnx_bytes = compiled.read_bytes()
-        except Exception as caught:  # noqa: BLE001 - a failed export must not end the run
+        except Exception as caught:
             onnx_bytes = None
             append_console(job, f"onnx export failed this batch: {caught}")
         await write_private(
@@ -951,5 +951,5 @@ async def run_job(db: AsyncSession, job: TrainingJob) -> None:
                 + (f", queued job {moved['queued']}" if moved.get("queued") else ""),
             )
             await db.commit()
-    except Exception as caught:  # noqa: BLE001 - a campaign must never fail a training run
+    except Exception as caught:
         log.warning("campaign advance failed after job %s: %s", job.id, caught)

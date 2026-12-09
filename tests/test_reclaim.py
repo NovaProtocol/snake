@@ -11,13 +11,12 @@ import datetime as dt
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from shared.models import Base, Model, TrainingJob, User
+from shared.models import Base, Model, TrainingJob, User, utcnow
 from shared.queue import (
     STALE_AFTER_SECONDS,
     reclaim_stale,
     request_cancel,
 )
-from shared.models import utcnow
 
 
 async def with_db(body):

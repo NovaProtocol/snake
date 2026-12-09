@@ -26,7 +26,8 @@ from __future__ import annotations
 import copy
 import math
 import random
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import torch
@@ -165,7 +166,7 @@ class DQNTrainer:
         There is nothing to anneal here: epsilon is the exploration schedule and it decays with
         episodes completed, not with a fraction of a planned run.
         """
-        return None
+        return
 
     def observe_entropy(self, mean_entropy: float) -> None:
         return None
@@ -394,7 +395,7 @@ class DQNTrainer:
 
         with torch.no_grad():
             for target_parameter, parameter in zip(
-                self.target.parameters(), self.module.parameters()
+                self.target.parameters(), self.module.parameters(), strict=False
             ):
                 target_parameter.data.mul_(1.0 - self.TARGET_UPDATE).add_(
                     parameter.data, alpha=self.TARGET_UPDATE

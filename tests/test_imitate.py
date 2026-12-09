@@ -9,17 +9,14 @@ move far better than chance, and a short warm start stops the policy from dying 
 
 from __future__ import annotations
 
-import json
-
 import torch
 
-from trainer.imitate import _collect, _fit, teacher_warm_start
-from trainer.ppo import PPOTrainer
-from trainer.to_torch import build
-from shared.engine.arena import OUTPUT_ORDER
 from shared.engine.observe import choose_direction
 from shared.engine.rules import resolve_tick
 from shared.engine.spawn import create_solo
+from trainer.imitate import _collect, _fit, teacher_warm_start
+from trainer.ppo import PPOTrainer
+from trainer.to_torch import build
 
 PROGRAM = {
     "ops": [
@@ -88,7 +85,7 @@ def _accuracy(trainer, observations, actions, headings) -> float:
     with torch.no_grad():
         logits = trainer._masked_scores(trainer._policy(observations), headings)
     predicted = logits.argmax(dim=1).tolist()
-    return sum(1 for p, a in zip(predicted, actions) if p == a) / len(actions)
+    return sum(1 for p, a in zip(predicted, actions, strict=False) if p == a) / len(actions)
 
 
 def test_a_warm_started_policy_survives_and_eats():

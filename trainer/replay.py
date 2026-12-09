@@ -22,8 +22,8 @@ from __future__ import annotations
 
 import random
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
 
 from shared.engine.arena import DIRECTIONS, OUTPUT_ORDER, Arena, Snake
 
@@ -62,7 +62,7 @@ class Board:
         return tuple((packed[i], packed[i + 1]) for i in range(0, len(packed), 2))
 
     @classmethod
-    def capture(cls, arena: Arena, index: int = 0) -> "Board":
+    def capture(cls, arena: Arena, index: int = 0) -> Board:
         snake = arena.snakes[index]
         return cls(
             cells=cls._pack(snake.cells),
@@ -187,4 +187,4 @@ def reverse_index(heading: int) -> int:
     return 1
 
 
-__all__ = ["Board", "Transition", "Replay", "mask_reverse", "reverse_index", "DIRECTIONS"]
+__all__ = ["DIRECTIONS", "Board", "Replay", "Transition", "mask_reverse", "reverse_index"]

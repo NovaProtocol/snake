@@ -1,0 +1,27 @@
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# B008: Depends(...) in a default argument is how FastAPI injects dependencies.
+ignore = ["B008", "E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["shared", "trainer", "api"]
+
+[tool.mypy]
+python_version = "3.14"
+plugins = ["pydantic.mypy"]
+explicit_package_bases = true
+namespace_packages = true
+ignore_missing_imports = true
+warn_unused_configs = true
+
+[tool.ruff.lint.per-file-ignores]
+# These import after setting environment or sys.path on purpose.
+"apps/config.py" = ["E402"]
+"apps/routes/training.py" = ["E402"]
+"shared/queue.py" = ["E402"]
+"tests/conftest.py" = ["E402"]
+"tests/live_check.py" = ["E402"]

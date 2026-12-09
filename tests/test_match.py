@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
 from shared.engine.spawn import create_versus
 from shared.match import aggregate, run_match
 

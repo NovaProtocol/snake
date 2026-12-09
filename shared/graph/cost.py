@@ -28,7 +28,6 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from shared.graph.schema import graph_hash
 from shared.graph.shapes import shape_graph_partial
 
 FLOAT = 4
@@ -107,7 +106,7 @@ def estimate_graph(
     # Partial, not strict: a half-built graph must still be saveable, and an unwired block costs
     # nothing because nothing reaches the output through it. A strict walk would refuse the save
     # for a node someone had just dropped and not yet connected, which the builder allows.
-    shapes, failure = shape_graph_partial(graph, width, height)
+    shapes, _failure = shape_graph_partial(graph, width, height)
     cells = width * height
 
     # Only nodes that resolved and reach the output are charged for.

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from shared.engine.arena import DOWN, LEFT, RIGHT, UP, INITIAL_LENGTH, Arena, Snake
+from shared.engine.arena import DOWN, INITIAL_LENGTH, UP, Arena, Snake
 
 
 def _rot180(cell: tuple[int, int], width: int, height: int) -> tuple[int, int]:

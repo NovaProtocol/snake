@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -12,12 +10,12 @@ from shared.config import Settings, get_config
 from shared.db import get_db
 from shared.models import (
     GlobalSetting,
+    Match,
     Model,
     ModelVersion,
     TrainingJob,
     User,
 )
-from shared.models import Match
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -131,7 +129,6 @@ async def list_users(
             )
         ).all()
     )
-    from shared.models import utcnow
 
     return {
         "data": [

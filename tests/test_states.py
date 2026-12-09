@@ -14,18 +14,17 @@ import base64
 import json
 
 import numpy as np
-import pytest
 
 from shared.states import (
     decode_tensors,
     encode_tensors,
     fits,
-    fits,
     parameter_shapes,
     summarise,
 )
 
-GRAPH = json.load(open("/tmp/sn/graphs/sprint.json"))["definition"]
+with open("/tmp/sn/graphs/sprint.json") as handle:
+    GRAPH = json.load(handle)["definition"]
 
 
 def test_tensors_round_trip_through_base64():
@@ -121,9 +120,9 @@ def test_the_summary_never_carries_weights():
 
 def test_publishing_copies_and_never_shares(client, admin):
     """Publish is a copy: editing the private state afterwards must not touch the public one."""
-    from shared.db import session_factory  # local: only this test needs a session
-
     import asyncio
+
+    from shared.db import session_factory  # local: only this test needs a session
 
     created = client.post(
         "/api/models",

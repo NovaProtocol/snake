@@ -23,7 +23,8 @@ versus look like it was training against an opponent when it was training agains
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
 import torch
@@ -54,7 +55,7 @@ class FrozenOpponent:
     def scores(self, arena: Arena, index: int) -> torch.Tensor:
         built = build_inputs(arena, index, self.width, self.height, fields=self.fields)
         args = []
-        for node_id, name in self._feeds:
+        for _node_id, name in self._feeds:
             array, shape = built[name]
             args.append(
                 torch.from_numpy(np.asarray(array, dtype=np.float32).reshape(shape))

@@ -10,32 +10,30 @@ through the shared database, which is how the web app observes progress.
 
 from __future__ import annotations
 
-import datetime as dt
 import asyncio
+import datetime as dt
 import json
 import logging
-import os
 import signal
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 
+from shared.artifacts import state_path_for
 from shared.config import get_config
 from shared.db import session_factory
-from shared.graph import GraphShapeError, graph_hash, shape_graph
+from shared.graph import GraphShapeError, shape_graph
 from shared.models import (
     GlobalSetting,
     Model,
     ModelGraph,
     ModelVersion,
-    RewardConfig,
-    TrainingJob,
-    utcnow,
 )
-from shared.artifacts import state_path_for
 from trainer.export import export, load_state, save_state
 from trainer.to_torch import build
+
 
 async def finish_job(db, job, *, status: str, error: str | None = None) -> None:
     from shared.queue import finish
@@ -222,7 +220,7 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
             params=sum(parameter.numel() for parameter in module.parameters()),
         )
         await db.commit()
-    except Exception as caught:  # noqa: BLE001 - the compile still stands without this row
+    except Exception as caught:
         log.warning("could not store the compiled state for model %s: %s", model.id, caught)
 
     # A JSON mirror of the compiled weights. The web image serves the model to browsers and
@@ -253,7 +251,7 @@ async def compile_training_version(db, model: Model) -> ModelVersion:
         scored = await score_training_state(str(target), graph.board_w, graph.board_h)
         version.metrics = {**(version.metrics or {}), "score": scored}
         await db.commit()
-    except Exception as exc:  # noqa: BLE001 - a scoring fault must not fail the compile
+    except Exception as exc:
         log.warning("scoring failed for model %s: %s", model.id, exc)
 
     return version
@@ -291,7 +289,7 @@ async def claim_benchmark(stop: asyncio.Event) -> bool:
                 row.board_h,
                 row.ticks,
             )
-        except Exception as exc:  # noqa: BLE001 - a bad graph is an answer, not a crash
+        except Exception as exc:
             row.status = "failed"
             row.error = str(exc)
             row.date_finished = dt.datetime.utcnow()
@@ -376,7 +374,7 @@ async def claim_compile(stop: asyncio.Event) -> bool:
             else:
                 await compile_training_version(db, model)
                 log.info("compiled model %s", model.id)
-        except Exception as exc:  # noqa: BLE001 - a bad graph must not kill the worker
+        except Exception as exc:
             log.warning("compile failed for model %s: %s", model.id, exc)
             return True
 
@@ -393,7 +391,7 @@ async def claim_compile(stop: asyncio.Event) -> bool:
                     db, model, force=bool((version.metrics or {}).get("publish_force"))
                 )
                 log.info("published model %s", model.id)
-            except Exception as exc:  # noqa: BLE001 - a failed publish must not kill the worker
+            except Exception as exc:
                 # Recorded on the row, not just logged. The page polls the version and had
                 # no way to distinguish "still working" from "failed and gave up", so a
                 # failed publish looked identical to a stuck one.
@@ -430,7 +428,7 @@ async def claim_training(stop: asyncio.Event) -> bool:
         log.info("training job %s: %s batches of %s", job.id, job.batches, job.batch_size)
         try:
             await run_job(db, job)
-        except Exception as caught:  # noqa: BLE001 - one bad job must not stop the queue
+        except Exception as caught:
             log.exception("training job %s failed", job.id)
             await db.rollback()
             # Record it in the console as well as the error field. The console is what the
@@ -442,7 +440,7 @@ async def claim_training(stop: asyncio.Event) -> bool:
 
                 append_console(job, f"failed: {caught}")
                 await db.commit()
-            except Exception:  # noqa: BLE001 - never mask the original failure
+            except Exception:
                 log.exception("could not record the failure on job %s", job.id)
             await finish_job(db, job, status="failed", error=str(caught)[:500])
         return True
@@ -471,12 +469,10 @@ async def claim_loop(stop: asyncio.Event) -> None:
                 continue
             if await claim_training(stop):
                 continue
-        except Exception:  # noqa: BLE001 - a bad job must not kill the worker
+        except Exception:
             log.exception("worker loop error")
-        try:
+        with suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
-        except asyncio.TimeoutError:
-            pass
 
 
 async def main() -> None:

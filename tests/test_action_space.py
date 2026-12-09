@@ -23,8 +23,8 @@ def test_a_fatal_move_is_choosable_but_a_reversal_is_not():
     legal, fatal choice: the engine kills the snake and the reward program sees a real death,
     which is the only way the model can learn that walls are bad.
     """
-    from shared.engine.spawn import create_solo
     from shared.engine.arena import LEFT, RIGHT, UP
+    from shared.engine.spawn import create_solo
 
     arena = create_solo(8, 8, 1)
     snake = arena.snakes[0]
@@ -44,8 +44,8 @@ def test_a_fatal_move_is_choosable_but_a_reversal_is_not():
 
 def test_a_wall_is_offered_by_choosable_and_withheld_by_legal():
     """The exact divergence that broke inference."""
-    from shared.engine.spawn import create_solo
     from shared.engine.arena import UP
+    from shared.engine.spawn import create_solo
 
     arena = create_solo(8, 8, 1)
     snake = arena.snakes[0]

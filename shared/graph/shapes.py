@@ -21,7 +21,6 @@ from shared.graph.schema import (
     BOARD_WALLS,
     EXTRAS,
     NODE_SPECS,
-    OUTPUT,
 )
 
 
@@ -46,7 +45,7 @@ class Shape:
         return len(self.dims)
 
     def describe(self) -> str:
-        return "×".join("?" if dim is None else str(dim) for dim in self.dims)
+        return "x".join("?" if dim is None else str(dim) for dim in self.dims)
 
 
 def input_shapes(width: int, height: int) -> dict[str, Shape]:
@@ -124,7 +123,7 @@ def shape_graph(definition: dict[str, Any], width: int, height: int) -> dict[str
             )
 
         parents.sort(key=lambda item: item[1])
-        args = [resolve(parent, stack + (node_id,)) for parent, _ in parents]
+        args = [resolve(parent, (*stack, node_id)) for parent, _ in parents]
         config = node.get("config") or {}
         shapes[node_id] = _apply(kind, config, args, node_id)
         return shapes[node_id]
@@ -408,7 +407,7 @@ def _shape_local(
         parents = sorted(incoming[node_id], key=lambda item: item[1])
         if not parents:
             raise GraphShapeError(node_id, "no input connected")
-        args = [resolve(parent, stack + (node_id,)) for parent, _ in parents]
+        args = [resolve(parent, (*stack, node_id)) for parent, _ in parents]
         shapes[node_id] = _apply(kind, node.get("config") or {}, args, node_id)
         return shapes[node_id]
 
@@ -462,12 +461,11 @@ def shape_graph_partial(
             # would otherwise accept a seven-unit Dense feeding it.
             if nodes[node_id].get("kind") == "output":
                 shape = shapes[node_id]
-                if shape.rank != 1 or shape.dims[0] != 4:
-                    if failure is None:
-                        failure = GraphShapeError(
-                            node_id,
-                            "output must be 4 scores [up, down, left, right], "
-                            f"got {shape.describe()}",
-                        )
+                if (shape.rank != 1 or shape.dims[0] != 4) and failure is None:
+                    failure = GraphShapeError(
+                        node_id,
+                        "output must be 4 scores [up, down, left, right], "
+                        f"got {shape.describe()}",
+                    )
 
     return resolved, failure

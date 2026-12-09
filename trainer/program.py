@@ -76,7 +76,7 @@ class _Scratch:
     one batch at a time.
     """
 
-    __slots__ = ("size", "seen", "stack", "blocked")
+    __slots__ = ("blocked", "seen", "size", "stack")
 
     def __init__(self, size: int) -> None:
         self.size = size
@@ -414,7 +414,7 @@ def history_frame(arena: Arena, ticks_ago: int):
 class ProgramRunner:
     """Runs one compiled program against one arena tick."""
 
-    __slots__ = ("program", "ops")
+    __slots__ = ("ops", "program")
 
     def __init__(self, program: dict[str, Any]) -> None:
         self.program = program
@@ -503,12 +503,12 @@ class ProgramRunner:
                 any_wired = True
             return product if any_wired else 1.0
         if kind == "subtract":
-            return _num((values.get(args[0]) if 0 < count and args[0] else None)) - _num((values.get(args[1]) if 1 < count and args[1] else None))
+            return _num(values.get(args[0]) if count > 0 and args[0] else None) - _num(values.get(args[1]) if count > 1 and args[1] else None)
         if kind == "divide":
-            divisor = _num((values.get(args[1]) if 1 < count and args[1] else None))
-            return 0.0 if divisor == 0 else _num((values.get(args[0]) if 0 < count and args[0] else None)) / divisor
+            divisor = _num(values.get(args[1]) if count > 1 and args[1] else None)
+            return 0.0 if divisor == 0 else _num(values.get(args[0]) if count > 0 and args[0] else None) / divisor
         if kind == "abs":
-            return abs(_num((values.get(args[0]) if 0 < count and args[0] else None)))
+            return abs(_num(values.get(args[0]) if count > 0 and args[0] else None))
         if kind == "min":
             vals = [_num(values[a]) for a in args if a]
             return min(vals) if vals else math.inf
@@ -516,23 +516,23 @@ class ProgramRunner:
             vals = [_num(values[a]) for a in args if a]
             return max(vals) if vals else -math.inf
         if kind == "mod":
-            divisor = _num((values.get(args[1]) if 1 < count and args[1] else None))
-            return 0.0 if divisor == 0 else math.fmod(_num((values.get(args[0]) if 0 < count and args[0] else None)), divisor)
+            divisor = _num(values.get(args[1]) if count > 1 and args[1] else None)
+            return 0.0 if divisor == 0 else math.fmod(_num(values.get(args[0]) if count > 0 and args[0] else None), divisor)
         if kind == "floor":
-            return float(math.floor(_num((values.get(args[0]) if 0 < count and args[0] else None))))
+            return float(math.floor(_num(values.get(args[0]) if count > 0 and args[0] else None)))
         if kind == "round":
-            return float(round(_num((values.get(args[0]) if 0 < count and args[0] else None))))
+            return float(round(_num(values.get(args[0]) if count > 0 and args[0] else None)))
         if kind == "negate":
-            return -_num((values.get(args[0]) if 0 < count and args[0] else None))
+            return -_num(values.get(args[0]) if count > 0 and args[0] else None)
         if kind == "power":
-            return math.pow(_num((values.get(args[0]) if 0 < count and args[0] else None)), _num((values.get(args[1]) if 1 < count and args[1] else None)))
+            return math.pow(_num(values.get(args[0]) if count > 0 and args[0] else None), _num(values.get(args[1]) if count > 1 and args[1] else None))
         if kind == "clamp":
             low = float(config.get("min", -1))
             high = float(config.get("max", 1))
-            return min(max(_num((values.get(args[0]) if 0 < count and args[0] else None)), low), high)
+            return min(max(_num(values.get(args[0]) if count > 0 and args[0] else None), low), high)
 
         if kind == "compare":
-            a, b = _num((values.get(args[0]) if 0 < count and args[0] else None)), _num((values.get(args[1]) if 1 < count and args[1] else None))
+            a, b = _num(values.get(args[0]) if count > 0 and args[0] else None), _num(values.get(args[1]) if count > 1 and args[1] else None)
             operator = config.get("op", "gt")
             return {
                 "lt": a < b,
@@ -547,23 +547,23 @@ class ProgramRunner:
         if kind == "or":
             return any(_bool(values[a]) for a in args if a)
         if kind == "not":
-            return not _bool((values.get(args[0]) if 0 < count and args[0] else None))
+            return not _bool(values.get(args[0]) if count > 0 and args[0] else None)
         if kind == "if":
-            return _num((values.get(args[1]) if 1 < count and args[1] else None)) if _bool((values.get(args[0]) if 0 < count and args[0] else None)) else _num((values.get(args[2]) if 2 < count and args[2] else None))
+            return _num(values.get(args[1]) if count > 1 and args[1] else None) if _bool(values.get(args[0]) if count > 0 and args[0] else None) else _num(values.get(args[2]) if count > 2 and args[2] else None)
 
         if kind == "distance":
-            a, b = _pos((values.get(args[0]) if 0 < count and args[0] else None)), _pos((values.get(args[1]) if 1 < count and args[1] else None))
+            a, b = _pos(values.get(args[0]) if count > 0 and args[0] else None), _pos(values.get(args[1]) if count > 1 and args[1] else None)
             if min(a) < 0 or min(b) < 0:
                 return 0.0
             dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
             return math.sqrt(dx * dx + dy * dy) if config.get("metric") == "euclidean" else float(dx + dy)
 
         if kind == "path":
-            start = _pos((values.get(args[0]) if 0 < count and args[0] else None))
-            goal = _pos((values.get(args[1]) if 1 < count and args[1] else None))
+            start = _pos(values.get(args[0]) if count > 0 and args[0] else None)
+            goal = _pos(values.get(args[1]) if count > 1 and args[1] else None)
             # A board value on the third input walks that board instead of the live one, so a
             # program can ask for a route on the board as it stood before the move.
-            board = _board_value(values.get(args[2]) if 2 < count and args[2] else None)
+            board = _board_value(values.get(args[2]) if count > 2 and args[2] else None)
             route = path_route(arena, index, start, goal, board)
             port = config.get("port", "distance")
             if port == "reachable":
@@ -578,17 +578,17 @@ class ProgramRunner:
             if mode == "fixed":
                 return float(config.get("missingValue", 0))
             if mode == "node":
-                return _num((values.get(args[2]) if 2 < count and args[2] else None))
+                return _num(values.get(args[2]) if count > 2 and args[2] else None)
             return 0.0
 
         if kind == "positionX":
-            return float(_pos((values.get(args[0]) if 0 < count and args[0] else None))[0])
+            return float(_pos(values.get(args[0]) if count > 0 and args[0] else None)[0])
         if kind == "positionY":
-            return float(_pos((values.get(args[0]) if 0 < count and args[0] else None))[1])
+            return float(_pos(values.get(args[0]) if count > 0 and args[0] else None)[1])
         if kind == "makePosition":
-            return (round(_num((values.get(args[0]) if 0 < count and args[0] else None))), round(_num((values.get(args[1]) if 1 < count and args[1] else None))))
+            return (round(_num(values.get(args[0]) if count > 0 and args[0] else None)), round(_num(values.get(args[1]) if count > 1 and args[1] else None)))
         if kind == "samePosition":
-            return _pos((values.get(args[0]) if 0 < count and args[0] else None)) == _pos((values.get(args[1]) if 1 < count and args[1] else None))
+            return _pos(values.get(args[0]) if count > 0 and args[0] else None) == _pos(values.get(args[1]) if count > 1 and args[1] else None)
 
         if kind == "format":
             template = str(config.get("template", ""))
@@ -608,7 +608,7 @@ class ProgramRunner:
             return out
 
         if kind == "countAreas":
-            areas = (values.get(args[0]) if 0 < count and args[0] else None)
+            areas = (values.get(args[0]) if count > 0 and args[0] else None)
             # A number when the program read `areaCount`, which skips building the list.
             if isinstance(areas, (int, float)):
                 return float(areas)

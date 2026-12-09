@@ -14,12 +14,10 @@ from shared.db import get_db
 from shared.graph import (
     PRESETS,
     GraphShapeError,
-    default_graph,
     graph_hash,
     shape_graph,
     tensor_spec,
 )
-from shared.artifacts import state_path_for
 from shared.graph.cost import GraphTooExpensive, check_graph
 from shared.graph.shapes import graph_warnings, shape_graph_partial
 from shared.models import (
@@ -448,7 +446,6 @@ async def delete_model(
     if directory.is_dir():
         await asyncio.to_thread(shutil.rmtree, directory, True)
 
-    return None
 
 
 @router.get("/{model_id}/log")
@@ -865,7 +862,7 @@ async def evaluate_model(
 
     try:
         report = await run_exclusive(lambda: asyncio.to_thread(_run))
-    except Exception as exc:  # noqa: BLE001 - a bad artifact must not 500
+    except Exception as exc:
         raise HTTPException(status_code=422, detail=f"evaluation failed: {exc}") from exc
 
     metrics = dict(version.metrics or {})
@@ -989,6 +986,9 @@ async def _mark_recompile(
         await db.execute(select(ModelVersion).where(ModelVersion.model_id == model_id))
     ).scalars().all()
     for version in versions:
-        if version.graph_hash != new_hash or version.board_w != width or version.board_h != height:
-            if version.status == "ready":
-                version.status = "recompile_required"
+        if (
+            version.graph_hash != new_hash
+            or version.board_w != width
+            or version.board_h != height
+        ) and version.status == "ready":
+            version.status = "recompile_required"

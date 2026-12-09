@@ -11,11 +11,11 @@ from apps.routes import (
     admin,
     auth,
     matches,
-    states,
     models,
     public,
     reward_programs,
     series,
+    states,
     training,
     weights,
 )

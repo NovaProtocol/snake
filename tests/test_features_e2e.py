@@ -17,7 +17,6 @@ import json
 
 import numpy as np
 import onnxruntime as ort
-import pytest
 
 from shared.engine.observe import build_inputs
 from shared.engine.rules import resolve_tick

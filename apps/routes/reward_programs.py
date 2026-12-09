@@ -11,7 +11,6 @@ anyone; private ones only by their owner.
 from __future__ import annotations
 
 import re
-
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,15 +18,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import String, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.auth import require_user
 from apps.access import is_admin, require_owner, require_view
+from shared.auth import require_user
 from shared.db import get_db
 from shared.models import (
     Model,
     RewardProgramMark,
     RewardProgramRow,
     User,
-    utcnow,
 )
 
 router = APIRouter(prefix="/api", tags=["reward-programs"])

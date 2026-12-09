@@ -30,10 +30,10 @@ def _program(name: str, visibility: str = "private") -> dict:
 
 def test_a_program_can_be_created_with_no_models_at_all(client, admin):
     """The library must not depend on a model existing."""
+    import asyncio
+
     from shared.db import session_factory
     from shared.models import Base, Model
-
-    import asyncio
 
     async def wipe() -> None:
         from sqlalchemy import delete as sql_delete
