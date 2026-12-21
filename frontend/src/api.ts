@@ -133,8 +133,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     try {
       const body = await response.json();
       detail = typeof body.error === "string" ? body.error : JSON.stringify(body.error ?? body);
-    } catch {
+    } catch (error) {
       /* keep the status text */
+      void error;
     }
     throw new Error(detail);
   }

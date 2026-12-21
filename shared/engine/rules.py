@@ -1,4 +1,4 @@
-"""Tick resolution — the single source of truth shared by client and server.
+"""Tick resolution - the single source of truth shared by client and server.
 
 Both engines call `resolve_tick` with the pre-tick arena and the direction each snake
 chose from that same snapshot. Nothing here reads a pending move, so a model cannot

@@ -2,7 +2,7 @@
 
 The graph's four contract inputs become ONNX inputs named `self`, `enemy`, `food` and
 `extras`, in that order; the single output is `scores`. Those names are the client contract
-— ORT-Web builds the feeds by these keys.
+- ORT-Web builds the feeds by these keys.
 
 Training produces a `state_dict`; `save_state` writes it next to the artifact and
 `load_state` restores it. Export always takes the module it is given, so the bytes that

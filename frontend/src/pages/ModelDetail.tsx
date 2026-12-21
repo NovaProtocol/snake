@@ -51,8 +51,9 @@ export function ModelDetail() {
             .filter((item: { id: number }) => item.id !== modelId)
             .map((item: { id: number; name: string }) => ({ id: item.id, name: item.name })),
         );
-      } catch {
+      } catch (error) {
         // Without opponents the versus selector is empty; solo still works.
+        void error;
       }
     })();
   }, [modelId]);
@@ -170,7 +171,7 @@ export function ModelDetail() {
                 </tr>
                 <tr>
                   <th>Promoted</th>
-                  <td>{live.promoted_at ?? "—"}</td>
+                  <td>{live.promoted_at ?? "-"}</td>
                 </tr>
               </tbody>
             </table>

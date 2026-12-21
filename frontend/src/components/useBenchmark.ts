@@ -94,8 +94,9 @@ export function useBenchmark(modelId: number) {
             });
             return;
           }
-        } catch {
+        } catch (error) {
           // A dropped poll is not a failed benchmark; keep waiting.
+          void error;
         }
       }
 

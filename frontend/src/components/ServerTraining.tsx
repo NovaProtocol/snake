@@ -494,7 +494,7 @@ function BatchStats({ points }: { points: HistoryPoint[] }) {
       <Stat label="ticks" value={String(last.ticks)} />
       <Stat
         label="tps / snake"
-        value={last.tps_per_instance != null ? last.tps_per_instance.toFixed(2) : "—"}
+        value={last.tps_per_instance != null ? last.tps_per_instance.toFixed(2) : "-"}
       />
       <Stat
         label="sec / batch"
@@ -504,7 +504,7 @@ function BatchStats({ points }: { points: HistoryPoint[] }) {
             : /* Older points carry only the rate; show it converted rather than a gap. */
               (last as { eps?: number }).eps
               ? (1 / (last as { eps?: number }).eps!).toFixed(1)
-              : "—"
+              : "-"
         }
       />
     </div>

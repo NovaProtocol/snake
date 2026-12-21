@@ -259,8 +259,7 @@ class PPOTrainer:
         self.last_adv_std = 0.0
         self._grad_max = 0.0
 
-    # -- lifecycle -------------------------------------------------------------------
-
+    # lifecycle
     def reset(self, seeds: list[int] | None = None) -> None:
         self.arenas = []
         self.last_ate = []
@@ -319,8 +318,7 @@ class PPOTrainer:
     def max_entropy(self) -> float:
         return math.log(len(OUTPUT_ORDER) - 1)
 
-    # -- tensors ---------------------------------------------------------------------
-
+    # tensors
     def _arrays(self, built: dict[str, Any]) -> list[np.ndarray]:
         arrays: list[np.ndarray] = []
         for node_id in self._node_order:
@@ -375,8 +373,7 @@ class PPOTrainer:
             mask[row, reverse_index(heading)] = False
         return scores.masked_fill(~mask, float("-inf"))
 
-    # -- one batch -------------------------------------------------------------------
-
+    # one batch
     def train_batch(self, max_ticks: int | None = None) -> BatchStats:
         if not self.arenas:
             self.reset()
@@ -566,11 +563,9 @@ class PPOTrainer:
         self.observe_entropy(self.last_entropy)
         return stats
 
-    # -- estimator -------------------------------------------------------------------
+    # estimator
 
-
-    # -- optimisation ----------------------------------------------------------------
-
+    # optimisation
     def _minibatch_size(self, count: int) -> int:
         wanted = max(self.MINIBATCHES_MIN, min(self.MINIBATCHES_MAX, count // self.MINIBATCH_SIZE))
         return max(1, count // max(1, wanted))

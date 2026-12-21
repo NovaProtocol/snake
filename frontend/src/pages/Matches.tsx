@@ -245,7 +245,7 @@ export function Matches() {
                         {match.status}
                       </span>
                     </td>
-                    <td>{String(match.aggregate?.winner ?? "—")}</td>
+                    <td>{String(match.aggregate?.winner ?? "-")}</td>
                     <td className="num">
                       <button
                         className="small"

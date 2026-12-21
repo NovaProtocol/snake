@@ -62,7 +62,7 @@ async def _live_version(db: AsyncSession, model_id: int) -> ModelVersion:
     if row is None or row.status != "ready" or not row.onnx_path:
         raise HTTPException(
             status_code=409,
-            detail=f"Model {model_id} has no live model — promote a training state first",
+            detail=f"Model {model_id} has no live model - promote a training state first",
         )
     return row
 

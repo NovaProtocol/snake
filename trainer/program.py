@@ -467,8 +467,7 @@ class ProgramRunner:
 
         return reward, kill, logs
 
-    # -- one operation ---------------------------------------------------------------
-
+    # one operation
     def _apply(self, op: dict[str, Any], values: dict[str, Any], ctx: dict[str, Any]) -> Any:
         kind = op.get("kind")
         config = op.get("config") or {}
@@ -617,8 +616,7 @@ class ProgramRunner:
         # Unknown op: contributes nothing rather than failing the whole run.
         return 0.0
 
-    # -- reading the board -----------------------------------------------------------
-
+    # reading the board
     def _read(self, config: dict[str, Any], ctx: dict[str, Any]) -> Any:
         subject = str(config.get("subject", "mine"))
         field = str(config.get("field", ""))

@@ -207,7 +207,7 @@ export function Play() {
                 tick <strong>{arena.ticks}</strong>
               </span>
               <span>
-                food <strong>{arena.food ? `${arena.food[0]},${arena.food[1]}` : "—"}</strong>
+                food <strong>{arena.food ? `${arena.food[0]},${arena.food[1]}` : "-"}</strong>
               </span>
               {arena.snakes.map((snake, index) => (
                 <span key={index}>

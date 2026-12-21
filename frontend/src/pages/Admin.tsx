@@ -151,15 +151,15 @@ export function Admin() {
       <div className="grid grid--three" style={{ marginBottom: "1rem" }}>
         <div className="stat">
           <div className="stat__label">Users</div>
-          <div className="stat__value">{status?.users ?? "—"}</div>
+          <div className="stat__value">{status?.users ?? "-"}</div>
         </div>
         <div className="stat">
           <div className="stat__label">Models</div>
-          <div className="stat__value">{status?.models ?? "—"}</div>
+          <div className="stat__value">{status?.models ?? "-"}</div>
         </div>
         <div className="stat">
           <div className="stat__label">Inference sessions</div>
-          <div className="stat__value">{status?.inference_sessions ?? "—"}</div>
+          <div className="stat__value">{status?.inference_sessions ?? "-"}</div>
         </div>
       </div>
 

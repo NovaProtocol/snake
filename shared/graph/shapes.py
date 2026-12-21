@@ -2,8 +2,8 @@
 
 This runs in the web process on save and on compile, with no ML runtime installed. It
 answers one question: does every edge carry a tensor whose dimensions the receiving node
-can consume? It never rejects a *structure* — a ReLU on a board input is fine, a concat of
-anything is fine — only a genuine rank or channel mismatch, reported against the node that
+can consume? It never rejects a *structure* - a ReLU on a board input is fine, a concat of
+anything is fine - only a genuine rank or channel mismatch, reported against the node that
 would fail at runtime.
 """
 
@@ -156,7 +156,7 @@ def _apply(
             raise GraphShapeError(
                 node_id,
                 f"Dense expects a flat vector, got a {args[0].rank}-D tensor "
-                f"{args[0].describe()} — add a Flatten or Global Avg Pool first",
+                f"{args[0].describe()} - add a Flatten or Global Avg Pool first",
             )
         units = int(config.get("units", 64))
         if units < 1:
@@ -242,7 +242,7 @@ def _apply(
             raise GraphShapeError(
                 node_id,
                 f"Concatenate needs every input at the same rank; got {listing}. "
-                "A board layer is a 3-D grid and Extras is a flat list of 10 — flatten "
+                "A board layer is a 3-D grid and Extras is a flat list of 10 - flatten "
                 "the grid first if you want to join them to Extras.",
             )
         rank = ranks.pop()

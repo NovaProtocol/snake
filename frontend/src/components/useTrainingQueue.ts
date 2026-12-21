@@ -69,8 +69,9 @@ export function useTrainingQueue() {
       if (!response.ok) return;
       const body = await response.json();
       setJob(body.mine ?? null);
-    } catch {
+    } catch (error) {
       // A dropped poll is not worth reporting; the next one will succeed or it will not.
+      void error;
     }
   }, []);
 

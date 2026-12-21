@@ -151,8 +151,9 @@ function partialShapes(
           shapes.set(node.id, inferred);
           changed = true;
         }
-      } catch {
+      } catch (error) {
         // Not resolvable yet, or genuinely wrong; either way it contributes nothing.
+        void error;
       }
     }
   }

@@ -84,11 +84,14 @@ export function usePaletteDrag() {
 export function readDrop(event: React.DragEvent): DragPayload | null {
   const raw = event.dataTransfer.getData(DRAG_TYPE);
   if (!raw) return null;
+  let payload: DragPayload | null = null;
   try {
-    return JSON.parse(raw) as DragPayload;
-  } catch {
-    return null;
+    payload = JSON.parse(raw) as DragPayload;
+  } catch (error) {
+    // Not one of our payloads.
+    void error;
   }
+  return payload;
 }
 
 /** The background grid, in flow units. Must match `Background`'s gap. */

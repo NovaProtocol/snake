@@ -46,7 +46,7 @@ export function CostReadout({
   if (!cost.value) {
     return (
       <span className="muted" style={{ fontSize: "0.72rem" }} title={cost.error ?? undefined}>
-        — cannot estimate
+        - cannot estimate
       </span>
     );
   }

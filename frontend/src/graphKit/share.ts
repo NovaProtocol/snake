@@ -101,11 +101,12 @@ export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
-  } catch {
+  } catch (error) {
     // Clipboard permission can be refused; a selectable prompt is better than nothing.
+    void error;
     window.prompt("Copy this string:", text);
-    return false;
   }
+  return false;
 }
 
 /** Read the clipboard, falling back to a prompt. Returns null if the user cancels. */
@@ -113,8 +114,9 @@ export async function readText(): Promise<string | null> {
   try {
     const text = await navigator.clipboard.readText();
     if (text) return text;
-  } catch {
+  } catch (error) {
     /* fall through to the prompt */
+    void error;
   }
   return window.prompt("Paste a graph string:");
 }

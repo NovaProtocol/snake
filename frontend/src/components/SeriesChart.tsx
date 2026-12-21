@@ -50,8 +50,9 @@ export function useSeries(modelId: number, mode: Mode) {
       nextEpisode.current =
         stored.reduce((highest, point) => Math.max(highest, point.episode), 0) + 1;
       lastSave.current = Date.now();
-    } catch {
+    } catch (error) {
       /* a missing curve is not an error worth showing */
+      void error;
     }
   }, [modelId, mode]);
 
@@ -105,8 +106,9 @@ export function useSeries(modelId: number, mode: Mode) {
     lastSave.current = Date.now();
     try {
       await fetch(`/api/models/${modelId}/series?mode=${mode}`, { method: "DELETE" });
-    } catch {
+    } catch (error) {
       /* the chart is already cleared locally */
+      void error;
     }
   }, [modelId, mode]);
 

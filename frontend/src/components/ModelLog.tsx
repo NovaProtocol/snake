@@ -116,7 +116,7 @@ export function ModelLog({ modelId, live }: { modelId: number; live: boolean }) 
               lines.map((row) => (
                 <div key={row.id} style={{ whiteSpace: "pre-wrap" }}>
                   <span className="muted">{row.at ? row.at.replace("T", " ") : ""}</span>{" "}
-                  <span style={{ opacity: 0.6 }}>#{row.job_id ?? "—"}</span> {row.line}
+                  <span style={{ opacity: 0.6 }}>#{row.job_id ?? "-"}</span> {row.line}
                 </div>
               ))
             )}

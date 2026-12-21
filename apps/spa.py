@@ -40,7 +40,7 @@ _SHELL = """<!doctype html>
 
 _PAGES = {
     "landing.html": (
-        "Snake — a neural network learns to play",
+        "Snake - a neural network learns to play",
         "A snake game with a neural network for a player. Build the network, write the "
         "reward, and watch it learn in your browser.",
     ),

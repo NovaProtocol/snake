@@ -247,8 +247,7 @@ class Arena:
                 legal.append(direction)
         return legal
 
-    # -- topology ------------------------------------------------------
-    #
+    # topology    #
     # Both engines need these: the reward and the step budget depend on how much room a
     # snake has left and whether it can still reach its own tail.
 

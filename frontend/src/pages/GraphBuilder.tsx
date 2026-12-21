@@ -557,9 +557,10 @@ function Builder() {
         if (!response.ok) return;
         const body = await response.json();
         if (live && Array.isArray(body.extras_catalogue)) setExtrasCatalogue(body.extras_catalogue);
-      } catch {
+      } catch (error) {
         // No catalogue means no checkboxes, and the graph keeps whatever fields it had. The
         // server refuses a graph naming a field it does not know, so nothing is lost silently.
+        void error;
       }
     })();
     return () => {
@@ -928,7 +929,7 @@ function Builder() {
           {!selectedData ? (
             <p className="muted" style={{ fontSize: "0.75rem" }}>
               Select a node to see what it expects and what it produces. Connect an output
-              to any input — including an activation straight onto the board.
+              to any input - including an activation straight onto the board.
             </p>
           ) : (
             <div>

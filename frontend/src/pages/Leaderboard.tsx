@@ -20,17 +20,17 @@ const SCALES_WITH_BOARD: Sort[] = ["actions", "speed", "ticks", "length"];
 function value(row: LeaderboardRow, sort: Sort): string {
   switch (sort) {
     case "actions":
-      return row.avg_actions != null ? String(Math.round(row.avg_actions)) : "—";
+      return row.avg_actions != null ? String(Math.round(row.avg_actions)) : "-";
     case "success":
-      return row.success_rate != null ? `${Math.round(row.success_rate * 100)}%` : "—";
+      return row.success_rate != null ? `${Math.round(row.success_rate * 100)}%` : "-";
     case "speed":
-      return row.median_ms != null ? `${row.median_ms.toFixed(3)} ms` : "—";
+      return row.median_ms != null ? `${row.median_ms.toFixed(3)} ms` : "-";
     case "ticks":
-      return row.ticks_per_second != null ? row.ticks_per_second.toLocaleString() : "—";
+      return row.ticks_per_second != null ? row.ticks_per_second.toLocaleString() : "-";
     case "versus":
-      return row.win_rate != null ? `${Math.round(row.win_rate * 100)}%` : "—";
+      return row.win_rate != null ? `${Math.round(row.win_rate * 100)}%` : "-";
     case "length":
-      return row.avg_length != null ? row.avg_length.toFixed(1) : "—";
+      return row.avg_length != null ? row.avg_length.toFixed(1) : "-";
   }
 }
 
@@ -173,16 +173,16 @@ export function Leaderboard() {
                     {value(row, sort)}
                   </td>
                   <td className="num">
-                    {row.avg_actions != null ? Math.round(row.avg_actions) : "—"}
+                    {row.avg_actions != null ? Math.round(row.avg_actions) : "-"}
                   </td>
                   <td className="num">
-                    {row.success_rate != null ? `${Math.round(row.success_rate * 100)}%` : "—"}
+                    {row.success_rate != null ? `${Math.round(row.success_rate * 100)}%` : "-"}
                   </td>
                   <td className="num">
-                    {row.median_ms != null ? `${row.median_ms.toFixed(3)}ms` : "—"}
+                    {row.median_ms != null ? `${row.median_ms.toFixed(3)}ms` : "-"}
                   </td>
                   <td className="num">
-                    {row.win_rate != null ? `${Math.round(row.win_rate * 100)}%` : "—"}
+                    {row.win_rate != null ? `${Math.round(row.win_rate * 100)}%` : "-"}
                   </td>
                 </tr>
               ))}

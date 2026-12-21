@@ -527,7 +527,7 @@ async def put_graph(
         width, height = admin_width, admin_height
     else:
         # An existing model keeps its own board. Editing the graph must not silently
-        # resize a trained network onto whatever the arena happens to be today — that is
+        # resize a trained network onto whatever the arena happens to be today - that is
         # what `recompile_required` exists to signal when the admin does resize.
         width, height = graph.board_w, graph.board_h
 

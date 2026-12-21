@@ -374,8 +374,7 @@ class BatchedTrainer:
         self.last_ate: list[int] = []
         self.rng = random.Random(seed)
 
-    # -- setup -----------------------------------------------------------------------
-
+    # setup
     def reset(self, seeds: list[int] | None = None) -> None:
         self.arenas = []
         self.last_ate = []
@@ -403,8 +402,7 @@ class BatchedTrainer:
             self.width, self.height, seed, step_cap=self.step_cap, foods=self.foods
         )
 
-    # -- one batch -------------------------------------------------------------------
-
+    # one batch
     def train_batch(self, max_ticks: int = 20_000) -> BatchStats:
         """Play one life per arena to completion, then update once.
 
@@ -645,8 +643,7 @@ class BatchedTrainer:
                 stats.lengths.append(arena.snakes[0].length)
         return stats
 
-    # -- the network -----------------------------------------------------------------
-
+    # the network
     def _observe(self, slot: int) -> list[np.ndarray]:
         """The inputs for one arena, one array per input node.
 

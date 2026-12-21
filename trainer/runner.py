@@ -82,8 +82,7 @@ class Trainer:
             self.module.parameters(), lr=self.config.learning_rate
         )
 
-    # -- inference -----------------------------------------------------
-
+    # inference
     def scores(self, tensors: dict[str, np.ndarray]) -> torch.Tensor:
         # Feed every wired node in declaration order; a graph using only some of the four
         # contract inputs must not be asked for the rest.
@@ -113,8 +112,7 @@ class Trainer:
             if name in built
         }
 
-    # -- one episode ---------------------------------------------------
-
+    # one episode
     def run_episode(self, opponent: Callable[[Any, int], tuple[int, int]] | None = None) -> EpisodeStats:
         config = self.config
         seed = (config.seed + self.episode * 104_729) & 0xFFFFFFFF
@@ -281,7 +279,7 @@ def _order_index(direction: tuple[int, int]) -> int:
 
 
 def _reachable_ratio(arena, index: int) -> float:
-    """Fraction of the board reachable from the head — the enclosure signal."""
+    """Fraction of the board reachable from the head - the enclosure signal."""
     snake = arena.snakes[index]
     taken = arena.occupied()
     head = snake.head

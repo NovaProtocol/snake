@@ -111,8 +111,7 @@ class PopulationTrainer:
         # with explicit seeds for a fair generation.
         self.episode = 0
 
-    # -- the surface the job runner uses ---------------------------------------------
-
+    # the surface the job runner uses
     @property
     def module(self) -> GraphModule:
         """The network with the best mean food so far. Never an average."""
@@ -217,8 +216,7 @@ class PopulationTrainer:
     def last_generation(self) -> GenerationStats:
         return self._last
 
-    # -- selection -------------------------------------------------------------------
-
+    # selection
     def _cull(self) -> list[tuple[int, int]]:
         """Copy the better half over the worse half, then reset the copies' optimiser."""
         scored = [sum(row) / max(1, len(row)) for row in self._generation_food]

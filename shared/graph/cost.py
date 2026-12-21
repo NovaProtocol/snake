@@ -3,7 +3,7 @@
 This is deliberately a second implementation of `frontend/src/train/graphCost.ts`, not a shared
 one. The browser needs it to show a live readout while someone drags blocks; the server needs it
 to refuse a graph it will not train. They cannot share code across the language boundary, and a
-client-side check alone is not a check at all — anyone can `PUT` a graph straight to the API and
+client-side check alone is not a check at all - anyone can `PUT` a graph straight to the API and
 never load the page.
 
 The constants are the same as the TypeScript version's, calibrated against measured peak RSS at

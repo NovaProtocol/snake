@@ -80,7 +80,7 @@ model compiled 20x20, arena 10x10
 ```
 
 The snake is still driven by the real arena, so a padded wall costs a move without ending
-the game — only the network's view changes.
+the game - only the network's view changes.
 
 The reverse is refused: a model compiled for 10x10 cannot see a 20x20 arena, and cropping
 the world would be worse than an error. Asking for that pairing returns
@@ -109,7 +109,7 @@ the world would be worse than an error. Asking for that pairing returns
 ### Presets, and what they cost
 
 `training` is the default: two convolution layers over the full grid, 40,292 parameters. `sprint`
-is the dense-only alternative — the three planes are stacked and flattened to `3 x width x
+is the dense-only alternative - the three planes are stacked and flattened to `3 x width x
 height` (1,200 at 20x20) and fed straight to a Dense layer, 175,204 parameters.
 
 Measured on the deployment hardware, in the real training loop, 256 arenas:
@@ -120,7 +120,7 @@ Measured on the deployment hardware, in the real training loop, 256 arenas:
 | `sprint` | 175,204 | 5.14 | ~206 s |
 
 The gap is kernel efficiency, not arithmetic: dense matmul reaches ~24 GFLOP/s on this CPU where
-3x3 convolutions at 32 channels reach ~2.4. It is not free — a convolution shares nine weights
+3x3 convolutions at 32 channels reach ~2.4. It is not free - a convolution shares nine weights
 across the whole board, and flattening throws that away, so every one of the 1,200 inputs needs
 its own weights and the model has to learn from data that nearby cells matter more.
 

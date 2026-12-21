@@ -119,7 +119,7 @@ function ModelSettingsDialog({
           checked={isPublic}
           onChange={(event) => setIsPublic(event.target.checked)}
         />
-        Public — anyone may see this model and copy its published state
+        Public - anyone may see this model and copy its published state
       </label>
 
       {error ? (

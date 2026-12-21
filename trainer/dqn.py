@@ -131,8 +131,7 @@ class DQNTrainer:
         # slot -> (board the move was made on, chosen action) for the tick in flight
         self._in_flight: dict[int, tuple[Board, int]] = {}
 
-    # -- lifecycle -------------------------------------------------------------------
-
+    # lifecycle
     def reset(self, seeds: list[int] | None = None) -> None:
         self.arenas = []
         self.last_ate = []
@@ -171,8 +170,7 @@ class DQNTrainer:
     def observe_entropy(self, mean_entropy: float) -> None:
         return None
 
-    # -- tensors ---------------------------------------------------------------------
-
+    # tensors
     def _arrays(self, built: dict[str, Any]) -> list[np.ndarray]:
         """The graph's inputs for one board, in the module's own node order."""
         order = self.module.order or list(self.module.input_nodes)
@@ -205,8 +203,7 @@ class DQNTrainer:
     def _forward(self, observations: list[list[np.ndarray]]) -> torch.Tensor:
         return self._forward_with(self.module, observations)
 
-    # -- one batch -------------------------------------------------------------------
-
+    # one batch
     def train_batch(self, max_ticks: int = 20_000) -> BatchStats:
         if not self.arenas:
             self.reset()
@@ -355,8 +352,7 @@ class DQNTrainer:
                 stats.lengths.append(arena.snakes[0].length)
         return stats
 
-    # -- learning --------------------------------------------------------------------
-
+    # learning
     def _learn(self) -> None:
         items = self.buffer.sample(self.MINIBATCH, self.rng)
         if not items:

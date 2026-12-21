@@ -119,8 +119,9 @@ export function Train() {
           blocks: loaded.blocks ?? [],
           edges: loaded.edges ?? [],
         });
-      } catch {
+      } catch (error) {
         // Without a program the Start button stays disabled, which is the honest state.
+        void error;
       }
     })();
   }, [modelId, refresh]);

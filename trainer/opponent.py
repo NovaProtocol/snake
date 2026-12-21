@@ -50,8 +50,7 @@ class FrozenOpponent:
         names = {node_id: name for node_id, name in module.input_nodes.items()}  # type: ignore[attr-defined]
         self._feeds = [(node_id, names[node_id]) for node_id in module.order]  # type: ignore[attr-defined]
 
-    # -- inference -----------------------------------------------------
-
+    # inference
     def scores(self, arena: Arena, index: int) -> torch.Tensor:
         built = build_inputs(arena, index, self.width, self.height, fields=self.fields)
         args = []

@@ -36,7 +36,7 @@ async def spec(db: AsyncSession = Depends(get_db)):
 
 @router.get("/models")
 async def public_models(db: AsyncSession = Depends(get_db)):
-    """Every model with a ready live version — what the arena can actually run."""
+    """Every model with a ready live version - what the arena can actually run."""
     rows = (
         await db.execute(select(Model).where(Model.is_public.is_(True)).order_by(Model.id))
     ).scalars().all()
