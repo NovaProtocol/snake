@@ -25,15 +25,19 @@ async def _deleted_starter_stays_deleted() -> None:
         ).scalars().first()
         assert admin is not None
 
-        # First start on an install that has never seeded: the model appears and the marker
-        # is written.
-        await session.execute(
-            select(GlobalSetting).where(GlobalSetting.key == SEEDED_MODEL_KEY)
-        )
-        waiter = await session.get(GlobalSetting, SEEDED_MODEL_KEY)
-        if waiter is None:
-            await _seed_sample_model(session, admin)
-            await session.commit()
+        # First start on an install that has never seeded: start from an empty marker and no
+        # starter row, whatever earlier tests left behind.
+        marker = await session.get(GlobalSetting, SEEDED_MODEL_KEY)
+        if marker is not None:
+            await session.delete(marker)
+        existing = (
+            await session.execute(select(Model).where(Model.slug == "starter-snake"))
+        ).scalars().first()
+        if existing is not None:
+            await session.delete(existing)
+        await session.flush()
+        await _seed_sample_model(session, admin)
+        await session.commit()
 
         seeded = (
             await session.execute(select(Model).where(Model.slug == "starter-snake"))

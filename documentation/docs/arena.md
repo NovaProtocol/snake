@@ -1,68 +1,62 @@
 # Arena
 
-Two modes, one rulebook.
+Two modes share one rulebook: solo and versus. The same rules run in the browser and in server evaluation.
 
 ## Solo
 
-One snake on the board. The score is the length reached; a run ends when the snake fills
-the board, dies, or reaches the step cap. This is the benchmarking mode.
+One snake on the board. The run ends when the snake fills the board, dies, or reaches the step cap. In solo mode, with decay disabled, the score is the snake's length.
 
 ## Versus
 
-Two snakes on the same board, moving on the same tick.
+Two snakes move on the same tick.
 
 ### Fair ticks
 
-The server controls each tick:
+Both snakes answer from the same pre-tick snapshot. The tick resolves only after both answers arrive, so a slow model delays the tick for its opponent instead of being skipped. The browser runs the barrier with `Promise.all`; the server evaluation runs the same engine function with both policies on the same snapshot.
 
-```python
-directions = await asyncio.gather(
-    policy_a.act(arena, 0),
-    policy_b.act(arena, 1),
-)
-event = resolve_tick(arena, directions)
-```
-
-The tick does not advance until **both** models answer, and both answer from the same
-pre-tick snapshot. A model never observes its opponent's pending move: `observation()`
-exposes the opponent's body and length, never its direction.
-
-The browser runs the same barrier with `Promise.all`, against the same
-`resolve_tick` rules.
+A model never observes its opponent's pending move: observations expose the opponent's body and length, not its direction.
 
 ### Score decay
 
-Versus scores are a survival budget, not a running total:
+In versus mode the score is a survival budget:
 
 ```
-score = decay_every × (1 + food_eaten) − ticks
+score = decay_every * (1 + food_eaten) - ticks
 ```
 
-At `score <= 0` the snake is eliminated. This is what stops two optimised snakes from
-circling forever: stalling loses ground, and only food buys time.
+At `score <= 0` the snake is eliminated with reason `decay`. The budget starts with one grace period, and each food eaten buys another period. This stops two snakes from circling forever: stalling loses ground, and only food buys time.
 
 ### Two rounds
 
-Every versus run plays two rounds:
+A match plays two rounds with swapped spawn slots and the same food seed:
 
 | Round | Participant A | Participant B | Seed |
 |---|---|---|---|
 | 1 | slot 0 | slot 1 | S |
 | 2 | slot 1 | slot 0 | S |
 
-The slots are exact 180-degree rotations of each other, so swapping them cancels spawn
-luck, and reusing the seed means the food stream is identical.
+Spawn slots are 180-degree rotations of each other, so swapping them removes spawn advantage and reusing the seed replays the same food stream.
 
 ### Collisions
 
 | Situation | Result |
 |---|---|
-| Head leaves the board | that snake dies (`wall`) |
-| Both heads enter the same cell | both die (`head-on`) |
-| Heads swap cells | both die (`swap`) |
-| Head enters a body cell that is not vacating | that snake dies (`body`) |
-| Head enters a tail cell that vacates this tick | legal |
-| Score reaches zero | eliminated (`decay`) |
+| Head leaves the board | That snake dies (`wall`) |
+| Both heads enter the same cell | Both die (`head-on`) |
+| Heads swap cells | Both die (`swap`) |
+| Head enters a body cell that is not vacating | That snake dies (`body`) |
+| Head enters its own body cell | That snake dies (`self`) |
+| Head enters a tail cell that vacates this tick | Legal |
+| Score reaches zero | Eliminated (`decay`) |
 
-A tail vacates only if its owner survives that tick, so following your own tail is legal
-but following someone else's is not guaranteed.
+A tail vacates only if its owner survives that tick. A reverse direction is replaced with the current direction rather than moving backward.
+
+## Where matches run
+
+Matches and tournaments are played in the browser that starts them. The server stores the match row and the reported result; it does not run the arena for a match. Promotion benchmarks run on the server and are serialised through a single-slot lock.
+
+The match engine supports one or more food cells. Versus training can seed one to four foods; a board refills to its configured food count after each food is eaten.
+
+## Step cap and results
+
+Solo ends on death, a full board, or the step cap. Versus ends when one snake remains, both die, or the step cap is reached. Results are `dead`, `full`, `stepcap`, `draw`, `snake0-wins`, or `snake1-wins`.

@@ -6,7 +6,7 @@ gate, save, compile, copy, rename, vouch. Mutations only touch scratch models, a
 deleted at the end - except when a training job is running, in which case the queue is left
 alone and only the read-only probes run.
 
-    SNAKE_URL=https://snake.projectnova.download SNAKE_USER=admin SNAKE_PASS=password \
+    SNAKE_URL=https://snake.example.test SNAKE_USER=admin SNAKE_PASS=your-password \
         .venv/bin/python tests/live_check.py [--mutating]
 """
 
@@ -20,9 +20,9 @@ import urllib.request
 import uuid
 from typing import Any
 
-BASE = os.environ.get("SNAKE_URL", "https://snake.projectnova.download").rstrip("/")
+BASE = os.environ.get("SNAKE_URL", "http://127.0.0.1:7090").rstrip("/")
 USER = os.environ.get("SNAKE_USER", "admin")
-PASS = os.environ.get("SNAKE_PASS", "password")
+PASS = os.environ.get("SNAKE_PASS", "")
 HEADERS = {
     "User-Agent": "Mozilla/5.0",
     "Accept": "application/json",

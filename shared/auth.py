@@ -110,6 +110,13 @@ async def resolve_user(request: Request, db: AsyncSession) -> User | None:
     return user
 
 
+async def optional_user(
+    request: Request, db: AsyncSession = Depends(get_db)
+) -> User | None:
+    """The signed-in user, or None for an anonymous visitor."""
+    return await resolve_user(request, db)
+
+
 async def require_user(
     request: Request, db: AsyncSession = Depends(get_db)
 ) -> User:

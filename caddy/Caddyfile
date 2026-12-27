@@ -19,10 +19,6 @@
 		reverse_proxy snake_main:7091
 	}
 
-	handle_path /documentation/* {
-		reverse_proxy snake_documentation:8005
-	}
-
 	handle /app {
 		reverse_proxy snake_main:7091
 	}

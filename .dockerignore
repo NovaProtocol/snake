@@ -11,7 +11,6 @@ __pycache__/
 .mypy_cache/
 .pytest_cache/
 networks/
-static/vendor/
 static/css/tailwind.css
 documentation/site/
 tests/

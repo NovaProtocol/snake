@@ -29,6 +29,7 @@ COPY shared ./shared
 COPY apps ./apps
 COPY wsgi.py run.py ./
 COPY --from=assets /build/static ./static
+COPY static/vendor ./static/vendor
 
 RUN python3 -m compileall -q /app 2>/dev/null || true
 

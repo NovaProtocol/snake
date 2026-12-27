@@ -10,11 +10,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from shared.auth import require_admin, require_user
+from shared.auth import optional_user, require_admin, require_user
 from shared.db import get_db
 from shared.models import (
     GlobalSetting,
     Match,
+    Model,
     ModelVersion,
     Tournament,
     TournamentEntry,
@@ -51,7 +52,12 @@ async def _board(db: AsyncSession) -> tuple[int, int]:
     return int(board.get("width", 20)), int(board.get("height", 20))
 
 
-async def _live_version(db: AsyncSession, model_id: int) -> ModelVersion:
+async def _live_version(
+    db: AsyncSession, model_id: int, *, require_public: bool = False
+) -> ModelVersion:
+    model = await db.get(Model, model_id)
+    if require_public and (model is None or not model.is_public):
+        raise HTTPException(status_code=404, detail="Model not found")
     row = (
         await db.execute(
             select(ModelVersion).where(
@@ -87,7 +93,7 @@ def _check_frame(version: ModelVersion, width: int, height: int) -> None:
 @router.post("/matches", status_code=201)
 async def create_match(
     payload: MatchCreate,
-    user: User = Depends(require_user),
+    user: User | None = Depends(optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     width, height = await _board(db)
@@ -96,8 +102,13 @@ async def create_match(
 
     # Nothing runs on the server any more, so an unplayable pairing has to be refused here.
     # The browser would otherwise fetch a model that cannot exist and fail obscurely.
-    live_a = await _live_version(db, payload.model_a_id)
-    live_b = await _live_version(db, payload.model_b_id)
+    # Anonymous visitors may only play models that are public.
+    live_a = await _live_version(
+        db, payload.model_a_id, require_public=user is None
+    )
+    live_b = await _live_version(
+        db, payload.model_b_id, require_public=user is None
+    )
     _check_frame(live_a, width, height)
     _check_frame(live_b, width, height)
 
@@ -109,7 +120,7 @@ async def create_match(
         seed=payload.seed,
         model_a_id=payload.model_a_id,
         model_b_id=payload.model_b_id,
-        created_by=user.id,
+        created_by=user.id if user is not None else None,
     )
     db.add(match)
     await db.commit()
@@ -129,7 +140,7 @@ class MatchResultIn(BaseModel):
 async def submit_match_result(
     match_id: int,
     payload: MatchResultIn,
-    user: User = Depends(require_user),
+    user: User | None = Depends(optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Store the outcome of a match the browser played.
@@ -141,8 +152,13 @@ async def submit_match_result(
     match = await db.get(Match, match_id)
     if match is None:
         raise HTTPException(status_code=404, detail="Match not found")
-    if match.created_by != user.id and user.role != "admin":
-        raise HTTPException(status_code=403, detail="That match belongs to another account")
+    if match.created_by is not None:
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        if match.created_by != user.id and user.role != "admin":
+            raise HTTPException(
+                status_code=403, detail="That match belongs to another account"
+            )
     if match.status not in ("queued", "running"):
         raise HTTPException(
             status_code=409, detail=f"This match is already {match.status}"
@@ -159,9 +175,8 @@ async def submit_match_result(
 
 
 @router.get("/matches")
-async def list_matches(
-    user: User = Depends(require_user), db: AsyncSession = Depends(get_db)
-):
+async def list_matches(db: AsyncSession = Depends(get_db)):
+    """Recent matches, readable without an account."""
     rows = (
         await db.execute(select(Match).order_by(Match.id.desc()).limit(50))
     ).scalars().all()
@@ -186,7 +201,6 @@ async def list_matches(
 @router.get("/matches/{match_id}")
 async def get_match(
     match_id: int,
-    user: User = Depends(require_user),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(Match, match_id)

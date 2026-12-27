@@ -61,6 +61,16 @@ def test_client_routes_share_one_shell(client):
         assert 'id="root"' in response.text
 
 
+def test_shell_uses_the_local_stylesheet(client):
+    for path in ("/app", "/"):
+        html = client.get(path).text
+        assert "/static/vendor/brutalism/dark/theme.css" in html, path
+        assert '<link rel="stylesheet" href="http' not in html, path
+    sheet = client.get("/static/vendor/brutalism/dark/theme.css")
+    assert sheet.status_code == 200
+    assert "--ui-primary" in sheet.text
+
+
 def test_bundle_assets_are_reachable(client):
     shell = client.get("/app").text
     marker = 'type="module" src="'

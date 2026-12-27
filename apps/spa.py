@@ -27,7 +27,7 @@ _SHELL = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
 <meta name="description" content="{description}">
-<link rel="stylesheet" href="https://cdn.projectnova.download/kit/brutalism/dark">
+<link rel="stylesheet" href="/static/vendor/brutalism/dark/theme.css">
 {styles}
 </head>
 <body>

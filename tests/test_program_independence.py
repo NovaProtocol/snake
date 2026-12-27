@@ -52,11 +52,16 @@ def test_a_program_can_be_created_with_no_models_at_all(client, admin):
     async def restore() -> None:
         # Re-run the same seeder the app boots with, so the database is left exactly as this
         # test found it - including the `starter-snake` sample another test asserts on.
-        from apps.bootstrap import _seed_admin, _seed_sample_model
+        from apps.bootstrap import SEEDED_MODEL_KEY, _seed_admin, _seed_sample_model
         from shared.config import get_config
+        from shared.models import GlobalSetting
 
         async with session_factory()() as db:
             admin_row = await _seed_admin(db, get_config())
+            marker = await db.get(GlobalSetting, SEEDED_MODEL_KEY)
+            if marker is not None:
+                await db.delete(marker)
+                await db.flush()
             await _seed_sample_model(db, admin_row)
             await db.commit()
 

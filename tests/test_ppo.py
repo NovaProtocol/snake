@@ -7,12 +7,12 @@ while it was being written.
 
 from __future__ import annotations
 
-import json
 import math
 
 import pytest
 import torch
 
+from shared.graph import PRESETS
 from trainer.ppo import PPOTrainer
 from trainer.replay import reverse_index
 from trainer.to_torch import build
@@ -40,7 +40,7 @@ PROGRAM = {
 
 
 def graph() -> dict:
-    return json.load(open("/tmp/sn/graphs/sprint.json"))["definition"]
+    return PRESETS["sprint"]
 
 
 @pytest.fixture(scope="module")

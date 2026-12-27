@@ -15,6 +15,7 @@ import json
 
 import numpy as np
 
+from shared.graph import PRESETS
 from shared.states import (
     decode_tensors,
     encode_tensors,
@@ -23,8 +24,7 @@ from shared.states import (
     summarise,
 )
 
-with open("/tmp/sn/graphs/sprint.json") as handle:
-    GRAPH = json.load(handle)["definition"]
+GRAPH = PRESETS["sprint"]
 
 
 def test_tensors_round_trip_through_base64():

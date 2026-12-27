@@ -1,4 +1,5 @@
-site_name: Snake Arena · Documentation
+site_name: Snake
+site_url: https://novaprotocol.github.io/snake/
 
 theme:
   name: material
@@ -28,6 +29,8 @@ plugins:
 
 nav:
   - Home: index.md
+  - Quickstart: quickstart.md
+  - Configuration: configuration.md
   - Arena: arena.md
   - Model format: model-format.md
   - API: api.md

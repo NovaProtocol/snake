@@ -176,6 +176,78 @@ def test_tournament_runs_every_pair(user, client, live_model, admin):
     assert detail["standings"][0]["wins"] == 1
 
 
+def test_anonymous_visitor_can_browse_and_play_matches(user, client, live_model):
+    """Matches are public; an anonymous visitor can list, start and submit a match."""
+    client.post("/api/auth/logout")
+    client.cookies.clear()
+
+    listed = client.get("/api/matches")
+    assert listed.status_code == 200, listed.text
+
+    created = client.post(
+        "/api/matches",
+        json={"model_a_id": live_model, "model_b_id": live_model, "seed": 321},
+    )
+    assert created.status_code == 201, created.text
+    match_id = created.json()["id"]
+
+    detail = client.get(f"/api/matches/{match_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["status"] == "queued"
+
+    rounds = [
+        {
+            "round": 1,
+            "ticks": 80,
+            "result": "snake0-wins",
+            "scores": [10.0, 2.0],
+            "lengths": [8, 4],
+            "food_eaten": [1, 0],
+            "first_is_a": True,
+        }
+    ]
+    aggregate = {
+        "score_a": 10.0,
+        "score_b": 2.0,
+        "length_a": 8,
+        "length_b": 4,
+        "food_a": 1,
+        "food_b": 0,
+        "wins_a": 1,
+        "wins_b": 0,
+        "draws": 0,
+        "ticks": 80,
+        "winner": "a",
+    }
+    submitted = client.post(
+        f"/api/matches/{match_id}/result",
+        json={"rounds": rounds, "aggregate": aggregate},
+    )
+    assert submitted.status_code == 200, submitted.text
+    assert client.get(f"/api/matches/{match_id}").json()["status"] == "finished"
+
+
+def test_training_requires_authentication(client):
+    client.cookies.clear()
+    assert client.get("/api/training/jobs").status_code == 401
+    assert client.get("/api/training/queue").status_code == 401
+    assert client.get("/api/training/campaign").status_code == 401
+    assert client.get("/api/training/models/1/history").status_code == 401
+    assert client.post("/api/models", json={"name": "x", "preset": "two_branch"}).status_code == 401
+
+
+def test_anonymous_match_cannot_play_a_private_model(user, client, live_model):
+    response = client.patch(f"/api/models/{live_model}", json={"is_public": False})
+    assert response.status_code == 200, response.text
+    client.post("/api/auth/logout")
+    client.cookies.clear()
+    created = client.post(
+        "/api/matches",
+        json={"model_a_id": live_model, "model_b_id": live_model},
+    )
+    assert created.status_code == 404
+
+
 def test_another_user_cannot_upload_weights_to_your_model(user, client, live_model):
     """Ownership is still enforced on the client-training entry point."""
     client.post("/api/auth/logout")

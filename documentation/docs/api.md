@@ -1,140 +1,154 @@
 # API
 
-All JSON. Session auth uses an `HttpOnly` cookie (`snake_token`, `SameSite=Lax`).
+All API responses are JSON except ONNX artifact responses. Errors use `{"error": "message"}` with a matching status code. Session auth uses an `HttpOnly` cookie named `snake_token` with `SameSite=Lax`.
+
+Routes marked **Public** work without an account. Routes marked **Account** return 401 when signed out. Routes marked **Admin** require the admin role and return 403 for other accounts.
 
 ## Auth
 
-| Method | Path | Body | Notes |
+| Method | Path | Body | Access | Notes |
+|---|---|---|---|---|
+| POST | `/api/auth/register` | `{username, password}` | Public | 201, creates a user and sets the cookie |
+| POST | `/api/auth/login` | `{username, password}` | Public | Sets the cookie |
+| POST | `/api/auth/logout` | none | Public | Clears the cookie |
+| GET | `/api/auth/me` | none | Account | Returns the current user |
+
+## Public discovery
+
+| Method | Path | Access | Notes |
 |---|---|---|---|
-| POST | `/api/auth/register` | `{username, password}` | 201, sets the cookie |
-| POST | `/api/auth/login` | `{username, password}` | 200, sets the cookie |
-| POST | `/api/auth/logout` | - | clears the cookie |
-| GET | `/api/auth/me` | - | 401 when signed out |
+| GET | `/api/public/spec` | Public | Board size, tensor spec, extras catalogue, decay interval and match step cap |
+| GET | `/api/public/models` | Public | Public models with a ready live version |
+| GET | `/api/public/leaderboard` | Public | Public live benchmarks; query `board` and `sort` |
+| GET | `/api/public/models/{id}/model.onnx` | Public | Live ONNX artifact from the live version path |
+| GET | `/api/public/models/{id}/weights` | Public | Graph and named tensors for client inference |
+| GET | `/api/public/models/{id}/state` | Public | Published state metadata, no weights |
+| GET | `/api/public/models/{id}/onnx` | Public | Published ONNX bytes from the state row |
+| GET | `/api/public/landing` | Public | Best public live model for the front page |
+| GET | `/health` | Public | `{"status": "ok"}` |
 
 ## Models
 
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/api/models` | owned models, admins see all |
-| POST | `/api/models` | `{name, preset}` |
-| GET/PATCH/DELETE | `/api/models/{id}` | patch `name` / `is_public` |
-| GET/PUT | `/api/models/{id}/graph` | graph definition; PUT returns `cost` and refuses an unaffordable graph with 422 |
-| POST | `/api/models/{id}/graph/validate` | `{ok, error, shapes}` - never refuses a structure |
-| GET | `/api/models/{id}/tensor-spec` | shapes and orders for the current board |
-| GET/PUT | `/api/models/{id}/rewards` | legacy reward config; the loss now comes from a reward program |
-| POST | `/api/models/{id}/publish` | compile, benchmark and promote in one call; waits for the worker and returns the report |
-| POST | `/api/training/models/{id}/benchmark` | 202 `{id}` - times 3 real learning ticks on the trainer container; poll for the result |
-| GET | `/api/training/benchmarks/{id}` | `{status, error, result}` - `failed` carries the reason, never a zero |
-| GET | `/api/training/models/{id}/benchmark` | `{benchmarked, result}` for the stored wiring - `benchmarked: false` is a normal state |
-| POST | `/api/models/{id}/compile` | queue a compile only; does not affect the public model |
-| POST | `/api/models/{id}/promote` | promote an already-compiled state |
-| GET | `/api/models/{id}/training-weights` | current training weights as JSON, for client training |
-| POST | `/api/models/{id}/weights` | accept browser-trained weights and queue a compile |
-| POST | `/api/matches/{id}/result` | store a match the browser played |
-| POST | `/api/tournaments/{id}/entries/{entry}/result` | store one pairing's outcome |
-| GET | `/api/public/models/{id}/weights` | graph + tensors for client inference |
-| GET | `/api/models/{id}/series` | `{solo, versus}` - per-episode curves |
-| POST | `/api/models/{id}/series` | append episodes to a curve; keyed by episode so a resend does not duplicate |
-| POST | `/api/models/{id}/promote` | training → live, bumps the version |
-| GET | `/api/models/{id}/versions` | |
+All routes in this section require an account. Ownership rules apply: only the owner or an admin may change a model, and private models are visible only to their owner and admins.
 
-## Graph limits
+| Method | Path | Body or query | Notes |
+|---|---|---|---|
+| GET | `/api/models` | none | Own models, or every model for an admin |
+| POST | `/api/models` | `{name, preset}` | Creates a model, graph, reward config and training version |
+| GET | `/api/models/{id}` | none | Model summary with `live` and `training` versions |
+| PATCH | `/api/models/{id}` | `{name?, is_public?}` | Rename or change visibility |
+| POST | `/api/models/{id}/copy` | `{name?, with_weights?}` | Copy a visible model into a new private model |
+| DELETE | `/api/models/{id}` | none | Deletes the model, rows and artifacts |
+| GET | `/api/models/{id}/graph` | none | Graph definition and board |
+| PUT | `/api/models/{id}/graph` | `{definition}` | Requires a passed benchmark for the exact graph |
+| POST | `/api/models/{id}/graph/validate` | `{definition}` | Shape check, returns errors and warnings |
+| GET | `/api/models/{id}/tensor-spec` | none | Tensor spec for the model's graph and board |
+| GET | `/api/models/{id}/rewards` | none | Legacy reward config |
+| PUT | `/api/models/{id}/rewards` | reward fields | Update the legacy reward config |
+| POST | `/api/models/{id}/benchmark` | `{definition}` | 202, queues a benchmark in the trainer |
+| GET | `/api/models/{id}/benchmark/{bench_id}` | none | Benchmark status, result or error |
+| POST | `/api/models/{id}/compile` | none | Queue a compile of the training state |
+| POST | `/api/models/{id}/evaluate` | query `kind`, `opponent_model_id?` | Run the evaluation benchmark for a version |
+| GET | `/api/models/{id}/versions` | none | Version summaries |
+| POST | `/api/models/{id}/publish` | `{force?}` | Queue compile, benchmark and publish through the worker |
+| POST | `/api/models/{id}/promote` | none | Benchmark and promote an already compiled training state |
+| GET | `/api/models/{id}/log` | query `after`, `limit` | Owner or admin training log, oldest first |
 
-A graph is checked when it is **saved**, not only when training is queued. The builder shows the
-same estimate live, but a browser check is not a control - `PUT /api/models/{id}/graph` is a
-public endpoint and can be called directly.
+## Model states
 
-| Limit | Value | Why |
-|---|---|---|
-| parameters | 2,000,000 | Refused on a cheap path first, before shaping: one Dense of 500,000 units passes the shape pass and costs 600M. |
-| multiply-adds per snake | 40M | A graph costing hours per batch does not crash anything - it holds the only queue slot and starves everyone. |
-| training memory at batch 1024 | 1,000 MB | Exceeding it kills the worker, which affects every user on the box. |
-| blocks | 400 | Count is its own cost; 25× the largest preset. |
-
-The check shapes **partially**, so an unwired block is fine - dropping a node and saving before
-wiring it is normal. Only what reaches the output is charged for, matching the trainer, which
-never evaluates a disconnected branch.
-
-## Reward programs are independent of models
-
-A program is a standalone library entry. It is not attached to a model, no model owns one, and
-the API exposes no `/models/{id}/reward-program` route - the two are combined when a run is
-started and never stored together.
-
-`reward_programs.model_id` is nullable and unused; older rows keep whatever value they had.
-
-## Releasing a model
-
-`POST /api/models/{id}/publish` copies the training **graph and weights together** onto the
-public model, in one step. They used to be published separately, which let the live slot hold
-weights trained on one architecture while public play loaded another.
-
-There is no `/graph/publish` route.
-
-## Graph benchmark
-
-A graph must be **measured before it can be saved**. One run holds the only queue slot for its
-whole duration, so a graph that takes hours per batch stops everyone else training - the harm is
-starvation, not a crash, which is why the gate is a measured batch time rather than an arithmetic
-cap on parameters.
-
-| Method | Path | Notes |
-|---|---|---|
-| POST | `/api/models/{id}/benchmark` | 202 `{id}` - `{definition}`, no reward program needed |
-| GET | `/api/models/{id}/benchmark/{bench_id}` | `{status, error, result}`; `failed` always carries a reason |
-
-The gate is on `PUT /api/models/{id}/graph`: it returns **409** unless a `done` benchmark exists
-whose `graph_hash` matches the submitted definition and whose result has `within_limit: true`.
-Per wiring, not per model - editing the graph invalidates the measurement - and a failed or
-timed-out benchmark never satisfies it, or the graphs worth refusing would be the ones that pass.
-
-`MAX_SECONDS_PER_BATCH = 500`. Both shipped models are far inside it (champion ~271 s, sprint
-~102 s), and a 666k-parameter conv stack that passes every arithmetic cap measures ~11,900 s and
-is refused.
-
-The measurement uses a **neutral reward program** when none is supplied: a save happens before
-anyone has chosen an objective, and the cost of a step does not depend on which one is used.
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | `/api/models/{id}/private` | Owner or admin | Private state metadata including `fit` |
+| GET | `/api/models/{id}/public` | Owner or admin | Public state metadata including `fit` |
+| GET | `/api/models/{id}/private/weights` | Owner or admin | Private tensors and graph |
+| GET | `/api/models/{id}/private/onnx` | Owner or admin | Private ONNX bytes |
+| POST | `/api/models/{id}/publish-state` | Owner or admin | Copy the private state onto the public state |
+| GET | `/api/public/models/{id}/state` | Public | Public state metadata |
+| GET | `/api/public/models/{id}/onnx` | Public | Public ONNX bytes |
 
 ## Training
 
-| Method | Path | Notes |
-|---|---|---|
-| POST | `/api/training/jobs` | `{model_id, mode, episodes, opponent_kind?, opponent_model_id?}` |
-| GET | `/api/training/jobs` | own jobs |
-| GET | `/api/training/jobs/{id}` | |
-| POST | `/api/training/jobs/{id}/{pause,resume,stop}` | |
-| GET | `/api/training/jobs/{id}/events` | SSE: history frames, then status |
-| GET | `/api/training/jobs/{id}/snapshot.onnx` | the current training state |
+Training runs on the server queue through the trainer container. Every route requires an account. `PUT /api/training/campaign` also requires the admin role.
+
+| Method | Path | Body or query | Notes |
+|---|---|---|---|
+| GET | `/api/training/jobs` | none | Recent jobs; admins see all |
+| GET | `/api/training/jobs/{id}` | none | Job progress; owner or admin |
+| POST | `/api/training/models/{id}/queue` | `TrainSubmit` | Queue a training run for a model you own |
+| GET | `/api/training/queue` | none | Queue counts, the caller's job and its place |
+| GET | `/api/training/models/{id}/history` | none | Cumulative metrics and episode series |
+| POST | `/api/training/jobs/{id}/cancel` | none | Leave the queue or stop after the current batch |
+| POST | `/api/training/jobs/{id}/force-stop` | none | Stop immediately, keeping batches already saved |
+| GET | `/api/training/campaign` | none | Seed campaign configuration |
+| PUT | `/api/training/campaign` | partial campaign fields | Admin only |
+
+`TrainSubmit` fields include `program`, `batches`, `batch_size`, `mode`, `opponent`, `food_count`, `warmup`, `learning_rate`, `population` and `trainer` (`policy`, `ppo` or `dqn`). Empty programs are rejected. Only one queued or running job per user is allowed, and `MAX_CONCURRENT` is 1.
 
 ## Matches and tournaments
 
-| Method | Path | Notes |
-|---|---|---|
-| POST | `/api/matches` | `{model_a_id, model_b_id, seed?, decay_every?}` |
-| GET | `/api/matches` · `/api/matches/{id}` | |
-| GET | `/api/matches/{id}/events` | SSE tick stream |
-| POST | `/api/tournaments` | admin; every pair, aggregated leaderboard |
-| GET | `/api/tournaments` · `/api/tournaments/{id}` | standings included |
+| Method | Path | Body | Access | Notes |
+|---|---|---|---|---|
+| GET | `/api/matches` | none | Public | Recent matches |
+| GET | `/api/matches/{id}` | none | Public | Match detail, rounds and aggregate |
+| POST | `/api/matches` | `{model_a_id, model_b_id, seed?, decay_every?}` | Public | Both models must have a ready live version; anonymous callers may only use public models |
+| POST | `/api/matches/{id}/result` | `{rounds, aggregate}` | Public for anonymous matches; owner or admin for account matches | Stores the browser-played result |
+| GET | `/api/matches/{id}/events` | none | Public | SSE tick stream |
+| POST | `/api/tournaments` | `{name, model_ids, seed?}` | Admin | Creates one entry per pair |
+| GET | `/api/tournaments` | none | Account | Recent tournaments |
+| GET | `/api/tournaments/{id}` | none | Account | Entries and standings |
+| POST | `/api/tournaments/{id}/entries/{entry_id}/result` | `{match_id?, result}` | Account | Store one pairing result and finish the tournament when complete |
+
+An anonymous visitor can browse matches and play a public model match without signing in. A match created with a session is owned by that account and only its owner or an admin may submit its result.
+
+## Weights and series
+
+These routes require an account and model ownership.
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| POST | `/api/models/{id}/weights` | `{tensors, graph_hash?, episodes?, optimizer?}` | Store browser-trained weights and queue a compile |
+| GET | `/api/models/{id}/training-weights` | none | Training weights as JSON |
+| DELETE | `/api/models/{id}/weights` | none | Reset weights and clear stale state |
+| GET | `/api/models/{id}/series` | none | `{solo, versus}` episode curves |
+| POST | `/api/models/{id}/series` | `{mode, points, source?}` | Append points, keyed by episode |
+| DELETE | `/api/models/{id}/series` | query `mode` | Clear one curve or both |
+
+## Reward programs
+
+Every route requires an account. Public programs are readable and copyable by other accounts; private programs are visible to their owner and admins. Only the owner or an admin may edit or delete a program.
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/api/reward-programs` | none | Public programs plus the caller's own |
+| GET | `/api/reward-programs/browse` | query `sort`, `search`, `mine_only` | Program library sorted and filtered with vote totals |
+| GET | `/api/reward-programs/check-name` | query `name` | Check whether the caller already uses a name |
+| GET | `/api/reward-programs/{id}` | none | Full program |
+| POST | `/api/reward-programs` | `{program}` | Create a standalone program |
+| PUT | `/api/reward-programs/{id}` | `{program}` | Edit a program in place |
+| DELETE | `/api/reward-programs/{id}` | none | Delete a program |
+| POST | `/api/reward-programs/{id}/vote` | `{vote}` | Vote -1, 0 or 1 |
+| POST | `/api/reward-programs/{id}/favourite` | `{favourite}` | Set favourite state |
+
+Program validation rejects unknown block kinds, duplicate block ids, missing or duplicate Reward blocks, and edges pointing at missing blocks.
 
 ## Admin
 
-| Method | Path | Notes |
-|---|---|---|
-| GET/PATCH | `/api/admin/settings` | board, decay_every, match_step_cap |
-| GET | `/api/admin/users` · PATCH `/api/admin/users/{id}` | |
-| GET | `/api/admin/models` | every model with version status |
-| GET | `/api/admin/status` | queue depth, sessions, data dir |
+All routes require the admin role.
 
-## Public
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| GET | `/api/admin/settings` | none | Board, decay and step caps |
+| PATCH | `/api/admin/settings` | partial settings | Resizing the board marks affected versions `recompile_required` |
+| GET | `/api/admin/users` | none | Users with model counts |
+| PATCH | `/api/admin/users/{id}` | `{is_active?, role?}` | Cannot demote the calling admin |
+| GET | `/api/admin/models` | none | Every model with version statuses |
+| POST | `/api/admin/reset` | query `keep_seed` | Delete all models and artifacts, optionally seed one |
+| GET | `/api/admin/status` | none | User, model, job and match counts |
 
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/api/public/spec` | board, tensor spec, decay, step cap |
-| GET | `/api/public/models` | models with a ready live version |
-| GET | `/api/public/models/{id}/model.onnx` | the live bytes |
-| GET | `/health` | `{"status": "ok"}` |
+## Static and app routes
 
-## Errors
-
-`{"error": "message"}` with a matching status. A shape failure returns
-`{"error": {"node_id": "...", "message": "..."}}` from the validate route.
+| Path | Notes |
+|---|---|
+| `/` | Front page shell |
+| `/app` and `/app/{path}` | React SPA shell |
+| `/static/*` | Client bundle and vendored stylesheet |
