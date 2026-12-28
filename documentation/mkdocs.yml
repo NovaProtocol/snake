@@ -3,15 +3,29 @@ site_url: https://novaprotocol.github.io/snake/
 
 theme:
   name: material
+  palette:
+    primary: custom
+    accent: custom
+  font: false
+  favicon: assets/favicon.png
+  icon:
+    repo: fontawesome/brands/github
   features:
     - navigation.tabs
     - navigation.sections
     - navigation.top
+    - navigation.indexes
     - search.highlight
+    - search.share
     - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
 
 extra:
   generator: false
+
+extra_css:
+  - assets/extra.css
 
 markdown_extensions:
   - admonition
